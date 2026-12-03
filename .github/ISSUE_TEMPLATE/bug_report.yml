@@ -1,0 +1,76 @@
+name: Bug Report
+description: Report a Prism regression, crash, or rendering/performance issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please fill out the details below so we can reproduce and isolate the issue.
+        If this also happens on stock Firestorm, please report it upstream instead.
+
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: Prism Distribution
+      description: Which package are you running?
+      options:
+        - Setup.exe (Installer)
+        - Portable.zip
+        - Local Source Build
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Prism Version / Release Tag
+      placeholder: e.g. v1.0.0 or commit hash
+    validations:
+      required: true
+
+  - type: input
+    id: gpu_driver
+    attributes:
+      label: GPU Model, VRAM & Driver Version
+      placeholder: e.g. RTX 4080 16GB, NVIDIA 566.14
+    validations:
+      required: true
+
+  - type: dropdown
+    id: bc7
+    attributes:
+      label: RenderCompressTexturesBC7 Setting
+      description: Is real-time GPU Compute BC7 texture compression enabled?
+      options:
+        - Enabled (default)
+        - Disabled
+        - Unknown
+    validations:
+      required: true
+
+  - type: dropdown
+    id: stock_repro
+    attributes:
+      label: Does this reproduce on stock Firestorm?
+      options:
+        - No — Prism only
+        - Yes — also happens on stock Firestorm
+        - Not tested
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Steps to Reproduce
+      description: What happened, and how can we reproduce it?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Minidump
+      description: |
+        Attach your viewer log or minidump from `%APPDATA%\PrismViewer_x64\logs\` (drag and drop into this box).

@@ -1,0 +1,18 @@
+changelog:
+  categories:
+    - title: Performance
+      labels:
+        - performance
+        - optimization
+    - title: OpenGL / Shaders
+      labels:
+        - opengl
+        - shaders
+        - rendering
+    - title: Bug Fixes
+      labels:
+        - bug
+        - fix
+    - title: Other Changes
+      labels:
+        - "*"

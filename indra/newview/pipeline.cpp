@@ -9447,40 +9447,9 @@ void LLPipeline::renderFinalize()
     bool hdr = gGLManager.mGLVersion > 4.05f && has_hdr();
     if (hdr)
     {
-        // Camera-motion-aware temporal SSR copy: full-rate when camera moves, 30Hz when stationary
-        static U32 sLastSsrW = 0;
-        static U32 sLastSsrH = 0;
-        static LLVector3 sLastSsrCamOrig;
-        static LLVector3 sLastSsrCamAt;
-        const LLVector3 ssr_cam_orig = LLViewerCamera::getInstance()->getOrigin();
-        const LLVector3 ssr_cam_at = LLViewerCamera::getInstance()->getAtAxis();
-        const bool ssr_cam_moved = (dist_vec_squared(ssr_cam_orig, sLastSsrCamOrig) > 0.0025f)
-            || (dist_vec_squared(ssr_cam_at, sLastSsrCamAt) > 0.0001f);
-        const bool update_ssr = (sLastSsrW != mSceneMap.getWidth())
-            || (sLastSsrH != mSceneMap.getHeight())
-            || ssr_cam_moved
-            || ((gFrameCount & 1u) == 0u);
-        if (update_ssr)
-        {
-            sLastSsrW = mSceneMap.getWidth();
-            sLastSsrH = mSceneMap.getHeight();
-            sLastSsrCamOrig = ssr_cam_orig;
-            sLastSsrCamAt = ssr_cam_at;
-            copyScreenSpaceReflections(&mRT->screen, &mSceneMap);
-        }
-
-        static U32 sLastLumW = 0;
-        static U32 sLastLumH = 0;
-        const bool update_exposure = (sLastLumW != mLuminanceMap.getWidth())
-            || (sLastLumH != mLuminanceMap.getHeight())
-            || ((gFrameCount & 3u) == 1u);
-        if (update_exposure)
-        {
-            sLastLumW = mLuminanceMap.getWidth();
-            sLastLumH = mLuminanceMap.getHeight();
-            generateLuminance(&mRT->screen, &mLuminanceMap);
-            generateExposure(&mLuminanceMap, &mExposureMap);
-        }
+        copyScreenSpaceReflections(&mRT->screen, &mSceneMap);
+        generateLuminance(&mRT->screen, &mLuminanceMap);
+        generateExposure(&mLuminanceMap, &mExposureMap);
 
         static LLCachedControl<F32> cas_sharpness(gSavedSettings, "RenderCASSharpness", 0.4f);
         bool apply_cas = cas_sharpness != 0.0f && gCASProgram.isComplete() && gCASLegacyGammaProgram.isComplete();
@@ -11686,9 +11655,8 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                 const bool cam_jumped = (dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]) > 0.25f)
                     || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.02f);
                 const bool skip_cascade = !cam_jumped && (
-                    (j == 1 && (gFrameCount & 3u) != 0u)
-                    || (j == 2 && (gFrameCount & 7u) != 2u)
-                    || (j == 3 && (gFrameCount & 15u) != 6u));
+                    (j == 2 && (gFrameCount & 3u) != 2u)
+                    || (j == 3 && (gFrameCount & 7u) != 6u));
                 if (skip_cascade)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
@@ -12196,43 +12164,27 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
             if (!gCubeSnapshot) //skip updating spot shadow maps during cubemap updates
             {
-                static bool sSpotValid[2] = { false, false };
-                static LLDrawable* sLastSpotDrawable[2] = { nullptr, nullptr };
-                static LLVector3 sLastSpotPos[2];
-                const bool spot_moved = dist_vec_squared(center, sLastSpotPos[i]) > 0.01f;
-                const U32 spot_slot = (i == 0) ? 1u : 3u;
-                const bool need_spot_render = !sSpotValid[i]
-                    || sLastSpotDrawable[i] != drawable
-                    || spot_moved
-                    || ((gFrameCount & 3u) == spot_slot);
-                if (need_spot_render)
-                {
-                    sSpotValid[i] = true;
-                    sLastSpotDrawable[i] = drawable;
-                    sLastSpotPos[i] = center;
+                LLCamera shadow_cam = camera;
+                shadow_cam.setFar(far_clip);
+                shadow_cam.setOrigin(origin);
 
-                    LLCamera shadow_cam = camera;
-                    shadow_cam.setFar(far_clip);
-                    shadow_cam.setOrigin(origin);
+                LLViewerCamera::updateFrustumPlanes(shadow_cam, false, false, true);
 
-                    LLViewerCamera::updateFrustumPlanes(shadow_cam, false, false, true);
+                mSpotShadow[i].bindTarget();
+                mSpotShadow[i].getViewport(gGLViewport);
+                mSpotShadow[i].clear();
 
-                    mSpotShadow[i].bindTarget();
-                    mSpotShadow[i].getViewport(gGLViewport);
-                    mSpotShadow[i].clear();
+                static LLCullResult result[2];
 
-                    static LLCullResult result[2];
+                LLViewerCamera::sCurCameraID = (LLViewerCamera::eCameraID)(LLViewerCamera::CAMERA_SPOT_SHADOW0 + i);
 
-                    LLViewerCamera::sCurCameraID = (LLViewerCamera::eCameraID)(LLViewerCamera::CAMERA_SPOT_SHADOW0 + i);
+                RenderSpotLight = drawable;
 
-                    RenderSpotLight = drawable;
+                renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
 
-                    renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
+                RenderSpotLight = nullptr;
 
-                    RenderSpotLight = nullptr;
-
-                    mSpotShadow[i].flush();
-                }
+                mSpotShadow[i].flush();
             }
         }
     }

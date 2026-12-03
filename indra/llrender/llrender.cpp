@@ -193,12 +193,6 @@ void LLTexUnit::bindFast(LLTexture* texture)
     const U32 tex_name = gl_tex->getTexName();
     const eTextureType target = gl_tex->getTarget();
 
-    if (gGL.mCurrTextureUnitIndex != mIndex)
-    {
-        glActiveTexture(GL_TEXTURE0 + mIndex);
-        gGL.mCurrTextureUnitIndex = mIndex;
-    }
-
     if (tex_name != 0 && mCurrTexture == tex_name && mCurrTexType == target && !gl_tex->mTexOptionsDirty)
     {
         return;
@@ -209,12 +203,30 @@ void LLTexUnit::bindFast(LLTexture* texture)
     if (!mCurrTexture)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("MISSING TEXTURE");
+        if (gGL.mCurrTextureUnitIndex != mIndex)
+        {
+            glActiveTexture(GL_TEXTURE0 + mIndex);
+            gGL.mCurrTextureUnitIndex = mIndex;
+        }
         //if deleted, will re-generate it immediately
         texture->forceImmediateUpdate();
         gl_tex->forceUpdateBindStats();
         texture->bindDefaultImage(mIndex);
+        glBindTexture(sGLTextureType[target], mCurrTexture);
     }
-    glBindTexture(sGLTextureType[target], mCurrTexture);
+    else if (glBindTextureUnit && !gl_tex->mTexOptionsDirty)
+    {
+        glBindTextureUnit(static_cast<GLuint>(mIndex), mCurrTexture);
+    }
+    else
+    {
+        if (gGL.mCurrTextureUnitIndex != mIndex)
+        {
+            glActiveTexture(GL_TEXTURE0 + mIndex);
+            gGL.mCurrTextureUnitIndex = mIndex;
+        }
+        glBindTexture(sGLTextureType[target], mCurrTexture);
+    }
     mHasMipMaps = gl_tex->mHasMipMaps;
     if (gl_tex->mTexOptionsDirty)
     {

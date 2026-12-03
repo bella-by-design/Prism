@@ -511,22 +511,32 @@ void LLCharacter::addVisualParam(LLVisualParam *param)
 //-----------------------------------------------------------------------------
 void LLCharacter::updateVisualParams()
 {
-    mAllVisualParamsDirty = false;
-    mDirtyVisualParams.clear();
-    for (const auto& entry : mVisualParamIndexMap)
+    if (mAllVisualParamsDirty || mFlatVisualParams.empty())
     {
-        for (LLVisualParam* param = entry.second; param; param = param->getNextParam())
+        mFlatVisualParams.clear();
+        mFlatVisualParams.reserve(mVisualParamIndexMap.size());
+        for (const auto& entry : mVisualParamIndexMap)
         {
-            if (param->isAnimating())
+            for (LLVisualParam* param = entry.second; param; param = param->getNextParam())
             {
-                continue;
+                mFlatVisualParams.push_back(param);
             }
-            // only apply parameters whose effective weight has changed
-            const F32 effective_weight = (param->getSex() & mSex) ? param->getWeight() : param->getDefaultWeight();
-            if (effective_weight != param->getLastWeight())
-            {
-                param->apply(mSex);
-            }
+        }
+        mAllVisualParamsDirty = false;
+    }
+    mDirtyVisualParams.clear();
+    const ESex sex = mSex;
+    for (LLVisualParam* param : mFlatVisualParams)
+    {
+        if (param->isAnimating())
+        {
+            continue;
+        }
+        // only apply parameters whose effective weight has changed
+        const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
+        if (effective_weight != param->getLastWeight())
+        {
+            param->apply(sex);
         }
     }
 }

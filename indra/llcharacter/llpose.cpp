@@ -147,7 +147,10 @@ LLJointState* LLPose::findJointState(const std::string &name)
 //-----------------------------------------------------------------------------
 void LLPose::setWeight(F32 weight)
 {
-    joint_map_iterator iter;
+    if (mWeight == weight)
+    {
+        return;
+    }
     for (joint_map_value_type& joint_pair : mJointMap)
     {
         joint_pair.second->setWeight(weight);
@@ -474,8 +477,14 @@ bool LLPoseBlender::addMotion(LLMotion* motion)
     const S32 motion_prio = motion->getPriority();
     const bool additive = (motion->getBlendType() == LLMotion::ADDITIVE_BLEND);
 
-    for(LLJointState* jsp = pose->getFirstJointState(); jsp; jsp = pose->getNextJointState())
+    if (mJointStateBlenderPool.empty())
     {
+        mJointStateBlenderPool.reserve(160);
+    }
+
+    for (const auto& kv : pose->mJointMap)
+    {
+        LLJointState* jsp = kv.second.get();
         LLJoint *jointp = jsp->getJoint();
         LLJointStateBlender* joint_blender;
         auto it = mJointStateBlenderPool.find(jointp);

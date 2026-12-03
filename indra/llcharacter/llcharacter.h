@@ -313,6 +313,7 @@ private:
     visual_param_index_map_t                    mVisualParamIndexMap;
     visual_param_name_map_t                     mVisualParamNameMap;
     std::vector<LLVisualParam*>                 mDirtyVisualParams;
+    std::vector<LLVisualParam*>                 mFlatVisualParams;
     bool                                        mAllVisualParamsDirty = true;
 
     static LLStringTable sVisualParamNames;

@@ -458,21 +458,28 @@ void LLRenderTarget::bindTarget()
         sCurFBO = mFBO;
     }
 
-    //setup multiple render targets
-    static const GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
-                                         GL_COLOR_ATTACHMENT1,
-                                         GL_COLOR_ATTACHMENT2,
-                                         GL_COLOR_ATTACHMENT3};
-
-    if (mTex.empty())
-    { //no color buffer to draw to
-        glDrawBuffer(GL_NONE);
-        glReadBuffer(GL_NONE);
-    }
-    else
+    auto& drawbuf_cache = get_fbo_drawbuf_cache();
+    const S32 desired_count = static_cast<S32>(mTex.size());
+    auto it = drawbuf_cache.find(mFBO);
+    if (it == drawbuf_cache.end() || it->second != desired_count)
     {
-        glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
-        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        //setup multiple render targets
+        static const GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
+                                             GL_COLOR_ATTACHMENT1,
+                                             GL_COLOR_ATTACHMENT2,
+                                             GL_COLOR_ATTACHMENT3};
+
+        if (mTex.empty())
+        { //no color buffer to draw to
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+        }
+        else
+        {
+            glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
+        drawbuf_cache[mFBO] = desired_count;
     }
     check_framebuffer_status();
 

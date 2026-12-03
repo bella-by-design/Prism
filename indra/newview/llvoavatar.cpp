@@ -5322,7 +5322,18 @@ void LLVOAvatar::computeUpdatePeriod()
         {   // first 25% of max visible avatars are not impostored
             // also, don't impostor avatars whose bounding box may be penetrating the
             // impostor camera near clip plane
-            mUpdatePeriod = 1;
+            if (!isSelf() && !isUIAvatar() && !mNeedsAnimUpdate && sNumVisibleAvatars > 15)
+            {
+                const F32 dist = mDrawable->mDistanceWRTCamera;
+                if (dist > 28.f)      mUpdatePeriod = 8;
+                else if (dist > 14.f) mUpdatePeriod = 4;
+                else if (dist > 5.f)  mUpdatePeriod = 2;
+                else                  mUpdatePeriod = 1;
+            }
+            else
+            {
+                mUpdatePeriod = 1;
+            }
         }
         else if (shouldImpostor(4.0))
         { //background avatars are REALLY slow updating impostors
@@ -5353,15 +5364,15 @@ void LLVOAvatar::computeUpdatePeriod()
         {
             const F32 dist = mDrawable->mDistanceWRTCamera;
             const bool crowded = (sNumVisibleAvatars > 20);
-            if (dist > (crowded ? 35.f : 48.f))
+            if (dist > (crowded ? 28.f : 48.f))
             {
-                mUpdatePeriod = 6;
+                mUpdatePeriod = 8;
             }
-            else if (dist > (crowded ? 20.f : 32.f))
+            else if (dist > (crowded ? 14.f : 32.f))
             {
                 mUpdatePeriod = 4;
             }
-            else if (dist > (crowded ? 8.f : 16.f))
+            else if (dist > (crowded ? 5.f : 16.f))
             {
                 mUpdatePeriod = 2;
             }
@@ -5766,7 +5777,7 @@ bool LLVOAvatar::computeNeedsUpdate()
 
     bool needs_update_by_frame_count = ((LLDrawable::getCurrentFrame()+mID.mData[0])%mUpdatePeriod == 0);
 
-    bool needs_update_by_max_time = ((gFrameTimeSeconds-mLastImpostorUpdateFrameTime)> MAX_IMPOSTOR_INTERVAL);
+    bool needs_update_by_max_time = isImpostor() && ((gFrameTimeSeconds-mLastImpostorUpdateFrameTime)> MAX_IMPOSTOR_INTERVAL);
     bool needs_update = needs_update_by_frame_count || needs_update_by_max_time;
 
     if (needs_update && !isSelf())

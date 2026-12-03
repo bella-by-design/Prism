@@ -24,6 +24,9 @@
 
 ## Benchmarks & Test Hardware
 
+> [!NOTE]
+> **Results May Vary:** Your exact FPS and VRAM numbers will vary depending on your CPU, GPU, region density, and avatar complexity — however, regardless of your system specifications, you should see massive frame-rate, frame-pacing, and VRAM improvements over stock Firestorm.
+
 All benchmarks were captured with **all graphics and rendering options maxed** (Ultra preset, Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, Depth of Field, Glow, Transparent Water). Final crowded-sim numbers were measured in a live **70-avatar** Second Life region (`69` other avatars + `self`).
 
 ### Test System

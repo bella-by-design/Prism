@@ -43,6 +43,19 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`** with
 | **`glCopyTexSubImage3D` / frame** | 77.6 / frame | **0.7 / frame** (`0.01 ms/F`) | **-99.1%** cubemap copy churn |
 | **`glClear` / frame** | 80.2 / frame | **11.2 / frame** (`0.05 ms/F`) | **-86.0%** redundant clears |
 
+### Optimization Progression Spreadsheet (70-Avatar Sim, All-Max Graphics)
+
+| Stage | Avg FPS | Median (`p50`) | Peak (`min` frame) | Frame Time | VRAM (Avg / Peak) | Key Changes |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| **Baseline (Portable Build)** | ~11.00 | — | — | ~90.9 ms | ~7,450 MiB (oversubscribed) | Initial crowded-sim bottleneck |
+| **Phases 0–4 (GL State, MDI, Keyframe/Avatar/Particle)** | 22.00 | — | — | 45.5 ms | ~6,850–7,450 MiB | Lazy FBO 0, cached `glDrawBuffers`, rigged MDI & shadow coalescing, `RotationCurve` `-73%` |
+| **CPU uProf Fixes (Part 1)** | 22.62 | — | — | 44.2 ms | ~6,850–7,450 MiB | `LLPoseBlender` `-63%`, `updateVisualParams` `-75%+`, `calcPixelArea` `-39%` |
+| **GPU Compute BC7 (Part 2)** | 31.04 | — | — | 32.2 ms | 4,792 / 5,347 MiB | Real-time OpenGL 4.3 GPU Compute BC7 Mode-6 compression (`RenderCompressTexturesBC7`) |
+| **60 FPS Wave 1–2 (Top-10 uProf + 8-Frame Schedule)** | 37.16 | 38.8 | 71.2 | 26.9 ms | 5,320 / 5,452 MiB | `O(N)` `updateMovedList`, branchless `updatePickMask`, `mUUIDHashMap`, `mActiveJoints`, `O(1)` `drawChildren`, BC7 ring buffer |
+| **60 FPS Wave 3 (`uprof_v2` Follow-Up)** | 47.77 | 51.5 | 74.2 | 20.9 ms | 4,781 / 4,964 MiB | Zero-copy inline `analyzeAlpha`, size-keyed `glTexStorage2D` + PBO BC7 staging, `LLPhysicsMotion` deadzone, crowd avatar cadence |
+| **60 FPS Wave 4 (16-Frame Schedule + SSR)** | 55.45 | 57.1 | 77.9 | 18.0 ms | 4,282 / 4,535 MiB | World-space-locked 16-frame shadow/probe schedule, motion-aware SSR copy, alternating fetch/create |
+| **Final (Per-Camera Occlusion Throttle)** | **56.47–59.97** | **57.8–60.2** | **78.3–107.4** | **16.68–17.71 ms** | **2,755–4,210 / 2,959–4,318 MiB** | Per-camera temporal occlusion query throttling; **5.1×–5.45×** FPS over baseline, **-3.1 to -4.7 GB** VRAM |
+
 ## Key Optimizations
 
 - **Real-Time OpenGL 4.3 GPU Compute BC7 Texture Compression**

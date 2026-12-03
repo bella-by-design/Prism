@@ -4327,6 +4327,7 @@ void LLPipeline::postSort(LLCamera &camera)
                 { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL),                  sCull->endRenderMap(LLRenderPass::PASS_MATERIAL),                  2 },
                 { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),       sCull->endRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),       2 },
                 { sCull->beginRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),             sCull->endRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),             3 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_ALPHA_MASK_RIGGED),         sCull->endRenderMap(LLRenderPass::PASS_ALPHA_MASK_RIGGED),         3 },
                 { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),           sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),           4 },
                 { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED),sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED),4 },
                 { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),           sCull->endRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),           5 },

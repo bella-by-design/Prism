@@ -561,13 +561,8 @@ void LLRenderTarget::flush()
     else
     {
         sBoundTarget = nullptr;
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        sCurFBO = 0;
-        glViewport(gGLViewport[0], gGLViewport[1], gGLViewport[2], gGLViewport[3]);
-        sCurResX = gGLViewport[2];
-        sCurResY = gGLViewport[3];
-        glReadBuffer(GL_BACK);
-        glDrawBuffer(GL_BACK);
+        // Defer FBO 0 + viewport + GL_BACK restore until ensureBackbufferBound()
+        // so consecutive offscreen FBO passes transition directly FBO_A -> FBO_B.
     }
 }
 

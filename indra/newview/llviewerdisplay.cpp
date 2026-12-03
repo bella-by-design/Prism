@@ -196,6 +196,7 @@ void display_startup()
 
     LLGLState::checkStates();
 
+    LLRenderTarget::ensureBackbufferBound();
     glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT); // | GL_STENCIL_BUFFER_BIT);
     LLGLSUIDefault gls_ui;
     gPipeline.disableLights();
@@ -495,6 +496,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         LL_DEBUGS("Window") << "Resizing window" << LL_ENDL;
         LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Resize Window");
         gGL.flush();
+        LLRenderTarget::ensureBackbufferBound();
         glClear(GL_COLOR_BUFFER_BIT);
         gViewerWindow->getWindow()->swapBuffers();
         LLPipeline::refreshCachedSettings();
@@ -827,6 +829,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         if (LLViewerDynamicTexture::updateAllInstances())
         {
             gGL.setColorMask(true, true);
+            LLRenderTarget::ensureBackbufferBound();
             glClear(GL_DEPTH_BUFFER_BIT);
         }
     }
@@ -958,6 +961,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
                 LLGLState::checkStates();
             }
+            LLRenderTarget::ensureBackbufferBound();
             glClear(GL_DEPTH_BUFFER_BIT);
         }
 
@@ -1043,7 +1047,8 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         if(gUseWireframe)
         {
             glClearColor(0.5f, 0.5f, 0.5f, 0.f);
-            glClear(GL_COLOR_BUFFER_BIT);
+            LLRenderTarget::ensureBackbufferBound();
+        glClear(GL_COLOR_BUFFER_BIT);
         }
 
         LLAppViewer::instance()->pingMainloopTimeout("Display:RenderStart");
@@ -1341,6 +1346,7 @@ void display_cube_face()
     glClearColor(0.f, 0.f, 0.f, 0.f);
     gPipeline.generateSunShadow(*LLViewerCamera::getInstance());
 
+    LLRenderTarget::ensureBackbufferBound();
     glClear(GL_DEPTH_BUFFER_BIT); // | GL_STENCIL_BUFFER_BIT);
 
     {
@@ -1987,7 +1993,8 @@ void render_ui_2d()
 
                 LLRect clip_rect(last_rect);
 
-                glClear(GL_COLOR_BUFFER_BIT);
+                LLRenderTarget::ensureBackbufferBound();
+        glClear(GL_COLOR_BUFFER_BIT);
 
                 gViewerWindow->draw();
             }

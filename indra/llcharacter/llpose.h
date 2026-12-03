@@ -51,6 +51,7 @@ protected:
     typedef joint_map::value_type joint_map_value_type;
 
     joint_map                   mJointMap;
+    std::vector<LLJointState*>  mFlatJointStates;
     F32                         mWeight;
     joint_map_iterator          mListIter;
 public:
@@ -108,6 +109,8 @@ class LLPoseBlender
 protected:
     typedef std::vector<LLJointStateBlender*> blender_list_t;
     typedef std::unordered_map<LLJoint*,LLJointStateBlender*> blender_map_t;
+    static constexpr S32 MAX_FAST_JOINT_NUM = 256;
+    LLJointStateBlender* mJointBlenderByNum[MAX_FAST_JOINT_NUM] = {};
     blender_map_t mJointStateBlenderPool;
     blender_list_t mActiveBlenders;
 

@@ -86,6 +86,7 @@ bool LLPose::addJointState(const LLPointer<LLJointState>& jointState)
     if (mJointMap.find(jointState->getJoint()->getName()) == mJointMap.end())
     {
         mJointMap[jointState->getJoint()->getName()] = jointState;
+        mFlatJointStates.push_back(jointState.get());
     }
     return true;
 }
@@ -95,7 +96,18 @@ bool LLPose::addJointState(const LLPointer<LLJointState>& jointState)
 //-----------------------------------------------------------------------------
 bool LLPose::removeJointState(const LLPointer<LLJointState>& jointState)
 {
-    mJointMap.erase(jointState->getJoint()->getName());
+    auto it = mJointMap.find(jointState->getJoint()->getName());
+    if (it != mJointMap.end())
+    {
+        LLJointState* raw = it->second.get();
+        mJointMap.erase(it);
+        auto vit = std::find(mFlatJointStates.begin(), mFlatJointStates.end(), raw);
+        if (vit != mFlatJointStates.end())
+        {
+            *vit = mFlatJointStates.back();
+            mFlatJointStates.pop_back();
+        }
+    }
     return true;
 }
 
@@ -105,6 +117,7 @@ bool LLPose::removeJointState(const LLPointer<LLJointState>& jointState)
 bool LLPose::removeAllJointStates()
 {
     mJointMap.clear();
+    mFlatJointStates.clear();
     return true;
 }
 
@@ -151,9 +164,9 @@ void LLPose::setWeight(F32 weight)
     {
         return;
     }
-    for (joint_map_value_type& joint_pair : mJointMap)
+    for (LLJointState* jsp : mFlatJointStates)
     {
-        joint_pair.second->setWeight(weight);
+        jsp->setWeight(weight);
     }
     mWeight = weight;
 }
@@ -482,22 +495,36 @@ bool LLPoseBlender::addMotion(LLMotion* motion)
         mJointStateBlenderPool.reserve(160);
     }
 
-    for (const auto& kv : pose->mJointMap)
+    for (LLJointState* jsp : pose->mFlatJointStates)
     {
-        LLJointState* jsp = kv.second.get();
-        LLJoint *jointp = jsp->getJoint();
-        LLJointStateBlender* joint_blender;
-        auto it = mJointStateBlenderPool.find(jointp);
-        if (it == mJointStateBlenderPool.end())
+        LLJoint* jointp = jsp->getJoint();
+        LLJointStateBlender* joint_blender = nullptr;
+        const S32 joint_num = jointp ? jointp->getJointNum() : -1;
+
+        if (joint_num >= 0 && joint_num < MAX_FAST_JOINT_NUM)
         {
-            // this is the first time we are animating this joint
-            // so create new jointblender and add it to our pool
-            joint_blender = new LLJointStateBlender();
-            mJointStateBlenderPool.emplace(jointp, joint_blender);
+            joint_blender = mJointBlenderByNum[joint_num];
+            if (!joint_blender)
+            {
+                joint_blender = new LLJointStateBlender();
+                mJointBlenderByNum[joint_num] = joint_blender;
+                mJointStateBlenderPool.emplace(jointp, joint_blender);
+            }
         }
         else
         {
-            joint_blender = it->second;
+            auto it = mJointStateBlenderPool.find(jointp);
+            if (it == mJointStateBlenderPool.end())
+            {
+                // this is the first time we are animating this joint
+                // so create new jointblender and add it to our pool
+                joint_blender = new LLJointStateBlender();
+                mJointStateBlenderPool.emplace(jointp, joint_blender);
+            }
+            else
+            {
+                joint_blender = it->second;
+            }
         }
 
         const S32 prio = (jsp->getPriority() == LLJoint::USE_MOTION_PRIORITY) ? motion_prio : jsp->getPriority();

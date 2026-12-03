@@ -141,20 +141,20 @@ void LLSkinningUtil::initSkinningMatrixPalette(
         return;
     }
 
-    LLMatrix4a world[LL_CHARACTER_MAX_ANIMATED_JOINTS];
+    const LLMatrix4a* invBind = &(skin->mInvBindMatrix[0]);
+    const S32* jointNums = &(skin->mJointNums[0]);
 
     for (S32 j = 0; j < count; ++j)
     {
-        S32 joint_num = skin->mJointNums[j];
-        LLJoint *joint = avatar->getJoint(joint_num);
+        LLJoint* joint = avatar->getJoint(jointNums[j]);
 
         if (joint)
         {
-            world[j] = joint->getWorldMatrix4a();
+            matMulUnsafe(invBind[j], joint->getWorldMatrix4a(), mat[j]);
         }
         else
         {
-            mat[j] = skin->mInvBindMatrix[j];
+            mat[j] = invBind[j];
 #if DEBUG_SKINNING
             // This  shouldn't  happen   -  in  mesh  upload,  skinned
             // rendering  should  be disabled  unless  all joints  are
@@ -169,17 +169,6 @@ void LLSkinningUtil::initSkinningMatrixPalette(
 #endif
             dump_avatar_and_skin_state("initSkinningMatrixPalette joint not found", avatar, skin);
         }
-    }
-
-    //NOTE: pointer striders used here as a micro-optimization over vector/array lookups
-    const LLMatrix4a* invBind = &(skin->mInvBindMatrix[0]);
-    const LLMatrix4a* w = world;
-    LLMatrix4a* m = mat;
-    LLMatrix4a* end = m + count;
-
-    while (m < end)
-    {
-        matMulUnsafe(*(invBind++), *(w++), *(m++));
     }
 }
 

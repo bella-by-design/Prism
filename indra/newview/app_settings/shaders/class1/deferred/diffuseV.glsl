@@ -36,7 +36,6 @@ out vec3 vary_normal;
 
 out vec4 vertex_color;
 out vec2 vary_texcoord0;
-uniform vec4 clipPlane;
 out vec3 vary_position;
 
 void passTextureIndex();
@@ -69,5 +68,4 @@ void main()
     passTextureIndex();
 
     vertex_color = diffuse_color;
-    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

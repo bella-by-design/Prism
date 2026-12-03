@@ -34,7 +34,6 @@ in vec4 diffuse_color;
 in vec2 texcoord1;
 
 out vec3 pos;
-uniform vec4 clipPlane;
 out vec3 vary_normal;
 out vec4 vary_texcoord0;
 out vec4 vary_texcoord1;
@@ -75,5 +74,4 @@ void main()
     vary_texcoord0.zw = t.xy;
     vary_texcoord1.xy = t.xy-vec2(2.0, 0.0);
     vary_texcoord1.zw = t.xy-vec2(1.0, 0.0);
-    gl_ClipDistance[0] = dot(pos.xyz, clipPlane.xyz) + clipPlane.w;
 }

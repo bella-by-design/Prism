@@ -2063,7 +2063,7 @@ void LLShaderUniforms::apply(LLGLSLShader* shader)
 LLUUID LLGLSLShader::hash()
 {
     HBXXH128 hash_obj;
-    static constexpr U32 SHADER_CACHE_SALT = 3;
+    static constexpr U32 SHADER_CACHE_SALT = 4;
     hash_obj.update(&SHADER_CACHE_SALT, sizeof(SHADER_CACHE_SALT));
     hash_obj.update(mName);
     hash_obj.update(&mShaderGroup, sizeof(mShaderGroup));

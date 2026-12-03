@@ -45,7 +45,6 @@ in vec2 texcoord0;
 out vec4 vertex_color;
 out vec2 vary_texcoord0;
 out vec3 vary_texcoord1;
-uniform vec4 clipPlane;
 out vec3 vary_position;
 
 #ifdef HAS_SKIN
@@ -79,5 +78,4 @@ void main()
     calcAtmospherics(pos.xyz);
 
     vertex_color = diffuse_color;
-    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

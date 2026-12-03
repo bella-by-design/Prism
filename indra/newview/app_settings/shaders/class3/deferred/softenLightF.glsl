@@ -119,38 +119,16 @@ void adjustIrradiance(inout vec3 irradiance, float ambocc)
 void main()
 {
     vec2  tc           = vary_fragcoord.xy;
-    GBufferInfo gb = getGBuffer(tc);
-
-    vec3 colorEmissive = gb.emissive.rgb;
-    vec4 baseColor     = gb.albedo;
-
-    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_HDRI))
-    {
-        // actual HDRI sky, just copy color value
-        float final_scale = (classic_mode > 0) ? 1.1 : 1.0;
-        frag_color = vec4(clampHDRRange(colorEmissive.rgb * final_scale), 0.0);
-        return;
-    }
-    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_SKIP_ATMOS))
-    {
-        //should only be true of WL sky, port over base color value and scale for fake HDR
-#if defined(HAS_EMISSIVE)
-        vec3 sky_col = colorEmissive.rgb;
-#else
-        vec3 sky_col = baseColor.rgb;
-#endif
-        float final_scale = (classic_mode > 0) ? 1.1 : 1.0;
-        sky_col = srgb_to_linear(sky_col) * sky_hdr_scale;
-        frag_color = vec4(clampHDRRange(sky_col * final_scale), 0.0);
-        return;
-    }
-
     float depth        = getDepth(tc.xy);
     vec4  pos          = getPositionWithDepth(tc, depth);
 
+    GBufferInfo gb = getGBuffer(tc);
+
+    vec3 colorEmissive = gb.emissive.rgb;
     float envIntensity = gb.envIntensity;
     vec3  light_dir   = (sun_up_factor == 1) ? sun_dir : moon_dir;
 
+    vec4 baseColor     = gb.albedo;
     vec4 spec        = gb.specular; // NOTE: PBR linear Emissive
 
 #if defined(HAS_SUN_SHADOW) || defined(HAS_SSAO)

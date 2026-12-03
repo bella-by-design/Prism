@@ -52,7 +52,6 @@ uniform mat3 normal_matrix;
 in vec3 vary_position;
 
 void mirrorClip(vec3 pos);
-void mirrorClipAlpha(vec3 pos);
 vec4 encodeNormal(vec3 n, float env, float gbuffer_flag);
 
 #if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND)
@@ -95,11 +94,6 @@ void waterClip(vec3 pos);
 
 vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 npos, vec3 diffuse, vec4 spec, vec3 v, vec3 n, vec4 lp, vec3 ln, float la, float fa, float is_pointlight, inout float glare, float ambiance)
 {
-    if (dot(light_col, light_col) <= 0.0 || la <= 0.0)
-    {
-        return vec3(0.0);
-    }
-
     // SL-14895 inverted attenuation work-around
     // This routine is tweaked to match deferred lighting, but previously used an inverted la value. To reconstruct
     // that previous value now that the inversion is corrected, we reverse the calculations in LLPipeline::setupHWLights()
@@ -108,30 +102,21 @@ vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 npos, vec3 diffuse, vec4 spe
     float inverted_la = falloff_factor / la;
     // Yes, it makes me want to cry as well. DJH
 
-    if (inverted_la <= 0.0)
-    {
-        return vec3(0.0);
-    }
-
     vec3 col = vec3(0);
 
     //get light vector
     vec3 lv = lp.xyz - v;
-    float dist2 = dot(lv, lv);
-    if (dist2 <= 0.0 || dist2 >= inverted_la * inverted_la)
-    {
-        return col;
-    }
 
     //get distance
-    float dist = sqrt(dist2);
+    float dist = length(lv);
     float da = 1.0;
 
-    if (dist > 0.0)
+    dist /= inverted_la;
+
+    if (dist > 0.0 && inverted_la > 0.0)
     {
         //normalize light vector
-        lv /= dist;
-        dist /= inverted_la;
+        lv = normalize(lv);
 
         //distance attenuation
         float dist_atten = clamp(1.0 - (dist - 1.0*(1.0 - fa)) / fa, 0.0, 1.0);
@@ -308,21 +293,13 @@ float getShadow(vec3 pos, vec3 norm)
 
 void main()
 {
-#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND)
-    mirrorClipAlpha(vary_position);
-#endif
+    mirrorClip(vary_position);
     applyWaterClip();
 
     // diffcol == diffuse map combined with vertex color
     vec4 diffcol = texture(diffuseMap, vary_texcoord0.xy);
-    alphaMask(diffcol.a);
-#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND)
-    if (vertex_color.a < 0.002 || (diffcol.a < 0.002 && env_intensity <= 0.0 && specular_color.a <= 0.0))
-    {
-        discard;
-    }
-#endif
     diffcol.rgb *= vertex_color.rgb;
+    alphaMask(diffcol.a);
 
     // spec == specular map combined with specular color
     vec4 spec = getSpecular();
@@ -362,7 +339,7 @@ void main()
     vec3 ambenv = amblit;
     vec3 glossenv = vec3(0.0);
     vec3 legacyenv = vec3(0.0);
-    sampleReflectionProbesLegacy(ambenv, glossenv, legacyenv, gl_FragCoord.xy / screen_res, pos.xyz, norm.xyz, glossiness, env, true, amblit_linear);
+    sampleReflectionProbesLegacy(ambenv, glossenv, legacyenv, pos.xy*0.5+0.5, pos.xyz, norm.xyz, glossiness, env, true, amblit_linear);
 
     color = ambenv;
 

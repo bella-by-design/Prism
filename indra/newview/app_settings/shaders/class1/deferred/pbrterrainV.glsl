@@ -47,7 +47,6 @@ in vec4 diffuse_color;
 in vec2 texcoord1;
 #endif
 
-uniform vec4 clipPlane;
 out vec3 vary_position;
 out vec3 vary_normal;
 #if TERRAIN_PLANAR_TEXTURE_SAMPLE_COUNT == 3
@@ -202,5 +201,4 @@ void main()
 #elif TERRAIN_PAINT_TYPE == TERRAIN_PAINT_TYPE_PBR_PAINTMAP
     vary_texcoord = position.xy / region_scale;
 #endif
-    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

@@ -34,17 +34,11 @@ uniform float clipSign;
 
 void mirrorClip(vec3 pos)
 {
-    // Hardware gl_ClipDistance[0] handles mirror clipping for opaque G-Buffer shaders
-    // when GL_CLIP_DISTANCE0 is enabled in renderGeomDeferred(), preserving Early-Z.
-}
-
-void mirrorClipAlpha(vec3 pos)
-{
     if (mirror_flag > 0)
     {
         if ((dot(pos.xyz, clipPlane.xyz) + clipPlane.w) < 0.0)
         {
-            discard;
+                discard;
         }
     }
 }

@@ -36,7 +36,6 @@ in vec2 texcoord0;
 out vec3 vary_normal;
 out vec4 vertex_color;
 out vec2 vary_texcoord0;
-uniform vec4 clipPlane;
 out vec3 vary_position;
 
 void main()
@@ -49,5 +48,4 @@ void main()
     vary_normal = normalize(normal_matrix * normal);
 
     vertex_color = diffuse_color;
-    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

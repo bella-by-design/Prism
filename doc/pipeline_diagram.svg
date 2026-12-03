@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 434" width="920" height="434" role="img" aria-label="Prism GPU Compute BC7 and OpenGL 4.3–4.5 Rendering Pipeline Architecture">
+  <defs>
+    <linearGradient id="plBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0C151D"/>
+      <stop offset="100%" stop-color="#091017"/>
+    </linearGradient>
+    <clipPath id="plPrismHex">
+      <path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/>
+    </clipPath>
+    <marker id="plArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#22B8CF"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="1" y="1" width="918" height="432" rx="16" fill="url(#plBg)" stroke="#1B3240" stroke-width="1.5"/>
+
+  <!-- Mini Prism Sprite Emblem -->
+  <g transform="translate(24, 20) scale(0.18)">
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+    <g clip-path="url(#plPrismHex)">
+      <rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/>
+      <polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/>
+      <polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/>
+      <polygon points="51.8,84 51.8,172 88,148" fill="#FFFFFF"/>
+      <polygon points="204.2,84 204.2,172 168,108" fill="#FFFFFF"/>
+      <path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFFFFF"/>
+    </g>
+    <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+    <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+  </g>
+
+  <!-- Header -->
+  <text x="82" y="42" class="sans" font-size="18.5" font-weight="700" fill="#FFFFFF">Prism Rendering &amp; GPU Compute Pipeline</text>
+  <text x="82" y="61" class="sans" font-size="11.5" fill="#84A9B9">Zero-stall texture compression, O(1) avatar/UI hot paths, and modernized OpenGL 4.3–4.5 submission</text>
+  <line x1="24" y1="82" x2="896" y2="82" stroke="#18303D" stroke-width="1"/>
+
+  <!-- LANE 1: GPU COMPUTE BC7 -->
+  <rect x="24" y="96" width="872" height="98" rx="12" fill="#0E1B24" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="42" y="117" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#22B8CF">1. REAL-TIME GPU COMPUTE BC7 TEXTURE PIPELINE</text>
+  <rect x="652" y="103" width="228" height="20" rx="5" fill="#0A7285"/>
+  <text x="766" y="117" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#FFFFFF">0.07 ms/F CPU • Up to 4× Less VRAM</text>
+
+  <!-- Lane 1 Nodes -->
+  <rect x="42" y="129" width="186" height="52" rx="8" fill="#132532" stroke="#1E4B5E" stroke-width="1"/>
+  <text x="135" y="151" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Texture Fetch</text>
+  <text x="135" y="168" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">World &amp; Avatar &gt;= 128²</text>
+
+  <line x1="228" y1="155" x2="254" y2="155" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="259" y="129" width="186" height="52" rx="8" fill="#132532" stroke="#1E4B5E" stroke-width="1"/>
+  <text x="352" y="151" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Orphaned PBO Staging</text>
+  <text x="352" y="168" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">Async Upload + Inline Alpha</text>
+
+  <line x1="445" y1="155" x2="471" y2="155" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="476" y="129" width="186" height="52" rx="8" fill="#0A5969" stroke="#22B8CF" stroke-width="1.2"/>
+  <text x="569" y="151" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">GL 4.3 Compute BC7</text>
+  <text x="569" y="168" text-anchor="middle" class="mono" font-size="10" fill="#C7E8F0">Mode-6 + glTexStorage2D</text>
+
+  <line x1="662" y1="155" x2="688" y2="155" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="693" y="129" width="187" height="52" rx="8" fill="#132532" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="786" y="151" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#C7E8F0">glCopyImageSubData</text>
+  <text x="786" y="168" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">COMPRESSED_RGBA_BPTC</text>
+
+  <!-- LANE 2: CROWDED-AVATAR & UI CPU -->
+  <rect x="24" y="206" width="872" height="98" rx="12" fill="#0E1B24" stroke="#18303D" stroke-width="1"/>
+  <text x="42" y="227" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#C7E8F0">2. CROWDED-AVATAR &amp; MAIN-THREAD CPU THROUGHPUT</text>
+  <rect x="690" y="213" width="190" height="20" rx="5" fill="#103642" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="785" y="227" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#C7E8F0">O(1) Hot Paths • 70 Avatars</text>
+
+  <!-- Lane 2 Nodes -->
+  <rect x="42" y="239" width="186" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="135" y="261" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Pose &amp; Keyframes</text>
+  <text x="135" y="278" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">O(1) Blend + Cursor Cache</text>
+
+  <line x1="228" y1="265" x2="254" y2="265" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="259" y="239" width="186" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="352" y="261" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Dirty-Only Visuals</text>
+  <text x="352" y="278" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">LLJoint Guards + Extents</text>
+
+  <line x1="445" y1="265" x2="471" y2="265" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="476" y="239" width="186" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="569" y="261" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Crowd Cadence &amp; LOD</text>
+  <text x="569" y="278" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">Physics Deadzone + Avatar</text>
+
+  <line x1="662" y1="265" x2="688" y2="265" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="693" y="239" width="187" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="786" y="261" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">O(1) UI &amp; Scene Lists</text>
+  <text x="786" y="278" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">drawChildren + MovedList</text>
+
+  <!-- LANE 3: OPENGL 4.3-4.5 SUBMISSION -->
+  <rect x="24" y="316" width="872" height="98" rx="12" fill="#0E1B24" stroke="#18303D" stroke-width="1"/>
+  <text x="42" y="337" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#C7E8F0">3. MODERNIZED OPENGL 4.3–4.5 SUBMISSION &amp; DEFERRED PASSES</text>
+  <rect x="674" y="323" width="206" height="20" rx="5" fill="#103642" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="777" y="337" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#C7E8F0">-88% Driver CPU • MDI + DSA</text>
+
+  <!-- Lane 3 Nodes -->
+  <rect x="42" y="349" width="186" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="135" y="371" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Vertex Attrib Binding</text>
+  <text x="135" y="388" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">GL 4.3 Active-Bit Traverse</text>
+
+  <line x1="228" y1="375" x2="254" y2="375" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="259" y="349" width="186" height="52" rx="8" fill="#132532" stroke="#1C3948" stroke-width="1"/>
+  <text x="352" y="371" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">GL 4.5 DSA Textures</text>
+  <text x="352" y="388" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">glBindTextureUnit Fast Path</text>
+
+  <line x1="445" y1="375" x2="471" y2="375" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="476" y="349" width="186" height="52" rx="8" fill="#0A5969" stroke="#22B8CF" stroke-width="1.2"/>
+  <text x="569" y="371" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">Persistent MDI Rings</text>
+  <text x="569" y="388" text-anchor="middle" class="mono" font-size="10" fill="#C7E8F0">Coherent Indirect Batches</text>
+
+  <line x1="662" y1="375" x2="688" y2="375" stroke="#22B8CF" stroke-width="1.8" marker-end="url(#plArrow)"/>
+
+  <rect x="693" y="349" width="187" height="52" rx="8" fill="#132532" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="786" y="371" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#C7E8F0">Lazy FBO 0 &amp; Shaders</text>
+  <text x="786" y="388" text-anchor="middle" class="mono" font-size="10" fill="#9CB6C4">Cached DrawBuf + SSAO/DoF</text>
+</svg>

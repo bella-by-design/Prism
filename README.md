@@ -1,11 +1,5 @@
 <p align="center">
-  <img width="160" src="doc/prism_logo.svg" alt="Prism Viewer Logo"/>
-</p>
-
-<h1 align="center">Prism</h1>
-
-<p align="center">
-  A high-FPS, OpenGL 4.3+ performance fork of the Firestorm Second Life viewer, engineered to run maximum graphics settings smoothly in crowded regions.
+  <img src="doc/prism_banner.svg" alt="Prism — High-FPS OpenGL 4.3+ Firestorm Fork"/>
 </p>
 
 <p align="center">
@@ -67,6 +61,10 @@ All benchmarks were captured with **all graphics and rendering options maxed** (
   <img src="doc/benchmark_chart.svg" alt="Prism 70-Avatar Sim FPS and VRAM Comparison"/>
 </p>
 
+<p align="center">
+  <img src="doc/gl_churn_chart.svg" alt="Prism OpenGL Driver CPU and State Churn Reduction"/>
+</p>
+
 Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 
 | Stage / Build | Avg FPS | Median / Peak FPS | Frame Time | VRAM (Detected / Active) | Driver CPU (`nvoglv64.dll`) | GL Churn (`FBO` / `DrawBuf` / `CubeCopy` / `Clear` per F) | Key Changes |
@@ -82,6 +80,14 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 | **Final (`Prism`, 70 Avatars)** | **56.47–59.97** | **57.8–60.2 / 78.3–107.4** | **16.68–17.71 ms** | **8,188 MB / 2,755–4,210 avg (`2,959–4,318` peak)** | **3.10 s (`-88%`)** | **26.8 / 1.0 / 0.7 / 11.2** | Per-camera temporal occlusion throttle (**~5.1×–5.5× FPS**, **-3.1 to -4.7 GB VRAM**, **-86% to -99% GL churn**) |
 
 ## Key Optimizations
+
+<p align="center">
+  <img src="doc/pipeline_diagram.svg" alt="Prism GPU Compute BC7 and Rendering Pipeline"/>
+</p>
+
+<p align="center">
+  <img src="doc/frame_schedule.svg" alt="Prism 16-Frame Temporal Scheduler"/>
+</p>
 
 - **Real-Time OpenGL 4.3 GPU Compute BC7 Texture Compression** — Up to 4× lower texture VRAM (`0.07 ms/frame` CPU cost).
 - **Modernized OpenGL 4.3–4.5 Pipeline** — `ARB_vertex_attrib_binding`, DSA texture binds, lazy `FBO 0` + cached `glDrawBuffers`, and persistent MDI ring buffers.

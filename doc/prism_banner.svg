@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 240" width="920" height="240" role="img" aria-label="Prism — High-FPS OpenGL 4.3+ Firestorm Fork for Second Life">
+  <defs>
+    <linearGradient id="bnrBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1923"/>
+      <stop offset="100%" stop-color="#081017"/>
+    </linearGradient>
+    <clipPath id="bnrCardClip">
+      <rect x="1" y="1" width="918" height="238" rx="16"/>
+    </clipPath>
+    <clipPath id="bnrPrismHex">
+      <path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/>
+    </clipPath>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace; }
+    </style>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="1" y="1" width="918" height="238" rx="16" fill="url(#bnrBg)" stroke="#1B3240" stroke-width="1.5"/>
+
+  <!-- Subtle Geometric Facet Backdrop (Right Edge) -->
+  <g clip-path="url(#bnrCardClip)">
+    <polygon points="710,0 920,0 920,240 640,240" fill="#0A7285" fill-opacity="0.10"/>
+    <polygon points="790,0 920,0 920,165 735,120" fill="#0F94AB" fill-opacity="0.12"/>
+    <polygon points="735,120 920,165 920,240 695,240" fill="#C7E8F0" fill-opacity="0.05"/>
+    <polygon points="845,0 920,0 920,95" fill="#C7E8F0" fill-opacity="0.08"/>
+    <line x1="710" y1="0" x2="640" y2="240" stroke="#1E7B8F" stroke-width="1" stroke-opacity="0.28"/>
+    <line x1="790" y1="0" x2="735" y2="120" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.16"/>
+    <line x1="735" y1="120" x2="920" y2="165" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.16"/>
+  </g>
+
+  <!-- Prism Sprite Emblem -->
+  <g transform="translate(46, 46) scale(0.58)">
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+    <g clip-path="url(#bnrPrismHex)">
+      <rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/>
+      <polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/>
+      <polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/>
+      <polygon points="51.8,84 51.8,172 88,148" fill="#FFFFFF"/>
+      <polygon points="204.2,84 204.2,172 168,108" fill="#FFFFFF"/>
+      <path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFFFFF"/>
+    </g>
+    <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+    <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <text x="226" y="106" class="sans" font-size="56" font-weight="800" letter-spacing="-1" fill="#FFFFFF">Prism</text>
+  <rect x="388" y="72" width="114" height="26" rx="6" fill="#103642" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="445" y="89" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#C7E8F0">WINDOWS x64</text>
+
+  <text x="228" y="138" class="sans" font-size="15.5" fill="#A6C4D2">High-FPS, OpenGL 4.3+ performance fork of the Firestorm Second Life viewer</text>
+
+  <!-- Feature Pills -->
+  <rect x="228" y="160" width="166" height="30" rx="7" fill="#0A7285"/>
+  <text x="311" y="179" text-anchor="middle" class="sans" font-size="12" font-weight="700" fill="#FFFFFF">56–60 FPS (70 Avatars)</text>
+
+  <rect x="404" y="160" width="144" height="30" rx="7" fill="#102935" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="476" y="179" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#C7E8F0">GPU Compute BC7</text>
+
+  <rect x="558" y="160" width="154" height="30" rx="7" fill="#102935" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="635" y="179" text-anchor="middle" class="sans" font-size="12" font-weight="600" fill="#C7E8F0">16.7 ms Frame Pacing</text>
+</svg>

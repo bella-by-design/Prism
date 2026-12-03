@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/prism_banner.svg" alt="Prism — High-Performance Second Life Viewer" width="100%" />
+  <img src="doc/prism_banner.svg" alt="Prism — High-Performance Second Life Viewer" width="100%" />
 </p>
 
 <p align="center">
@@ -52,7 +52,7 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
 ### 1. OpenGL 4.3–4.5 Modernization & Draw Call Reduction
 
 <p align="center">
-  <img src="docs/images/gl_churn_chart.svg" alt="OpenGL API Call Reduction Chart" width="100%" />
+  <img src="doc/gl_churn_chart.svg" alt="OpenGL API Call Reduction Chart" width="100%" />
 </p>
 
 - **GL 4.3 `ARB_vertex_attrib_binding` (`indra/llrender/llvertexbuffer.cpp`):** One-time `glVertexAttribFormat` / `glVertexAttribIFormat` / `glVertexAttribBinding` setup paired with a `_BitScanForward` active-attribute loop using `glBindVertexBuffer`, eliminating redundant `glVertexAttribPointer` state churn.
@@ -63,11 +63,11 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
 ### 2. Render Pipeline & Frame Schedule
 
 <p align="center">
-  <img src="docs/images/pipeline_diagram.svg" alt="Prism Render Pipeline Architecture" width="100%" />
+  <img src="doc/pipeline_diagram.svg" alt="Prism Render Pipeline Architecture" width="100%" />
 </p>
 
 <p align="center">
-  <img src="docs/images/frame_schedule.svg" alt="Prism Frame Scheduling" width="100%" />
+  <img src="doc/frame_schedule.svg" alt="Prism Frame Scheduling" width="100%" />
 </p>
 
 - **Parallel `postSort` (`indra/newview/pipeline.cpp`):** Worker pool (`PostSortPool`) sorts opaque, PBR, material, and rigged passes in parallel across threads.

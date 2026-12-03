@@ -231,8 +231,6 @@ bool LLVOPartGroup::updateGeometry(LLDrawable *drawable)
 {
     LL_PROFILE_ZONE_SCOPED;
 
-    dirtySpatialGroup();
-
     S32 num_parts = mViewerPartGroupp->getCount();
     LLFace *facep;
     LLSpatialGroup* group = drawable->getSpatialGroup();
@@ -241,6 +239,23 @@ bool LLVOPartGroup::updateGeometry(LLDrawable *drawable)
         drawable->movePartition();
         group = drawable->getSpatialGroup();
     }
+
+    // Throttle face-list rebuilds for distant world particle groups to match sim/VBO cadence
+    if (num_parts > 0
+        && group
+        && group->mVertexBuffer.notNull()
+        && drawable->getNumFaces() >= num_parts
+        && getPartitionType() == LLViewerRegion::PARTITION_PARTICLE)
+    {
+        const F32 dist = group->mDistance;
+        const U32 period = (dist > 24.f) ? 4u : ((dist > 10.f) ? 2u : 1u);
+        if (period > 1u && ((gFrameCount + (static_cast<U32>(reinterpret_cast<uintptr_t>(group) >> 6))) % period) != 0u)
+        {
+            return true;
+        }
+    }
+
+    dirtySpatialGroup();
 
     if (group && group->isVisible())
     {
@@ -684,6 +699,17 @@ void LLParticlePartition::rebuildGeom(LLSpatialGroup* group)
         return;
     }
 
+    // Throttle VBO rebuilds for distant world particle groups to match sim cadence (keep close <10m & HUD full rate)
+    if (mPartitionType == LLViewerRegion::PARTITION_PARTICLE && group->mVertexBuffer.notNull())
+    {
+        const F32 dist = group->mDistance;
+        const U32 period = (dist > 24.f) ? 4u : ((dist > 10.f) ? 2u : 1u);
+        if (period > 1u && ((gFrameCount + (static_cast<U32>(reinterpret_cast<uintptr_t>(group) >> 6))) % period) != 0u)
+        {
+            return;
+        }
+    }
+
     if (group->changeLOD())
     {
         group->mLastUpdateDistance = group->mDistance;
@@ -757,6 +783,8 @@ void LLParticlePartition::addGeometryCount(LLSpatialGroup* group, U32& vertex_co
     mFaceList.clear();
 
     LLViewerCamera* camera = LLViewerCamera::getInstance();
+    const LLVector3 cam_origin = camera->getOrigin();
+    const LLVector3 cam_at = camera->getAtAxis();
     for (LLSpatialGroup::element_iter i = group->getDataBegin(); i != group->getDataEnd(); ++i)
     {
         LLDrawable* drawablep = (LLDrawable*)(*i)->getDrawable();
@@ -770,7 +798,8 @@ void LLParticlePartition::addGeometryCount(LLSpatialGroup* group, U32& vertex_co
         obj->mDepth = 0.f;
 
         U32 count = 0;
-        for (S32 j = 0; j < drawablep->getNumFaces(); ++j)
+        const S32 num_faces = drawablep->getNumFaces();
+        for (S32 j = 0; j < num_faces; ++j)
         {
             drawablep->updateFaceSize(j);
 
@@ -784,14 +813,17 @@ void LLParticlePartition::addGeometryCount(LLSpatialGroup* group, U32& vertex_co
             index_count += facep->getIndicesCount();
 
             count++;
-            facep->mDistance = (facep->mCenterLocal - camera->getOrigin()) * camera->getAtAxis();
+            facep->mDistance = (facep->mCenterLocal - cam_origin) * cam_at;
             obj->mDepth += facep->mDistance;
 
             mFaceList.push_back(facep);
             llassert(facep->getIndicesCount() < 65536);
         }
 
-        obj->mDepth /= count;
+        if (count > 0)
+        {
+            obj->mDepth /= count;
+        }
     }
 }
 

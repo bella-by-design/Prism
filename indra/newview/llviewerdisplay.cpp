@@ -993,6 +993,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 gTextureList.updateImages(max_image_decode_time);
             }
 
+            if ((gFrameCount & 7u) == 0u)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("GLTF Materials Cleanup");
                 //remove dead gltf materials

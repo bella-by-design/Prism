@@ -30,6 +30,7 @@
 #include "linden_common.h"
 
 #include "llimagegl.h"
+#include "llbc7compressor.h"
 
 #include "llerror.h"
 #include "llfasttimer.h"
@@ -141,6 +142,7 @@ S32 LLImageGL::sCount                   = 0;
 F32 LLImageGL::sLastFrameTime           = 0.f;
 LLImageGL* LLImageGL::sDefaultGLTexture = NULL ;
 bool LLImageGL::sCompressTextures = false;
+bool LLImageGL::sCompressTexturesBC7 = true;
 std::unordered_set<LLImageGL*> LLImageGL::sImageList;
 
 
@@ -315,6 +317,7 @@ S32 LLImageGL::dataFormatBits(S32 dataformat)
     case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT:    return 8;
     case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:          return 8;
     case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:    return 8;
+    case GL_COMPRESSED_RGBA_BPTC_UNORM:             return 8;
     case GL_LUMINANCE:                              return 8;
     case GL_LUMINANCE8:                             return 8;
     case GL_ALPHA:                                  return 8;
@@ -363,6 +366,7 @@ S64 LLImageGL::dataFormatBytes(S32 dataformat, S32 width, S32 height)
     case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT:
     case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
     case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+    case GL_COMPRESSED_RGBA_BPTC_UNORM:
         if (width < 4) width = 4;
         if (height < 4) height = 4;
         break;
@@ -385,6 +389,7 @@ S32 LLImageGL::dataFormatComponents(S32 dataformat)
       case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT: return 4;
       case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:    return 4;
       case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT: return 4;
+      case GL_COMPRESSED_RGBA_BPTC_UNORM:       return 4;
       case GL_LUMINANCE:                        return 1;
       case GL_ALPHA:                            return 1;
       case GL_RED:                              return 1;
@@ -416,6 +421,7 @@ void LLImageGL::updateStats(F32 current_time)
 //static
 void LLImageGL::destroyGL()
 {
+    LLBC7Compressor::cleanupGL();
     for (S32 stage = 0; stage < gGLManager.mNumTextureImageUnits; stage++)
     {
         gGL.getTexUnit(stage)->unbind(LLTexUnit::TT_TEXTURE);
@@ -827,7 +833,39 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
         }
         else if (!is_compressed)
         {
-            if (mAutoGenMips)
+            const S32 bc7_w = getWidth(mCurrentDiscardLevel);
+            const S32 bc7_h = getHeight(mCurrentDiscardLevel);
+            const LLGLuint dst_tex = (usename != 0) ? static_cast<LLGLuint>(usename) : mTexName;
+            bool bc7_done = false;
+            if (sCompressTexturesBC7
+                && on_main_thread()
+                && dst_tex != 0
+                && mAllowCompression
+                && mTarget == GL_TEXTURE_2D
+                && !mFormatSwapBytes
+                && (mFormatPrimary == GL_RGBA || mFormatPrimary == GL_RGB)
+                && mFormatType == GL_UNSIGNED_BYTE
+                && bc7_w >= 128 && bc7_h >= 128
+                && (bc7_w & 3) == 0 && (bc7_h & 3) == 0)
+            {
+                S32 bc7_mips = 1;
+                if (LLBC7Compressor::compress2D(dst_tex, bc7_w, bc7_h, mFormatPrimary, data_in, mHasMipMaps, bc7_mips))
+                {
+                    free_cur_tex_image();
+                    mFormatInternal = GL_COMPRESSED_RGBA_BPTC_UNORM;
+                    mMipLevels = bc7_mips;
+                    alloc_tex_image(bc7_w, bc7_h, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
+                    analyzeAlpha(data_in, bc7_w, bc7_h);
+                    updatePickMask(bc7_w, bc7_h, data_in);
+                    bc7_done = true;
+                }
+            }
+
+            if (bc7_done)
+            {
+                stop_glerror();
+            }
+            else if (mAutoGenMips)
             {
                 stop_glerror();
                 {
@@ -2222,36 +2260,38 @@ bool LLImageGL::analyzeAlphaData(
     {
         llassert(w % 2 == 0);
         llassert(h % 2 == 0);
+        // Subsample stride for large textures (>= 256) to keep inline alpha classification ~30us
+        // while preserving statistically uniform 2x2 coverage across the entire image.
+        const U32 step = (w >= 512 && h >= 512) ? 8u : ((w >= 256 && h >= 256) ? 4u : 2u);
+        const U32 row_bytes = w * alpha_stride;
+        const U32 x_step_bytes = step * alpha_stride;
+        U32 sampled_pixels = 0;
         const GLubyte* rowstart = ((const GLubyte*)data_in) + alpha_offset;
-        for (U32 y = 0; y < h; y += 2)
+        for (U32 y = 0; y < h; y += step)
         {
             const unsigned char* current = rowstart;
-            for (U32 x = 0; x < w; x += 2)
+            for (U32 x = 0; x < w; x += step)
             {
                 const U32 s1 = current[0];
-                alphatotal += s1;
-                const U32 s2 = current[w * alpha_stride];
-                alphatotal += s2;
-                current += alpha_stride;
-                const U32 s3 = current[0];
-                alphatotal += s3;
-                const U32 s4 = current[w * alpha_stride];
-                alphatotal += s4;
-                current += alpha_stride;
-
-                ++sample[s1 / 16];
-                ++sample[s2 / 16];
-                ++sample[s3 / 16];
-                ++sample[s4 / 16];
+                const U32 s2 = current[row_bytes];
+                const U32 s3 = current[alpha_stride];
+                const U32 s4 = current[row_bytes + alpha_stride];
+                current += x_step_bytes;
 
                 const U32 asum = (s1 + s2 + s3 + s4);
-                alphatotal += asum;
-                sample[asum / (16 * 4)] += 4;
+                alphatotal += asum * 2u;
+
+                ++sample[s1 >> 4];
+                ++sample[s2 >> 4];
+                ++sample[s3 >> 4];
+                ++sample[s4 >> 4];
+                sample[asum >> 6] += 4;
+                sampled_pixels += 8u;
             }
 
-            rowstart += 2 * w * alpha_stride;
+            rowstart += static_cast<size_t>(step) * row_bytes;
         }
-        length *= 2; // we sampled everything twice, essentially
+        length = sampled_pixels;
     }
     else
     {
@@ -2306,86 +2346,10 @@ void LLImageGL::analyzeAlpha(const void* data_in, U32 w, U32 h)
     if (!data_in || sSkipAnalyzeAlpha || !mNeedsAlphaAndPickMask)
         return;
 
-    // Already on a worker thread or a small image - analyze immediately
-    if (!on_main_thread() || (w < 64 && h < 64))
-    {
-        LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
-        // Should have been incremented by destroyGLTexture,
-        // but increment either way, for extra safety.
-        ++mAlphaAnalysisSerial;
-
-        mIsMask = analyzeAlphaData(data_in, w, h, mAlphaOffset, mAlphaStride);
-        return;
-    }
-
-    // On main thread - defer to worker thread
-
-    // Capture context
-    const S8 alpha_offset = mAlphaOffset;
-    const S8 alpha_stride = mAlphaStride;
-    const U32 request_serial = ++mAlphaAnalysisSerial;
-
-    // Copy data for worker thread
-    const size_t data_size = size_t(w) * size_t(h) * size_t(alpha_stride);
-    U8* data_copy = new (std::nothrow) U8[data_size];
-
-    if (!data_copy)
-    {
-        LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
-        mIsMask = analyzeAlphaData(data_in, w, h, alpha_offset, alpha_stride);
-        return;
-    }
-    memcpy(data_copy, static_cast<const U8*>(data_in), data_size);
-
-    // Viewer can rapidly switch between lods, which would invalidate
-    // previous analysis results.
-    // Use a serial number to filter out obsolete analysis results.
-
-    ref(); // Keep texture alive
-
-    auto mainq = mMainQueue.lock();
-
-    // Get the GL thread queue
-    auto workerq = LLImageGLThread::sEnabledTextures ?
-        LL::WorkQueue::getInstance("LLImageGL") : // Use the image processing queue if available
-        LL::WorkQueue::getInstance("General"); // Fallback to general
-
-    bool posted_job = false;
-    if (mainq && workerq)
-    {
-        posted_job = mainq->postTo(
-            workerq,
-            // Worker thread: analyze alpha
-            [data_copy, w, h, alpha_offset, alpha_stride]() -> bool
-        {
-            LL_PROFILE_ZONE_NAMED("Deffered alpha mask analysis");
-            bool is_mask = LLImageGL::analyzeAlphaData(data_copy, w, h, alpha_offset, alpha_stride);
-            delete[] data_copy;
-            return is_mask;
-        },
-            // Main thread: apply result
-            [this, request_serial](bool is_mask)
-        {
-            // Only apply if no newer analysis has been requested
-            if (mAlphaAnalysisSerial == request_serial)
-            {
-                mIsMask = is_mask;
-            }
-            unref();
-        }
-        );
-
-        // Conservative default until analysis completes
-        mIsMask = false;
-    }
-    if (!posted_job)
-    {
-        LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
-        // Queues not available - fall back to synchronous analysis
-        delete[] data_copy;
-        mIsMask = analyzeAlphaData(data_in, w, h, mAlphaOffset, mAlphaStride);
-        unref();
-    }
+    // Run fast strided alpha analysis inline (zero 4MB heap alloc + memcpy stall on main thread)
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
+    ++mAlphaAnalysisSerial;
+    mIsMask = analyzeAlphaData(data_in, w, h, mAlphaOffset, mAlphaStride);
 }
 
 //----------------------------------------------------------------------------
@@ -2465,22 +2429,47 @@ void LLImageGL::updatePickMask(S32 width, S32 height, const U8* data_in)
 
     U32 pick_bit = 0;
 
-    for (S32 y = 0; y < height; y += 2)
+    if ((width & 15) == 0)
     {
-        for (S32 x = 0; x < width; x += 2)
+        // Fast branchless path: 16 horizontal RGBA pixels -> 8 sampled pixels (step 2) -> 1 output byte
+        U8* dst = mPickMask;
+        const S32 row_stride = width * 4;
+        for (S32 y = 0; y < height; y += 2)
         {
-            U8 alpha = data_in[(y*width+x)*4+3];
-
-            if (alpha > 32)
+            const U8* row = data_in + static_cast<size_t>(y) * row_stride + 3;
+            for (S32 x = 0; x < width; x += 16)
             {
-                U32 pick_idx = pick_bit/8;
-                U32 pick_offset = pick_bit%8;
-                llassert(pick_idx < pickSize);
-
-                mPickMask[pick_idx] |= 1 << pick_offset;
+                U8 mask = static_cast<U8>(
+                      ((row[0]  > 32) << 0)
+                    | ((row[8]  > 32) << 1)
+                    | ((row[16] > 32) << 2)
+                    | ((row[24] > 32) << 3)
+                    | ((row[32] > 32) << 4)
+                    | ((row[40] > 32) << 5)
+                    | ((row[48] > 32) << 6)
+                    | ((row[56] > 32) << 7));
+                *dst++ = mask;
+                row += 64;
             }
-
-            ++pick_bit;
+        }
+    }
+    else
+    {
+        for (S32 y = 0; y < height; y += 2)
+        {
+            const U8* row = data_in + static_cast<size_t>(y) * width * 4 + 3;
+            for (S32 x = 0; x < width; x += 2)
+            {
+                if (*row > 32)
+                {
+                    U32 pick_idx = pick_bit >> 3;
+                    U32 pick_offset = pick_bit & 7;
+                    llassert(pick_idx < pickSize);
+                    mPickMask[pick_idx] |= static_cast<U8>(1u << pick_offset);
+                }
+                row += 8;
+                ++pick_bit;
+            }
         }
     }
 }
@@ -2581,6 +2570,31 @@ bool LLImageGL::scaleDown(S32 desired_discard)
 
     S32 desired_width = getWidth(desired_discard);
     S32 desired_height = getHeight(desired_discard);
+
+    if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM)
+    {
+        S32 dst_mips = 1;
+        if (mHasMipMaps)
+        {
+            S32 d = llmax(desired_width, desired_height);
+            while (d > 1) { d >>= 1; ++dst_mips; }
+        }
+        const S32 cur_w = getWidth(mCurrentDiscardLevel);
+        const S32 cur_h = getHeight(mCurrentDiscardLevel);
+        const LLGLuint old_tex = mTexName;
+        if (LLBC7Compressor::downscaleBC7(mTexName, cur_w, cur_h, mip, desired_width, desired_height, dst_mips))
+        {
+            free_tex_image(old_tex);
+            gGL.getTexUnit(0)->bind(this);
+            alloc_tex_image(desired_width, desired_height, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+            mMipLevels = dst_mips;
+            mTexOptionsDirty = true;
+            mCurrentDiscardLevel = desired_discard;
+            return true;
+        }
+        return false;
+    }
 
     if (gGLManager.mDownScaleMethod == 0)
     { // use an FBO to downscale the texture

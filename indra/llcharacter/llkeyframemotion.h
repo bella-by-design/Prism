@@ -353,6 +353,9 @@ public:
         key_map_t       mKeys;
         RotationKey     mLoopInKey;
         RotationKey     mLoopOutKey;
+        std::vector<F32>         mFlatTimes;
+        std::vector<RotationKey> mFlatKeys;
+        size_t                   mLastIdx = 0;
     };
 
     //-------------------------------------------------------------------------
@@ -372,6 +375,9 @@ public:
         key_map_t       mKeys;
         PositionKey     mLoopInKey;
         PositionKey     mLoopOutKey;
+        std::vector<F32>         mFlatTimes;
+        std::vector<PositionKey> mFlatKeys;
+        size_t                   mLastIdx = 0;
     };
 
     //-------------------------------------------------------------------------

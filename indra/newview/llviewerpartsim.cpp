@@ -818,6 +818,14 @@ void LLViewerPartSim::updateSimulation()
             {
                 visirate = 8;
             }
+            else if (vobj->mDrawable->mDistanceWRTCamera > 24.f)
+            {
+                visirate = 4;
+            }
+            else if (vobj->mDrawable->mDistanceWRTCamera > 10.f)
+            {
+                visirate = 2;
+            }
         }
 
         if ((LLDrawable::getCurrentFrame()+mViewerPartGroups[i]->mID)%visirate == 0)

@@ -5343,6 +5343,38 @@ void LLVOAvatar::computeUpdatePeriod()
             mUpdatePeriod = UPDATE_RATE_FAST;
         }
     }
+    else if (!isSelf() && !isUIAvatar() && !mNeedsAnimUpdate)
+    {
+        if (!isVisible())
+        {
+            mUpdatePeriod = 12;
+        }
+        else if (mDrawable.notNull())
+        {
+            const F32 dist = mDrawable->mDistanceWRTCamera;
+            const bool crowded = (sNumVisibleAvatars > 20);
+            if (dist > (crowded ? 35.f : 48.f))
+            {
+                mUpdatePeriod = 6;
+            }
+            else if (dist > (crowded ? 20.f : 32.f))
+            {
+                mUpdatePeriod = 4;
+            }
+            else if (dist > (crowded ? 8.f : 16.f))
+            {
+                mUpdatePeriod = 2;
+            }
+            else
+            {
+                mUpdatePeriod = 1;
+            }
+        }
+        else
+        {
+            mUpdatePeriod = 4;
+        }
+    }
     else
     {
         mUpdatePeriod = 1;
@@ -5808,7 +5840,10 @@ bool LLVOAvatar::updateCharacter(LLAgent &agent)
     //--------------------------------------------------------------------
     if (!needs_update && !isSelf())
     {
-        updateMotions(LLCharacter::HIDDEN_UPDATE);
+        if (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 3) == 0)
+        {
+            updateMotions(LLCharacter::HIDDEN_UPDATE);
+        }
         return false;
     }
 
@@ -8436,6 +8471,16 @@ bool LLVOAvatar::updateJointLODs()
         }
 
         // now select meshes to render based on adjusted pixel area
+        // Skip full 130-joint recursive LOD traversal when pixel area changed <5% (periodic safety refresh every 120 frames)
+        if (mLastLODPixelArea >= 0.f
+            && fabsf(mAdjustedPixelArea - mLastLODPixelArea) <= mLastLODPixelArea * 0.05f
+            && (gFrameCount - mLastLODUpdateFrame) < 120u)
+        {
+            return false;
+        }
+        mLastLODPixelArea = mAdjustedPixelArea;
+        mLastLODUpdateFrame = gFrameCount;
+
         LLViewerJoint* root = dynamic_cast<LLViewerJoint*>(mRoot);
         bool res = false;
         if (root)
@@ -10660,6 +10705,17 @@ bool LLVOAvatar::hasHUDAttachment() const
 
 LLBBox LLVOAvatar::getHUDBBox() const
 {
+    static const LLVOAvatar* sCachedAv = nullptr;
+    static U32 sCachedFrame = 0xFFFFFFFFu;
+    static size_t sCachedAttachCount = 0;
+    static LLBBox sCachedBBox;
+
+    const size_t cur_attach = mAttachmentPoints.size();
+    if (sCachedAv == this && sCachedAttachCount == cur_attach && (gFrameCount - sCachedFrame) < 8u)
+    {
+        return sCachedBBox;
+    }
+
     LLBBox bbox;
     for (attachment_map_t::const_iterator iter = mAttachmentPoints.begin();
          iter != mAttachmentPoints.end();
@@ -10697,6 +10753,10 @@ LLBBox LLVOAvatar::getHUDBBox() const
         }
     }
 
+    sCachedAv = this;
+    sCachedFrame = gFrameCount;
+    sCachedAttachCount = cur_attach;
+    sCachedBBox = bbox;
     return bbox;
 }
 
@@ -11395,7 +11455,8 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
     U64 hash = skin->mHash;
     MatrixPaletteCache& entry = mMatrixPaletteCache[hash];
 
-    if (entry.mFrame != gFrameCount)
+    const U32 period = (!isSelf() && mUpdatePeriod > 1) ? static_cast<U32>(mUpdatePeriod) : 1u;
+    if (entry.mGLMp.empty() || (gFrameCount - entry.mFrame) >= period)
     {
         LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
 

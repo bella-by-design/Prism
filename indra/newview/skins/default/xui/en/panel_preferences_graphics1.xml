@@ -1366,12 +1366,24 @@ If you do not understand the distinction then leave this control alone."
             Texture Rendering:
         </text>
 
+        <check_box
+         control_name="RenderCompressTexturesBC7"
+         follows="left|top"
+         height="16"
+         label="GPU BC7 Texture Compression (4x lower VRAM)"
+         layout="topleft"
+         left_delta="10"
+         name="FSRenderCompressTexturesBC7"
+         tool_tip="Uses an OpenGL 4.3 GPU compute shader to compress world and avatar textures (128x128 and larger) into BC7 format, cutting VRAM usage by up to 4x with near-lossless quality. Applies to newly loaded textures."
+         top_pad="4"
+         width="340"/>
+
         <text
          type="string"
          follows="left|top"
          height="16"
          layout="topleft"
-         left_delta="10"
+         left_delta="0"
          name="FSRestrictMaxTextureSize"
          top_pad="5"
          width="250">

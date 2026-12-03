@@ -284,7 +284,7 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
             lastVB->setBuffer();
         }
 
-        if (!rigged && !tex_setup)
+        if (!tex_setup)
         {
             gGL.syncMatrices();
             const size_t idx_stride = (vb->getNumIndices() > 0 && (vb->getIndicesSize() / vb->getNumIndices()) == 4) ? 4 : 2;
@@ -303,6 +303,7 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
             {
                 LLDrawInfo* next = *i;
                 if (next->mVertexBuffer.get() != vb
+                    || (rigged && (next->mAvatar != params.mAvatar || next->mSkinInfo != params.mSkinInfo))
                     || next->mModelMatrix != params.mModelMatrix
                     || next->mTextureMatrix != nullptr
                     || next->mTexture != lastDiffuse

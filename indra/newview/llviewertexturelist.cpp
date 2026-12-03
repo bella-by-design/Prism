@@ -62,6 +62,7 @@
 #include "llviewerdisplay.h"
 #include "llviewerwindow.h"
 #include "llprogressview.h"
+#include "llstartup.h"
 
 ////////////////////////////////////////////////////////////////////////////
 
@@ -367,6 +368,7 @@ void LLViewerTextureList::shutdown()
     mFastCacheList.clear();
 
     mUUIDMap.clear();
+    mUUIDHashMap.clear();
 
     mImageList.clear();
 
@@ -711,8 +713,8 @@ void LLViewerTextureList::findTexturesByID(const LLUUID &image_id, std::vector<L
 LLViewerFetchedTexture *LLViewerTextureList::findImage(const LLTextureKey &search_key)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
-    uuid_map_t::iterator iter = mUUIDMap.find(search_key);
-    if (iter == mUUIDMap.end())
+    auto iter = mUUIDHashMap.find(search_key);
+    if (iter == mUUIDHashMap.end())
         return NULL;
     return iter->second;
 }
@@ -811,6 +813,7 @@ void LLViewerTextureList::addImage(LLViewerFetchedTexture *new_image, ETexListTy
 
     addImageToList(new_image);
     mUUIDMap[key] = new_image;
+    mUUIDHashMap[key] = new_image;
     new_image->setTextureListType(tex_type);
 }
 
@@ -826,6 +829,7 @@ void LLViewerTextureList::deleteImage(LLViewerFetchedTexture *image)
         }
         LLTextureKey key(image->getID(), (ETexListType)image->getTextureListType());
         llverify(mUUIDMap.erase(key) == 1);
+        mUUIDHashMap.erase(key);
         sNumImages--;
         removeImageFromList(image);
     }
@@ -872,16 +876,26 @@ void LLViewerTextureList::updateImages(F32 max_time)
     F32 min_time = max_time * 0.33f;
     F32 remaining_time = max_time;
 
+    const bool in_world = (LLStartUp::getStartupState() >= STATE_STARTED);
+
     //loading from fast cache
     remaining_time -= updateImagesLoadingFastCache(remaining_time);
     remaining_time = llmax(remaining_time, min_time);
 
-    //dispatch to texture fetch threads
-    remaining_time -= updateImagesFetchTextures(remaining_time);
-    remaining_time = llmax(remaining_time, min_time);
+    // In-world: alternate fetch-priority scanning (even frames) and GPU texture creation (odd frames)
+    // so both never stack on the same frame while maintaining full texture streaming throughput.
+    if (!in_world || (gFrameCount & 1u) == 0u)
+    {
+        //dispatch to texture fetch threads
+        remaining_time -= updateImagesFetchTextures(remaining_time);
+        remaining_time = llmax(remaining_time, min_time);
+    }
 
-    //handle results from decode threads
-    updateImagesCreateTextures(remaining_time);
+    if (!in_world || (gFrameCount & 1u) != 0u)
+    {
+        //handle results from decode threads
+        updateImagesCreateTextures(remaining_time);
+    }
 
     bool didone = false;
     for (image_list_t::iterator iter = mCallbackList.begin();
@@ -940,7 +954,7 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
         bool on_screen = false;
 
         U32 face_count = 0;
-        U32 max_faces_to_check = 1024;
+        U32 max_faces_to_check = 128;
 
         // get adjusted bias based on image resolution
         LLImageGL* img = imagep->getGLTexture();
@@ -970,7 +984,7 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
                     F32 radius;
                     F32 cos_angle_to_view_dir;
 
-                    if ((gFrameCount - face->mLastTextureUpdate) > 10)
+                    if ((gFrameCount - face->mLastTextureUpdate) > 20)
                     { // only call calcPixelArea at most once every 10 frames for a given face
                         // this helps eliminate redundant calls to calcPixelArea for faces that have multiple textures
                         // assigned to them, such as is the case with GLTF materials or Blinn-Phong materials
@@ -1127,6 +1141,9 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
     //
 
     LLTimer create_timer;
+    U32 num_created = 0;
+    U32 num_large_created = 0;
+    const bool in_world = (LLStartUp::getStartupState() >= STATE_STARTED);
 
     while (!mCreateTextureList.empty())
     {
@@ -1151,6 +1168,11 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
         if (!redundant_load)
         {
            imagep->createTexture();
+           ++num_created;
+           if (imagep->getWidth() >= 256 || imagep->getHeight() >= 256)
+           {
+               ++num_large_created;
+           }
         }
 
         imagep->postCreateTexture();
@@ -1166,13 +1188,14 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
             imagep->scaleDown();
         }
 
-        if (create_timer.getElapsedTimeF32() > max_time)
+        if ((in_world && (num_large_created >= 1u || num_created >= 2u))
+            || create_timer.getElapsedTimeF32() > max_time)
         {
             break;
         }
     }
 
-    if (!mDownScaleQueue.empty() && gPipeline.mDownResMap.isComplete())
+    if (num_created == 0 && !mDownScaleQueue.empty() && gPipeline.mDownResMap.isComplete())
     {
         LLGLDisable blend(GL_BLEND);
         gGL.setColorMask(true, true);
@@ -1185,10 +1208,8 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
         // give time to downscaling first -- if mDownScaleQueue is not empty, we're running out of memory and need
         // to free up memory by discarding off screen textures quickly
 
-        // do at least 5 and make sure we don't get too far behind even if it violates
-        // the time limit.  If we don't downscale quickly the viewer will hit swap and may
-        // freeze.
-        S32 min_count = (S32)mCreateTextureList.size() / 20 + 5;
+        // Cap per-frame downscale count to avoid multi-ms glCopyTexSubImage2D + glGenerateMipmap stalls
+        S32 min_count = 2;
 
         create_timer.reset();
         while (!mDownScaleQueue.empty())
@@ -1206,7 +1227,7 @@ F32 LLViewerTextureList::updateImagesCreateTextures(F32 max_time)
             image->mDownScalePending = false;
             mDownScaleQueue.pop();
 
-            if (create_timer.getElapsedTimeF32() > max_time && --min_count <= 0)
+            if (--min_count <= 0 || create_timer.getElapsedTimeF32() > max_time)
             {
                 break;
             }

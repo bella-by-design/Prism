@@ -358,7 +358,7 @@ void LLSkinningUtil::updateRiggingInfo(const LLMeshSkinInfo* skin, LLVOAvatar *a
                             S32 joint_num = skin->mJointNums[joint_index];
                             if (joint_num >= 0 && joint_num < LL_CHARACTER_MAX_ANIMATED_JOINTS)
                             {
-                                rig_info_tab[joint_num].setIsRiggedTo(true);
+                                rig_info_tab.markJointRigged(joint_num);
 
                                 size_t bind_poses_size = skin->mBindPoseMatrix.size();
                                 const LLMatrix4a& mat = bind_poses_size > joint_index ? skin->mBindPoseMatrix[joint_index] : LLMatrix4a::identity();

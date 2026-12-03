@@ -638,6 +638,13 @@ static void settings_to_globals()
     LLRender::sNsightDebugSupport = gSavedSettings.getBOOL("RenderNsightDebugSupport");
     LLRender::sAnisotropicFilteringLevel = static_cast<F32>(gSavedSettings.getU32("RenderAnisotropicLevel"));
     LLImageGL::sCompressTextures        = gSavedSettings.getBOOL("RenderCompressTextures");
+    LLImageGL::sCompressTexturesBC7     = gSavedSettings.getBOOL("RenderCompressTexturesBC7");
+    if (LLControlVariable* bc7_ctrl = gSavedSettings.getControl("RenderCompressTexturesBC7"))
+    {
+        bc7_ctrl->getSignal()->connect([](LLControlVariable*, const LLSD& val, const LLSD&) {
+            LLImageGL::sCompressTexturesBC7 = val.asBoolean();
+        });
+    }
     LLVOVolume::sLODFactor              = llclamp(gSavedSettings.getF32("RenderVolumeLODFactor"), 0.01f, MAX_LOD_FACTOR);
     LLVOVolume::sDistanceFactor         = 1.f-LLVOVolume::sLODFactor * 0.1f;
     LLVolumeImplFlexible::sUpdateFactor = gSavedSettings.getF32("RenderFlexTimeFactor");
@@ -1763,7 +1770,10 @@ bool LLAppViewer::doFrame()
             LLTrace::BlockTimer::logStats();
         }
 
-        LLTrace::get_thread_recorder()->pullFromChildren();
+        if ((gFrameCount & 3u) == 0u)
+        {
+            LLTrace::get_thread_recorder()->pullFromChildren();
+        }
 
         //clear call stack records
         LL_CLEAR_CALLSTACKS();

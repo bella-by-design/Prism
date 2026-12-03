@@ -27,34 +27,41 @@ All benchmarks were captured in a heavy Second Life stress scene with **all grap
 | **Memory** | 64 GB RAM |
 | **OS** | Windows 11 Pro (x64) |
 
-### Measured Results (Baseline vs. Bella Firestorm)
+### Measured Results (Stock Baseline → Bella Firestorm, 70-Avatar Sim)
 
-| Metric | Stock Baseline | Bella Firestorm | Improvement |
+Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`** with **all graphics and rendering options maxed** (newest run in a live **70-avatar** Second Life region: `69` other avatars + `self`):
+
+| Metric | Original Stock Baseline | Bella Firestorm (70 Avatars) | Improvement |
 | --- | --- | --- | --- |
-| **Frame Rate (All-Max Stress Scene)** | 9–12 FPS | **52–56.1 FPS** | **~5× faster** |
-| **GPU Utilization** | CPU-bound | **92–100%** | Eliminated CPU/driver bottleneck |
-| **NVIDIA Driver CPU (`nvoglv64.dll`)** | 26.37 s | **19.72 s** | **-25%** driver CPU overhead |
+| **Average Frame Rate** | 9–12 FPS (`~91–111 ms`) | **56.5–60.0 FPS** (`16.7–17.7 ms`) | **~5×–6× faster** |
+| **Median / Peak FPS (70 Avatars)** | ~11 FPS | **57.8–60.2 FPS** median / **78.3–107.4 FPS** peak | Smooth 60 FPS target |
 | **Detected VRAM** | 1,024 MB (fallback cap) | **8,188 MB** (`gpu_class: 4`) | Full 8 GB VRAM unlocked |
-| **`glBindFramebuffer` / frame** | 368 / frame | **75 / frame** | **-80%** FBO churn |
-| **`glCopyTexSubImage3D` / frame** | 77.6 / frame | **17.5 / frame** | **-77%** cubemap copy churn |
-| **`glClear` / frame** | 80.2 / frame | **24.2 / frame** | **-70%** redundant clears |
+| **Active VRAM Usage (8 GB RTX 4060)** | ~7,450 MiB (oversubscribed) | **2,755–4,210 MiB** avg (`2,959–4,318 MiB` peak) | **-3.1 to -4.7 GB** saved (GPU Compute BC7) |
+| **NVIDIA Driver CPU (`nvoglv64.dll`, 15s uProf)** | 26.37 s | **3.10 s** | **-88%** driver CPU overhead |
+| **`glBindFramebuffer` / frame** | 368 / frame | **26.8 / frame** (`1.98 ms/F`) | **-92.7%** FBO churn |
+| **`glDrawBuffers` / frame** | 76.5 / frame | **1.0 / frame** (`0.01 ms/F`) | **-98.7%** draw-buffer churn |
+| **`glCopyTexSubImage3D` / frame** | 77.6 / frame | **0.7 / frame** (`0.01 ms/F`) | **-99.1%** cubemap copy churn |
+| **`glClear` / frame** | 80.2 / frame | **11.2 / frame** (`0.05 ms/F`) | **-86.0%** redundant clears |
 
 ## Key Optimizations
 
+- **Real-Time OpenGL 4.3 GPU Compute BC7 Texture Compression**
+  - Compresses fetched world and avatar textures (`>= 128×128`) into `GL_COMPRESSED_RGBA_BPTC_UNORM` on the GPU using a size-keyed immutable `glTexStorage2D` ping-pong pool, orphaned PBO staging, and `glCopyImageSubData` block copies (`0.07 ms/frame` total CPU overhead), cutting texture VRAM usage by up to **4×** (`RenderCompressTexturesBC7`, toggleable in **Preferences → Graphics → Rendering → Texture Rendering**).
 - **OpenGL 4.3 / 4.4 / 4.5 Pipeline Modernization**
   - OpenGL 4.3 `ARB_vertex_attrib_binding` (`glVertexAttribFormat` / `glVertexAttribIFormat` / `glBindVertexBuffer`) with active-bit traversal to reduce per-draw vertex state churn.
   - OpenGL 4.5 Direct State Access (`glBindTextureUnit`) and redundant-bind fast paths in `LLTexUnit::bindFast` / `unbindFast`.
-  - Persistently-mapped coherent `GL_DRAW_INDIRECT_BUFFER` (`glMultiDrawElementsIndirect`) ring buffers for batched opaque, untextured, material, and glTF draws.
-- **CPU & Render Pipeline Throughput**
-  - Parallelized opaque PBR/Material/Bump pass sorting and zero-sort shadow pass coalescing in `LLPipeline::postSort()`.
-  - Time-sliced hero reflection probe updates (1 cubemap face per frame with deferred radiance generation) and sub-pixel far-shadow cascade culling.
-  - Non-blocking `GL_QUERY_RESULT_NO_WAIT` occlusion query polling with 1-frame GPU latency.
-  - Accurate full-VRAM detection via `GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX` (preventing 1 GB fallback caps on modern GPUs).
+  - Safe lazy backbuffer (`FBO 0`) binding and per-FBO `glDrawBuffers` caching.
+  - Persistently-mapped coherent `GL_DRAW_INDIRECT_BUFFER` (`glMultiDrawElementsIndirect`) ring buffers for batched opaque, untextured, rigged, material, and glTF draws, plus coalesced rigged opaque shadow passes.
+- **Crowded-Avatar CPU & Render Pipeline Throughput**
+  - `O(1)` `LLPoseBlender` hash/vector active-joint blending, `O(1)` sequential cursor caching in `LLKeyframeMotion`, `LLCharacter` dirty-only visual param updates, `LLJoint` equality guards, `LLJointRiggingInfoTab::mActiveJoints` compact iteration, `LLPhysicsMotion` jitter deadzone, and crowd-aware avatar/particle LOD & update cadences.
+  - `O(N)` `LLPipeline::updateMovedList` compaction, `O(1)` `LLViewerTextureList` hash lookup, branchless `updatePickMask`, zero-copy inline `analyzeAlpha`, zero-branch `LLTimer`, and `O(1)` `LLView::drawChildren` screen-rect propagation.
+  - World-space-locked 16-frame shadow cascade & reflection probe schedule, motion-aware SSR updates, and per-camera temporal `GL_QUERY_RESULT_NO_WAIT` occlusion query throttling.
+  - Accurate full-VRAM detection via `GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX` with Windows DWM/FBO headroom reservation.
 - **Deferred Shader Optimizations**
   - Streamlined SSAO (`aoUtil.glsl`), bilateral shadow blur (`blurLightF.glsl`), PCF shadow sampling (`shadowUtil.glsl`), DoF (`postDeferredF.glsl`, `dofCombineF.glsl`), and reflection probe prefiltering (`radianceGenF.glsl`).
-- **Stability & Built-in Diagnostics**
+- **Stability & Isolated Diagnostics**
   - Fixed null-font crash in `LLScrollListText` / `LLFontGL` when opening Avatar Preferences.
-  - Built-in click-through **QA Debugger HUD** (`F9` to show/hide) displaying live FPS, frame time, VRAM usage, hang watchdog, and automatic `DbgHelp` stack trace + minidump capture on crash (`%APPDATA%\Firestorm_x64\logs\`).
+  - Isolated settings/cache directories under `%APPDATA%\BellaFirestorm_x64\` with automatic `DbgHelp` stack trace + minidump capture on crash (`%APPDATA%\BellaFirestorm_x64\logs\`).
 
 ## Building (Windows x64)
 

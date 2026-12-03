@@ -293,6 +293,7 @@ public:
     static LLImageGL* sDefaultGLTexture ;
     static bool sAutomatedTest;
     static bool sCompressTextures;          //use GL texture compression
+    static bool sCompressTexturesBC7;       //use OpenGL 4.3 GPU compute BC7 compression (>=128x128)
 #if DEBUG_MISS
     bool mMissed; // Missed on last bind?
     bool getMissed() const { return mMissed; };

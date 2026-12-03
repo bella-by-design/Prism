@@ -208,20 +208,27 @@ void ms_sleep(U32 ms)
 //
 
 #if LL_WINDOWS
-U64 get_clock_count()
+static U64 init_clock_offset()
 {
-    static bool firstTime = true;
-    static U64 offset;
-        // ensures that callers to this function never have to deal with wrap
-
-    // QueryPerformanceCounter implementation
     LARGE_INTEGER clock_count;
     QueryPerformanceCounter(&clock_count);
-    if (firstTime) {
-        offset = clock_count.QuadPart;
-        firstTime = false;
-    }
-    return clock_count.QuadPart - offset;
+    return static_cast<U64>(clock_count.QuadPart);
+}
+static const U64 sClockOffset = init_clock_offset();
+
+static F64 init_clock_freq_inv()
+{
+    __int64 freq = 1;
+    QueryPerformanceFrequency(reinterpret_cast<LARGE_INTEGER*>(&freq));
+    return 1.0 / static_cast<F64>(freq);
+}
+static const F64 sClockFreqInv = init_clock_freq_inv();
+
+U64 get_clock_count()
+{
+    LARGE_INTEGER clock_count;
+    QueryPerformanceCounter(&clock_count);
+    return static_cast<U64>(clock_count.QuadPart) - sClockOffset;
 }
 
 F64 calc_clock_frequency()
@@ -362,18 +369,33 @@ U64 getElapsedTimeAndUpdate(U64& lastClockCount)
 
 F64SecondsImplicit LLTimer::getElapsedTimeF64() const
 {
-    U64 last = mLastClockCount;
-    return (F64)getElapsedTimeAndUpdate(last) * get_timer_info().mClockFrequencyInv;
+    const U64 now = get_clock_count();
+    const U64 diff = (now >= mLastClockCount) ? (now - mLastClockCount) : 0;
+#if LL_WINDOWS
+    return static_cast<F64>(diff) * sClockFreqInv;
+#else
+    return static_cast<F64>(diff) * get_timer_info().mClockFrequencyInv;
+#endif
 }
 
 F32SecondsImplicit LLTimer::getElapsedTimeF32() const
 {
-    return (F32)getElapsedTimeF64();
+    const U64 now = get_clock_count();
+    const U64 diff = (now >= mLastClockCount) ? (now - mLastClockCount) : 0;
+#if LL_WINDOWS
+    return static_cast<F32>(static_cast<F64>(diff) * sClockFreqInv);
+#else
+    return static_cast<F32>(static_cast<F64>(diff) * get_timer_info().mClockFrequencyInv);
+#endif
 }
 
 F64SecondsImplicit LLTimer::getElapsedTimeAndResetF64()
 {
+#if LL_WINDOWS
+    return (F64)getElapsedTimeAndUpdate(mLastClockCount) * sClockFreqInv;
+#else
     return (F64)getElapsedTimeAndUpdate(mLastClockCount) * get_timer_info().mClockFrequencyInv;
+#endif
 }
 
 F32SecondsImplicit LLTimer::getElapsedTimeAndResetF32()

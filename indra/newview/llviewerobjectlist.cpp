@@ -1719,6 +1719,12 @@ void LLViewerObjectList::cleanDeadObjects(bool use_timer)
         return;
     }
 
+    // Batch small dead-object sweeps across frames to avoid scanning all 20k+ live objects every frame
+    if (use_timer && mNumDeadObjects < 32 && (gFrameCount & 7u) != 0u)
+    {
+        return;
+    }
+
     LL_PROFILE_ZONE_SCOPED;
 
     // <FS:Beq/> FIRE-30694 DeadObject Spam

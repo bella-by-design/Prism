@@ -233,44 +233,65 @@ LLKeyframeMotion::RotationCurve::~RotationCurve()
 //-----------------------------------------------------------------------------
 LLQuaternion LLKeyframeMotion::RotationCurve::getValue(F32 time, F32 duration)
 {
-    LLQuaternion value;
-
-    if (mKeys.empty())
+    const size_t n = mKeys.size();
+    if (n == 0)
     {
-        value = LLQuaternion::DEFAULT;
-        return value;
+        return LLQuaternion::DEFAULT;
     }
 
-    key_map_t::iterator right = mKeys.lower_bound(time);
-    if (right == mKeys.end())
+    if (mFlatTimes.size() != n)
     {
-        // Past last key
-        --right;
-        value = right->second.mRotation;
+        mFlatTimes.clear();
+        mFlatKeys.clear();
+        mFlatTimes.reserve(n);
+        mFlatKeys.reserve(n);
+        for (const auto& kv : mKeys)
+        {
+            mFlatTimes.push_back(kv.first);
+            mFlatKeys.push_back(kv.second);
+        }
+        mLastIdx = 0;
     }
-    else if (right == mKeys.begin() || right->first == time)
+
+    const F32* times = mFlatTimes.data();
+    if (time <= times[0])
     {
-        // Before first key or exactly on a key
-        value = right->second.mRotation;
+        mLastIdx = 0;
+        return mFlatKeys[0].mRotation;
+    }
+    if (time >= times[n - 1])
+    {
+        mLastIdx = n - 1;
+        return mFlatKeys[n - 1].mRotation;
+    }
+
+    size_t right_idx;
+    if (mLastIdx + 1 < n && times[mLastIdx] <= time && time <= times[mLastIdx + 1])
+    {
+        right_idx = mLastIdx + 1;
+    }
+    else if (mLastIdx + 2 < n && times[mLastIdx + 1] <= time && time <= times[mLastIdx + 2])
+    {
+        right_idx = mLastIdx + 2;
     }
     else
     {
-        // Between two keys
-        key_map_t::iterator left = right; --left;
-        F32 index_before = left->first;
-        F32 index_after = right->first;
-        RotationKey& rot_before = left->second;
-        RotationKey& rot_after = right->second;
-        if (right == mKeys.end())
-        {
-            rot_after = mLoopInKey;
-            index_after = duration;
-        }
-
-        F32 u = (time - index_before) / (index_after - index_before);
-        value = interp(u, rot_before, rot_after);
+        const F32* it = std::lower_bound(times, times + n, time);
+        right_idx = static_cast<size_t>(it - times);
     }
-    return value;
+
+    if (right_idx == 0 || times[right_idx] == time)
+    {
+        mLastIdx = right_idx;
+        return mFlatKeys[right_idx].mRotation;
+    }
+
+    const size_t left_idx = right_idx - 1;
+    mLastIdx = left_idx;
+    const F32 index_before = times[left_idx];
+    const F32 index_after = times[right_idx];
+    const F32 u = (time - index_before) / (index_after - index_before);
+    return interp(u, mFlatKeys[left_idx], mFlatKeys[right_idx]);
 }
 
 //-----------------------------------------------------------------------------
@@ -314,46 +335,66 @@ LLKeyframeMotion::PositionCurve::~PositionCurve()
 //-----------------------------------------------------------------------------
 LLVector3 LLKeyframeMotion::PositionCurve::getValue(F32 time, F32 duration)
 {
-    LLVector3 value;
-
-    if (mKeys.empty())
+    const size_t n = mKeys.size();
+    if (n == 0)
     {
-        value.clearVec();
-        return value;
+        return LLVector3::zero;
     }
 
-    key_map_t::iterator right = mKeys.lower_bound(time);
-    if (right == mKeys.end())
+    if (mFlatTimes.size() != n)
     {
-        // Past last key
-        --right;
-        value = right->second.mPosition;
+        mFlatTimes.clear();
+        mFlatKeys.clear();
+        mFlatTimes.reserve(n);
+        mFlatKeys.reserve(n);
+        for (const auto& kv : mKeys)
+        {
+            mFlatTimes.push_back(kv.first);
+            mFlatKeys.push_back(kv.second);
+        }
+        mLastIdx = 0;
     }
-    else if (right == mKeys.begin() || right->first == time)
+
+    const F32* times = mFlatTimes.data();
+    if (time <= times[0])
     {
-        // Before first key or exactly on a key
-        value = right->second.mPosition;
+        mLastIdx = 0;
+        return mFlatKeys[0].mPosition;
+    }
+    if (time >= times[n - 1])
+    {
+        mLastIdx = n - 1;
+        return mFlatKeys[n - 1].mPosition;
+    }
+
+    size_t right_idx;
+    if (mLastIdx + 1 < n && times[mLastIdx] <= time && time <= times[mLastIdx + 1])
+    {
+        right_idx = mLastIdx + 1;
+    }
+    else if (mLastIdx + 2 < n && times[mLastIdx + 1] <= time && time <= times[mLastIdx + 2])
+    {
+        right_idx = mLastIdx + 2;
     }
     else
     {
-        // Between two keys
-        key_map_t::iterator left = right; --left;
-        F32 index_before = left->first;
-        F32 index_after = right->first;
-        PositionKey& pos_before = left->second;
-        PositionKey& pos_after = right->second;
-        if (right == mKeys.end())
-        {
-            pos_after = mLoopInKey;
-            index_after = duration;
-        }
-
-        F32 u = (time - index_before) / (index_after - index_before);
-        value = interp(u, pos_before, pos_after);
+        const F32* it = std::lower_bound(times, times + n, time);
+        right_idx = static_cast<size_t>(it - times);
     }
 
-    llassert(value.isFinite());
+    if (right_idx == 0 || times[right_idx] == time)
+    {
+        mLastIdx = right_idx;
+        return mFlatKeys[right_idx].mPosition;
+    }
 
+    const size_t left_idx = right_idx - 1;
+    mLastIdx = left_idx;
+    const F32 index_before = times[left_idx];
+    const F32 index_after = times[right_idx];
+    const F32 u = (time - index_before) / (index_after - index_before);
+    LLVector3 value = interp(u, mFlatKeys[left_idx], mFlatKeys[right_idx]);
+    llassert(value.isFinite());
     return value;
 }
 

@@ -655,6 +655,16 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+            if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
 
     constexpr GLsizei MAX_MULTI_DRAW = 64;
     GLsizei counts[MAX_MULTI_DRAW];
@@ -890,6 +900,16 @@ void LLRenderPass::pushUntexturedRiggedBatches(U32 type)
     bool skipLastSkin = false;
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+            if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
 
     constexpr GLsizei MAX_MULTI_DRAW = 64;
     GLsizei counts[MAX_MULTI_DRAW];

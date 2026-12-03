@@ -332,10 +332,17 @@ void LLReflectionMapManager::update()
     LLReflectionMap* oldestProbe = nullptr;
     LLReflectionMap* oldestOccluded = nullptr;
 
-    if (mUpdatingProbe != nullptr && (gFrameCount & 1) != 0)
+    if (mUpdatingProbe != nullptr)
     {
-        did_update = true;
-        doProbeUpdate();
+        // Fast-bake the default sky/env probe on region entry; amortize all other probes to mod 16 == 10
+        const bool probe_due = (mUpdatingProbe == mDefaultProbe && !mUpdatingProbe->mComplete)
+            ? true
+            : ((gFrameCount & 15u) == 10u);
+        if (probe_due)
+        {
+            did_update = true;
+            doProbeUpdate();
+        }
     }
 
     // update distance to camera for all probes
@@ -487,8 +494,9 @@ void LLReflectionMapManager::update()
             sRealtimeFace = 0;
             mRealtimeRadiancePass = !mRealtimeRadiancePass;
         }
-        else if ((gFrameCount & 3) == 2)
+        else if (!did_update && (gFrameCount & 15u) == 14u)
         {
+            did_update = true;
             updateProbeFace(closestDynamic, sRealtimeFace);
             if (++sRealtimeFace >= 6)
             {
@@ -514,18 +522,25 @@ void LLReflectionMapManager::update()
       oldestProbe = mDefaultProbe;
     }
 
-    // Stagger non-hero probe updates to frame mod 4 == 3 so they never collide with
-    // shadow cascade 2 (mod 2 == 0), cascade 3 (mod 4 == 1), or probe occlusion (mod 4 == 1).
-    if (!did_update && (gFrameCount & 3) == 3 && oldestProbe != nullptr)
+    // Collision-free 8-frame probe schedule:
+    // Initial unbaked probes update quickly; completed probes refresh on frame % 8 == 5
+    // so they never collide with shadow cascades (mod 2 == 0, mod 8 == 1, mod 8 == 3) or realtime probe (mod 8 == 7).
+    if (!did_update && oldestProbe != nullptr)
     {
-        LLReflectionMap* probe = oldestProbe;
-        llassert(probe->mCubeIndex != -1);
+        const bool start_due = (oldestProbe == mDefaultProbe && !oldestProbe->mComplete)
+            ? true
+            : ((gFrameCount & 15u) == 10u);
+        if (start_due)
+        {
+            LLReflectionMap* probe = oldestProbe;
+            llassert(probe->mCubeIndex != -1);
 
-        probe->autoAdjustOrigin();
+            probe->autoAdjustOrigin();
 
-        sUpdateCount++;
-        mUpdatingProbe = probe;
-        doProbeUpdate();
+            sUpdateCount++;
+            mUpdatingProbe = probe;
+            doProbeUpdate();
+        }
     }
 
     if (oldestOccluded)

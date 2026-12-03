@@ -278,7 +278,7 @@ public:
     }
 
     ESex getSex() const         { return mSex; }
-    void setSex( ESex sex )     { mSex = sex; }
+    void setSex( ESex sex )     { mSex = sex; mAllVisualParamsDirty = true; }
 
     U32             getAppearanceSerialNum() const      { return mAppearanceSerialNum; }
     void            setAppearanceSerialNum( U32 num )   { mAppearanceSerialNum = num; }
@@ -312,6 +312,8 @@ private:
     visual_param_index_map_t::iterator          mCurIterator;
     visual_param_index_map_t                    mVisualParamIndexMap;
     visual_param_name_map_t                     mVisualParamNameMap;
+    std::vector<LLVisualParam*>                 mDirtyVisualParams;
+    bool                                        mAllVisualParamsDirty = true;
 
     static LLStringTable sVisualParamNames;
 

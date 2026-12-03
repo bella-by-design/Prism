@@ -471,36 +471,34 @@ LLPoseBlender::~LLPoseBlender()
 bool LLPoseBlender::addMotion(LLMotion* motion)
 {
     LLPose* pose = motion->getPose();
+    const S32 motion_prio = motion->getPriority();
+    const bool additive = (motion->getBlendType() == LLMotion::ADDITIVE_BLEND);
 
     for(LLJointState* jsp = pose->getFirstJointState(); jsp; jsp = pose->getNextJointState())
     {
         LLJoint *jointp = jsp->getJoint();
         LLJointStateBlender* joint_blender;
-        if (mJointStateBlenderPool.find(jointp) == mJointStateBlenderPool.end())
+        auto it = mJointStateBlenderPool.find(jointp);
+        if (it == mJointStateBlenderPool.end())
         {
             // this is the first time we are animating this joint
             // so create new jointblender and add it to our pool
             joint_blender = new LLJointStateBlender();
-            mJointStateBlenderPool[jointp] = joint_blender;
+            mJointStateBlenderPool.emplace(jointp, joint_blender);
         }
         else
         {
-            joint_blender = mJointStateBlenderPool[jointp];
+            joint_blender = it->second;
         }
 
-        if (jsp->getPriority() == LLJoint::USE_MOTION_PRIORITY)
-        {
-            joint_blender->addJointState(jsp, motion->getPriority(), motion->getBlendType() == LLMotion::ADDITIVE_BLEND);
-        }
-        else
-        {
-            joint_blender->addJointState(jsp, jsp->getPriority(), motion->getBlendType() == LLMotion::ADDITIVE_BLEND);
-        }
+        const S32 prio = (jsp->getPriority() == LLJoint::USE_MOTION_PRIORITY) ? motion_prio : jsp->getPriority();
+        joint_blender->addJointState(jsp, prio, additive);
 
-        // add it to our list of active blenders
-        if (std::find(mActiveBlenders.begin(), mActiveBlenders.end(), joint_blender) == mActiveBlenders.end())
+        // O(1) active list insertion (replaces O(N^2) std::find on std::list)
+        if (!joint_blender->mInActiveList)
         {
-            mActiveBlenders.push_front(joint_blender);
+            joint_blender->mInActiveList = true;
+            mActiveBlenders.push_back(joint_blender);
         }
     }
     return true;
@@ -511,10 +509,9 @@ bool LLPoseBlender::addMotion(LLMotion* motion)
 //-----------------------------------------------------------------------------
 void LLPoseBlender::blendAndApply()
 {
-    for (blender_list_t::iterator iter = mActiveBlenders.begin();
-         iter != mActiveBlenders.end(); )
+    for (LLJointStateBlender* jsbp : mActiveBlenders)
     {
-        LLJointStateBlender* jsbp = *iter++;
+        jsbp->mInActiveList = false;
         jsbp->blendJointStates();
     }
 
@@ -557,10 +554,9 @@ void LLPoseBlender::interpolate(F32 u)
 //-----------------------------------------------------------------------------
 void LLPoseBlender::clearBlenders()
 {
-    for (blender_list_t::iterator iter = mActiveBlenders.begin();
-         iter != mActiveBlenders.end(); ++iter)
+    for (LLJointStateBlender* jsbp : mActiveBlenders)
     {
-        LLJointStateBlender* jsbp = *iter;
+        jsbp->mInActiveList = false;
         jsbp->clear();
     }
 

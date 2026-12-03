@@ -780,6 +780,12 @@ void LLPhysicsMotion::setParamValue(const LLViewerVisualParam *param,
     // Scale from [0,1] to [value_min_local,value_max_local]
         const F32 new_value_local = value_min_local + (value_max_local-value_min_local) * new_value_rescaled;
 
+        // Skip sub-thousandth spring decay jitter to avoid triggering morph target & mesh rebuilds every frame
+        if (fabsf(param->getWeight() - new_value_local) < 0.0005f)
+        {
+            return;
+        }
+
         // <FS:Ansariel> [Legacy Bake]
         //mCharacter->setVisualParamWeight(param, new_value_local);
         mCharacter->setVisualParamWeight(param, new_value_local, false);

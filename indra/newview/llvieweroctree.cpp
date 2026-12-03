@@ -1129,9 +1129,9 @@ void LLOcclusionCullingGroup::checkOcclusion()
         else
         {
             U32& check_count = mOcclusionCheckCount[LLViewerCamera::sCurCameraID];
-            if (check_count == 0)
+            if (check_count < 2)
             {
-                // Give the GPU 1 frame of pipeline latency before first glGetQueryObjectuiv poll
+                // Give the GPU 2 frames of pipeline latency before first glGetQueryObjectuiv poll
                 ++check_count;
                 return;
             }
@@ -1214,6 +1214,38 @@ void LLOcclusionCullingGroup::doOcclusion(LLCamera* camera, const LLVector4a* sh
         {
             if (!isOcclusionState(QUERY_PENDING) || isOcclusionState(DISCARD_QUERY))
             {
+                // Temporal occlusion query throttling: reuse recent query result when camera is stationary
+                // (visible groups re-tested every 6 frames / ~10Hz; occluded groups every 2 frames / ~30Hz;
+                // immediate re-test whenever camera moves or turns so nothing ever pops in late).
+                const U32 cam_id = LLViewerCamera::sCurCameraID;
+                static U32 sLastOccCamFrame[LLViewerCamera::NUM_CAMERAS] = {};
+                static LLVector3 sLastOccCamOrigin[LLViewerCamera::NUM_CAMERAS];
+                static LLVector3 sLastOccCamAt[LLViewerCamera::NUM_CAMERAS];
+                static bool sOccCamMoved[LLViewerCamera::NUM_CAMERAS] = {};
+
+                if (cam_id < LLViewerCamera::NUM_CAMERAS)
+                {
+                    if (sLastOccCamFrame[cam_id] != gFrameCount)
+                    {
+                        const LLVector3 cur_orig = camera->getOrigin();
+                        const LLVector3 cur_at = camera->getAtAxis();
+                        sOccCamMoved[cam_id] = (dist_vec_squared(cur_orig, sLastOccCamOrigin[cam_id]) > 0.0025f)
+                            || (dist_vec_squared(cur_at, sLastOccCamAt[cam_id]) > 0.0001f);
+                        sLastOccCamOrigin[cam_id] = cur_orig;
+                        sLastOccCamAt[cam_id] = cur_at;
+                        sLastOccCamFrame[cam_id] = gFrameCount;
+                    }
+
+                    if (!sOccCamMoved[cam_id] && !isOcclusionState(DISCARD_QUERY) && mOcclusionIssued[cam_id] != 0)
+                    {
+                        const U32 min_interval = isOcclusionState(OCCLUDED) ? 2u : 6u;
+                        if ((gFrameCount - mOcclusionIssued[cam_id]) < min_interval)
+                        {
+                            return;
+                        }
+                    }
+                }
+
                 { //no query pending, or previous query to be discarded
                     LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("doOcclusion - render");
 

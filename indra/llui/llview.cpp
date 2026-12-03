@@ -1294,7 +1294,26 @@ void LLView::drawChildren()
 {
     if (!mChildList.empty())
     {
+        static const LLView* sExpectedDrawView = nullptr;
+        static S32 sDrawOriginX = 0;
+        static S32 sDrawOriginY = 0;
+
         LLView* rootp = LLUI::getInstance()->getRootView();
+        const LLRect& root_rect = rootp->getLocalRect();
+
+        const LLView* prev_expected = sExpectedDrawView;
+        const S32 prev_origin_x = sDrawOriginX;
+        const S32 prev_origin_y = sDrawOriginY;
+
+        if (sDepth == 0 || sExpectedDrawView != this)
+        {
+            LLRect self_screen = calcScreenRect();
+            sDrawOriginX = self_screen.mLeft;
+            sDrawOriginY = self_screen.mBottom;
+        }
+        const S32 base_x = sDrawOriginX;
+        const S32 base_y = sDrawOriginY;
+
         ++sDepth;
 
         for (child_list_reverse_iter_t child_iter = mChildList.rbegin(); child_iter != mChildList.rend();)  // ++child_iter)
@@ -1307,14 +1326,22 @@ void LLView::drawChildren()
                 continue;
             }
 
-            if (viewp->getVisible() && viewp->getRect().isValid())
+            const LLRect& child_rect = viewp->getRect();
+            if (viewp->getVisible() && child_rect.isValid())
             {
-                LLRect screen_rect = viewp->calcScreenRect();
-                if ( rootp->getLocalRect().overlaps(screen_rect)  && sDirtyRect.overlaps(screen_rect))
+                LLRect screen_rect(
+                    base_x + child_rect.mLeft,
+                    base_y + child_rect.mTop,
+                    base_x + child_rect.mRight,
+                    base_y + child_rect.mBottom);
+                if ( root_rect.overlaps(screen_rect) && sDirtyRect.overlaps(screen_rect))
                 {
                     LLUI::pushMatrix();
                     {
-                        LLUI::translate((F32)viewp->getRect().mLeft, (F32)viewp->getRect().mBottom);
+                        LLUI::translate((F32)child_rect.mLeft, (F32)child_rect.mBottom);
+                        sDrawOriginX = screen_rect.mLeft;
+                        sDrawOriginY = screen_rect.mBottom;
+                        sExpectedDrawView = viewp;
                         // flag the fact we are in draw here, in case overridden draw() method attempts to remove this widget
                         viewp->mInDraw = true;
                         viewp->draw();
@@ -1337,6 +1364,9 @@ void LLView::drawChildren()
 
         }
         --sDepth;
+        sExpectedDrawView = prev_expected;
+        sDrawOriginX = prev_origin_x;
+        sDrawOriginY = prev_origin_y;
     }
 }
 

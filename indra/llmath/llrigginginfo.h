@@ -31,6 +31,7 @@
 #define LL_LLRIGGINGINFO_H
 
 #include "llvector4a.h"
+#include <vector>
 
 // Extents are in joint space
 // isRiggedTo is based on the state of all currently associated rigged meshes
@@ -66,6 +67,15 @@ public:
     const LLJointRiggingInfo& operator[](S32 i) const { return mRigInfoPtr[i]; };
     bool needsUpdate() { return mNeedsUpdate; }
     void setNeedsUpdate(bool val) { mNeedsUpdate = val; }
+    void markJointRigged(S32 i)
+    {
+        if (i >= 0 && i < mSize && !mRigInfoPtr[i].isRiggedTo())
+        {
+            mRigInfoPtr[i].setIsRiggedTo(true);
+            mActiveJoints.push_back(static_cast<U16>(i));
+        }
+    }
+    const std::vector<U16>& getActiveJoints() const { return mActiveJoints; }
 
     LLJointRiggingInfo* begin() { return mRigInfoPtr; }
     LLJointRiggingInfo* end() { return mRigInfoPtr + mSize; }
@@ -77,6 +87,7 @@ private:
     LLJointRiggingInfo *mRigInfoPtr;
     S32 mSize;
     bool mNeedsUpdate;
+    std::vector<U16> mActiveJoints;
 };
 
 #endif

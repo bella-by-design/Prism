@@ -118,6 +118,7 @@ void LLJointRiggingInfoTab::clear()
         mRigInfoPtr = NULL;
         mSize = 0;
     }
+    mActiveJoints.clear();
 }
 
 void showDetails(const LLJointRiggingInfoTab& src, const std::string& str)
@@ -143,19 +144,41 @@ void showDetails(const LLJointRiggingInfoTab& src, const std::string& str)
 
 void LLJointRiggingInfoTab::merge(const LLJointRiggingInfoTab& src)
 {
-    //showDetails(*this, "input this");
     // Size should be either LL_CHARACTER_MAX_ANIMATED_JOINTS, or 0 if
     // no data. Not necessarily the same for both inputs.
     if (src.size() > size())
     {
         resize(src.size());
     }
-    S32 min_size = llmin(size(), src.size());
-    for (S32 i=0; i<min_size; i++)
+    const S32 min_size = llmin(size(), src.size());
+    if (!src.mActiveJoints.empty())
     {
-        (*this)[i].merge(src[i]);
+        for (U16 idx : src.mActiveJoints)
+        {
+            if (static_cast<S32>(idx) < min_size)
+            {
+                const bool was_rigged = mRigInfoPtr[idx].isRiggedTo();
+                mRigInfoPtr[idx].merge(src[idx]);
+                if (!was_rigged && mRigInfoPtr[idx].isRiggedTo())
+                {
+                    mActiveJoints.push_back(idx);
+                }
+            }
+        }
     }
-    //showDetails(src, "input src");
-    //showDetails(*this, "output this");
-
+    else
+    {
+        for (S32 i = 0; i < min_size; i++)
+        {
+            if (src[i].isRiggedTo())
+            {
+                const bool was_rigged = mRigInfoPtr[i].isRiggedTo();
+                mRigInfoPtr[i].merge(src[i]);
+                if (!was_rigged && mRigInfoPtr[i].isRiggedTo())
+                {
+                    mActiveJoints.push_back(static_cast<U16>(i));
+                }
+            }
+        }
+    }
 }

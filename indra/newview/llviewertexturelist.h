@@ -83,6 +83,22 @@ struct LLTextureKey
             return key1.textureType < key2.textureType;
         }
     }
+
+    friend bool operator==(const LLTextureKey& key1, const LLTextureKey& key2)
+    {
+        return key1.textureType == key2.textureType && key1.textureId == key2.textureId;
+    }
+};
+
+struct LLTextureKeyHash
+{
+    size_t operator()(const LLTextureKey& key) const noexcept
+    {
+        const uint64_t* p = reinterpret_cast<const uint64_t*>(key.textureId.mData);
+        size_t h = static_cast<size_t>(p[0] ^ (p[1] * 0x9e3779b97f4a7c15ULL));
+        h ^= static_cast<size_t>(key.textureType) + 0x9e3779b9U + (h << 6) + (h >> 2);
+        return h;
+    }
 };
 
 class LLViewerTextureList
@@ -238,6 +254,7 @@ public:
 private:
     typedef std::map< LLTextureKey, LLPointer<LLViewerFetchedTexture> > uuid_map_t;
     uuid_map_t mUUIDMap;
+    std::unordered_map<LLTextureKey, LLViewerFetchedTexture*, LLTextureKeyHash> mUUIDHashMap;
     LLTextureKey mLastUpdateKey;
 
     image_list_t mImageList;

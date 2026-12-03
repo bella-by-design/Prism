@@ -2401,7 +2401,7 @@ F32 LLFace::getTextureVirtualSize()
 
 bool LLFace::calcPixelArea(F32& cos_angle_to_view_dir, F32& radius)
 {
-    constexpr F32 PIXEL_AREA_UPDATE_PERIOD = 0.1f;
+    const F32 PIXEL_AREA_UPDATE_PERIOD = isState(LLFace::RIGGED) ? 0.5f : 0.25f;
     // this is an expensive operation and the result is valid (enough) for several frames
     // don't update every frame
     if (gFrameTimeSeconds - mLastPixelAreaUpdate < PIXEL_AREA_UPDATE_PERIOD)
@@ -2447,26 +2447,23 @@ bool LLFace::calcPixelArea(F32& cos_angle_to_view_dir, F32& radius)
                 minp = LLVector4a(FLT_MAX, FLT_MAX, FLT_MAX);
                 maxp = LLVector4a(-FLT_MAX, -FLT_MAX, -FLT_MAX);
 
-                for (S32 i = 0; i < rigInfo.size(); i++)
+                const auto& active_joints = rigInfo.getActiveJoints();
+                for (U16 idx : active_joints)
                 {
-                    auto& jointInfo = rigInfo[i];
-                    if (jointInfo.isRiggedTo())
+                    auto& jointInfo = rigInfo[idx];
+                    LLJoint* joint = avatar->getJoint(idx);
+                    if (joint)
                     {
-                        LLJoint* joint = avatar->getJoint(i);
+                        LLMatrix4a worldMat;
+                        worldMat.loadu((F32*)&joint->getWorldMatrix().mMatrix[0][0]);
 
-                        if (joint)
-                        {
-                            LLMatrix4a worldMat;
-                            worldMat.loadu((F32*)&joint->getWorldMatrix().mMatrix[0][0]);
+                        LLVector4a extents[2];
 
-                            LLVector4a extents[2];
+                        matMulBoundBox(worldMat, jointInfo.getRiggedExtents(), extents);
 
-                            matMulBoundBox(worldMat, jointInfo.getRiggedExtents(), extents);
-
-                            minp.setMin(minp, extents[0]);
-                            maxp.setMax(maxp, extents[1]);
-                            hasRiggedExtents = true;
-                        }
+                        minp.setMin(minp, extents[0]);
+                        maxp.setMax(maxp, extents[1]);
+                        hasRiggedExtents = true;
                     }
                 }
             }

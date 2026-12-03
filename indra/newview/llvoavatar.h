@@ -1382,6 +1382,8 @@ private:
     F32                 mMaxPixelArea;
     F32                 mAdjustedPixelArea = 0.f;
     F32                 mLastCulledPixelArea = -1.f; // Pixel area when last culled, for tracking significant changes
+    F32                 mLastLODPixelArea = -1.f;
+    U32                 mLastLODUpdateFrame = 0;
     std::string         mDebugText;
     std::string         mBakedTextureDebugText;
 

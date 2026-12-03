@@ -2261,14 +2261,12 @@ void LLPipeline::updateMoveNormalAsync(LLDrawable* drawablep)
 void LLPipeline::updateMovedList(LLDrawable::drawable_vector_t& moved_list)
 {
     LL_PROFILE_ZONE_SCOPED;
-    for (LLDrawable::drawable_vector_t::iterator iter = moved_list.begin();
-         iter != moved_list.end(); )
+    size_t write_idx = 0;
+    for (size_t read_idx = 0; read_idx < moved_list.size(); ++read_idx)
     {
-        LLDrawable::drawable_vector_t::iterator curiter = iter++;
-        LLDrawable *drawablep = *curiter;
+        LLPointer<LLDrawable> drawablep = moved_list[read_idx];
         if (!drawablep)
         {
-            iter = moved_list.erase(curiter);
             continue;
         }
         bool done = true;
@@ -2294,9 +2292,17 @@ void LLPipeline::updateMovedList(LLDrawable::drawable_vector_t& moved_list)
                     drawablep->getVObj()->dirtySpatialGroup();
                 }
             }
-            iter = moved_list.erase(curiter);
+        }
+        else
+        {
+            if (write_idx != read_idx)
+            {
+                moved_list[write_idx] = std::move(drawablep);
+            }
+            ++write_idx;
         }
     }
+    moved_list.resize(write_idx);
 }
 
 void LLPipeline::updateMove()
@@ -3105,6 +3111,10 @@ void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
             if (root && //  // this test may not be needed, see above
                     root->getVObj()->isAttachment())
             {
+                if (sShadowRender && (gCubeSnapshot || sCurSunShadowCascade >= 2))
+                {
+                    return;
+                }
                 LLDrawable* rootparent = root->getParent();
                 if (rootparent) // this IS sometimes NULL
                 {
@@ -3959,6 +3969,21 @@ void LLPipeline::postSort(LLCamera &camera)
                             case LLRenderPass::PASS_NORMSPEC:
                             case LLRenderPass::PASS_NORMSPEC_EMISSIVE:
                                 out_pass = LLRenderPass::PASS_SIMPLE;
+                                break;
+                            case LLRenderPass::PASS_SIMPLE_RIGGED:
+                            case LLRenderPass::PASS_FULLBRIGHT_RIGGED:
+                            case LLRenderPass::PASS_SHINY_RIGGED:
+                            case LLRenderPass::PASS_BUMP_RIGGED:
+                            case LLRenderPass::PASS_FULLBRIGHT_SHINY_RIGGED:
+                            case LLRenderPass::PASS_MATERIAL_RIGGED:
+                            case LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE_RIGGED:
+                            case LLRenderPass::PASS_SPECMAP_RIGGED:
+                            case LLRenderPass::PASS_SPECMAP_EMISSIVE_RIGGED:
+                            case LLRenderPass::PASS_NORMMAP_RIGGED:
+                            case LLRenderPass::PASS_NORMMAP_EMISSIVE_RIGGED:
+                            case LLRenderPass::PASS_NORMSPEC_RIGGED:
+                            case LLRenderPass::PASS_NORMSPEC_EMISSIVE_RIGGED:
+                                out_pass = LLRenderPass::PASS_SIMPLE_RIGGED;
                                 break;
                             default:
                                 break;
@@ -9355,11 +9380,40 @@ void LLPipeline::renderFinalize()
     bool hdr = gGLManager.mGLVersion > 4.05f && has_hdr();
     if (hdr)
     {
-        copyScreenSpaceReflections(&mRT->screen, &mSceneMap);
+        // Camera-motion-aware temporal SSR copy: full-rate when camera moves, 30Hz when stationary
+        static U32 sLastSsrW = 0;
+        static U32 sLastSsrH = 0;
+        static LLVector3 sLastSsrCamOrig;
+        static LLVector3 sLastSsrCamAt;
+        const LLVector3 ssr_cam_orig = LLViewerCamera::getInstance()->getOrigin();
+        const LLVector3 ssr_cam_at = LLViewerCamera::getInstance()->getAtAxis();
+        const bool ssr_cam_moved = (dist_vec_squared(ssr_cam_orig, sLastSsrCamOrig) > 0.0025f)
+            || (dist_vec_squared(ssr_cam_at, sLastSsrCamAt) > 0.0001f);
+        const bool update_ssr = (sLastSsrW != mSceneMap.getWidth())
+            || (sLastSsrH != mSceneMap.getHeight())
+            || ssr_cam_moved
+            || ((gFrameCount & 1u) == 0u);
+        if (update_ssr)
+        {
+            sLastSsrW = mSceneMap.getWidth();
+            sLastSsrH = mSceneMap.getHeight();
+            sLastSsrCamOrig = ssr_cam_orig;
+            sLastSsrCamAt = ssr_cam_at;
+            copyScreenSpaceReflections(&mRT->screen, &mSceneMap);
+        }
 
-        generateLuminance(&mRT->screen, &mLuminanceMap);
-
-        generateExposure(&mLuminanceMap, &mExposureMap);
+        static U32 sLastLumW = 0;
+        static U32 sLastLumH = 0;
+        const bool update_exposure = (sLastLumW != mLuminanceMap.getWidth())
+            || (sLastLumH != mLuminanceMap.getHeight())
+            || ((gFrameCount & 3u) == 1u);
+        if (update_exposure)
+        {
+            sLastLumW = mLuminanceMap.getWidth();
+            sLastLumH = mLuminanceMap.getHeight();
+            generateLuminance(&mRT->screen, &mLuminanceMap);
+            generateExposure(&mLuminanceMap, &mExposureMap);
+        }
 
         static LLCachedControl<F32> cas_sharpness(gSavedSettings, "RenderCASSharpness", 0.4f);
         bool apply_cas = cas_sharpness != 0.0f && gCASProgram.isComplete() && gCASLegacyGammaProgram.isComplete();
@@ -10904,6 +10958,10 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     for (int j = 0; j < 2; ++j) // 0 -- static, 1 -- rigged
     {
         bool rigged = j == 1;
+        if (rigged && sCurSunShadowCascade >= 3)
+        {
+            continue;
+        }
         gDeferredShadowProgram.bind(rigged);
 
         gGL.diffuseColor4f(1, 1, 1, 1);
@@ -10950,6 +11008,10 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         for (int i = 0; i < 2; ++i)
         {
             bool rigged = i == 1;
+            if (rigged && sCurSunShadowCascade >= 3)
+            {
+                continue;
+            }
 
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha masked");
@@ -10960,6 +11022,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 renderMaskedObjects(LLRenderPass::PASS_ALPHA_MASK, true, true, rigged);
             }
 
+            if (!rigged || sCurSunShadowCascade < 2)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha blend");
                 LL_PROFILE_GPU_ZONE("shadow alpha blend");
@@ -11363,6 +11426,38 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                     LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_ALPHA_MASK_RIGGED,
                     END_RENDER_TYPES);
 
+    if (gCubeSnapshot)
+    {
+        clearRenderTypeMask(LLPipeline::RENDER_TYPE_AVATAR,
+                            LLPipeline::RENDER_TYPE_CONTROL_AV,
+                            LLPipeline::RENDER_TYPE_PASS_ALPHA_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_FULLBRIGHT_ALPHA_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SIMPLE_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_BUMP_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_FULLBRIGHT_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SHINY_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_FULLBRIGHT_SHINY_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_MATERIAL_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_MATERIAL_ALPHA_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_MATERIAL_ALPHA_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_MATERIAL_ALPHA_EMISSIVE_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SPECMAP_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SPECMAP_BLEND_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SPECMAP_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_SPECMAP_EMISSIVE_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMMAP_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMMAP_BLEND_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMMAP_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMMAP_EMISSIVE_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMSPEC_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMSPEC_BLEND_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMSPEC_MASK_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_NORMSPEC_EMISSIVE_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_RIGGED,
+                            LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_ALPHA_MASK_RIGGED,
+                            END_RENDER_TYPES);
+    }
+
     gGL.setColorMask(false, false);
 
     LLEnvironment& environment = LLEnvironment::instance();
@@ -11500,21 +11595,45 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
     else
     {
         static bool sCascadeValid[4] = { false, false, false, false };
+        static LLVector3 sLastCascadeCamOrigin[4];
+        static LLVector3 sLastCascadeCamAt[4];
         static const glm::mat4 sShadowTrans(
             0.5f, 0.0f, 0.0f, 0.0f,
             0.0f, 0.5f, 0.0f, 0.0f,
             0.0f, 0.0f, 0.5f, 0.0f,
             0.5f, 0.5f, 0.5f, 1.0f);
 
-        for (S32 j = 0; j < (gCubeSnapshot ? 2 : 4); j++)
+        const LLVector3 cur_cam_orig = camera.getOrigin();
+        const LLVector3 cur_cam_at = camera.getAtAxis();
+
+        // Collision-free 16-frame shadow & probe schedule (100% world-space locked via inv_view reprojection):
+        //   Cascade 0: every frame (60Hz near shadows)
+        //   Cascade 1: frame % 4 == 0 (15Hz stationary, 60Hz immediately on camera move)
+        //   Cascade 2: frame % 8 == 2 (7.5Hz stationary, immediate on camera move)
+        //   Cascade 3: frame % 16 == 6 (~4Hz far skyline, immediate on camera move)
+        //   Cube snapshot (128px reflection probe): 1 cascade covers probe draw distance
+        for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
-            if (!gCubeSnapshot && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA)
-                && ((j == 2 && (gFrameCount & 1) != 0) || (j == 3 && (gFrameCount & 3) != 1)))
+            if (!gCubeSnapshot && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
             {
-                mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
-                continue;
+                const bool cam_jumped = (dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]) > 0.25f)
+                    || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.02f);
+                const bool skip_cascade = !cam_jumped && (
+                    (j == 1 && (gFrameCount & 3u) != 0u)
+                    || (j == 2 && (gFrameCount & 7u) != 2u)
+                    || (j == 3 && (gFrameCount & 15u) != 6u));
+                if (skip_cascade)
+                {
+                    mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
+                    continue;
+                }
             }
-            sCascadeValid[j] = true;
+            if (!gCubeSnapshot)
+            {
+                sCascadeValid[j] = true;
+                sLastCascadeCamOrigin[j] = cur_cam_orig;
+                sLastCascadeCamAt[j] = cur_cam_at;
+            }
 
             if (!hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA) && !gCubeSnapshot)
             {
@@ -12010,29 +12129,43 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
             if (!gCubeSnapshot) //skip updating spot shadow maps during cubemap updates
             {
-                LLCamera shadow_cam = camera;
-                shadow_cam.setFar(far_clip);
-                shadow_cam.setOrigin(origin);
+                static bool sSpotValid[2] = { false, false };
+                static LLDrawable* sLastSpotDrawable[2] = { nullptr, nullptr };
+                static LLVector3 sLastSpotPos[2];
+                const bool spot_moved = dist_vec_squared(center, sLastSpotPos[i]) > 0.01f;
+                const U32 spot_slot = (i == 0) ? 1u : 3u;
+                const bool need_spot_render = !sSpotValid[i]
+                    || sLastSpotDrawable[i] != drawable
+                    || spot_moved
+                    || ((gFrameCount & 3u) == spot_slot);
+                if (need_spot_render)
+                {
+                    sSpotValid[i] = true;
+                    sLastSpotDrawable[i] = drawable;
+                    sLastSpotPos[i] = center;
 
-                LLViewerCamera::updateFrustumPlanes(shadow_cam, false, false, true);
+                    LLCamera shadow_cam = camera;
+                    shadow_cam.setFar(far_clip);
+                    shadow_cam.setOrigin(origin);
 
-                //
+                    LLViewerCamera::updateFrustumPlanes(shadow_cam, false, false, true);
 
-                mSpotShadow[i].bindTarget();
-                mSpotShadow[i].getViewport(gGLViewport);
-                mSpotShadow[i].clear();
+                    mSpotShadow[i].bindTarget();
+                    mSpotShadow[i].getViewport(gGLViewport);
+                    mSpotShadow[i].clear();
 
-                static LLCullResult result[2];
+                    static LLCullResult result[2];
 
-                LLViewerCamera::sCurCameraID = (LLViewerCamera::eCameraID)(LLViewerCamera::CAMERA_SPOT_SHADOW0 + i);
+                    LLViewerCamera::sCurCameraID = (LLViewerCamera::eCameraID)(LLViewerCamera::CAMERA_SPOT_SHADOW0 + i);
 
-                RenderSpotLight = drawable;
+                    RenderSpotLight = drawable;
 
-                renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
+                    renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
 
-                RenderSpotLight = nullptr;
+                    RenderSpotLight = nullptr;
 
-                mSpotShadow[i].flush();
+                    mSpotShadow[i].flush();
+                }
             }
         }
     }

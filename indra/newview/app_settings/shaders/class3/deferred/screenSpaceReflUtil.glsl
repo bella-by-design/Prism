@@ -64,7 +64,7 @@ uniform float glossySampleCount;
 uniform float adaptiveStepMultiplier;
 uniform float noiseSine;
 
-float epsilon = 0.1;
+float epsilon = 0.18;
 
 float getLinearDepth(vec2 tc)
 {
@@ -118,7 +118,9 @@ bool traceScreenRay(vec3 position, vec3 reflection, out vec4 hitColor, out float
                 vec4 color = vec4(1);
                 if(debugDraw)
                     color = vec4( 0.5+ sign(delta)/2,0.3,0.5- sign(delta)/2, 0);
-                hitColor = texture(sceneMap, screenPosition) * color;
+                vec4 rawHit = texture(sceneMap, screenPosition) * color;
+                rawHit.rgb = mix(rawHit.rgb, vec3(0.0), bvec3(isnan(rawHit.r) || isinf(rawHit.r), isnan(rawHit.g) || isinf(rawHit.g), isnan(rawHit.b) || isinf(rawHit.b)));
+                hitColor = vec4(clamp(rawHit.rgb, vec3(0.0), vec3(4.0)), 1.0);
                 hitDepth = depthFromScreen;
                 hit = true;
                 break;
@@ -172,7 +174,9 @@ bool traceScreenRay(vec3 position, vec3 reflection, out vec4 hitColor, out float
                     vec4 color = vec4(1);
                     if(debugDraw)
                         color = vec4( 0.5+ sign(delta)/2,0.3,0.5- sign(delta)/2, 0);
-                    hitColor = texture(sceneMap, screenPosition) * color;
+                    vec4 rawHit = texture(sceneMap, screenPosition) * color;
+                    rawHit.rgb = mix(rawHit.rgb, vec3(0.0), bvec3(isnan(rawHit.r) || isinf(rawHit.r), isnan(rawHit.g) || isinf(rawHit.g), isnan(rawHit.b) || isinf(rawHit.b)));
+                    hitColor = vec4(clamp(rawHit.rgb, vec3(0.0), vec3(4.0)), 1.0);
                     hitDepth = depthFromScreen;
                     hit = true;
                     break;
@@ -358,7 +362,17 @@ collectedColor = vec4(1, 0, 1, 1);
         {
             for (int i = 0; i < totalSamples; i++)
             {
-                vec3 firstBasis = normalize(cross(getPoissonSample(i), rayDirection));
+                vec3 pSample = getPoissonSample(i);
+                vec3 cBasis = cross(pSample, rayDirection);
+                if (dot(cBasis, cBasis) < 1e-5)
+                {
+                    cBasis = cross(vec3(0.0, 1.0, 0.0), rayDirection);
+                    if (dot(cBasis, cBasis) < 1e-5)
+                    {
+                        cBasis = cross(vec3(1.0, 0.0, 0.0), rayDirection);
+                    }
+                }
+                vec3 firstBasis = normalize(cBasis);
                 vec3 secondBasis = normalize(cross(rayDirection, firstBasis));
                 vec2 coeffs = vec2(random(tc + vec2(0, i)) + random(tc + vec2(i, 0)));
                 vec3 reflectionDirectionRandomized = rayDirection + ((firstBasis * coeffs.x + secondBasis * coeffs.y) * glossiness);

@@ -877,14 +877,14 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     }
 
 #if defined(SSR)
-    if (cube_snapshot != 1)
+    if (cube_snapshot != 1 && (glossiness >= 0.75 || envIntensity > 0.0))
     {
         vec4 ssr = vec4(0);
 
         if (transparent)
         {
-            tapScreenSpaceReflection(1, tc, pos, norm, ssr, sceneMap, 1);
-            ssr.a *= glossiness;
+            tapScreenSpaceReflection(1, tc, pos, norm, ssr, sceneMap, max(glossiness, envIntensity));
+            ssr.a *= max(glossiness, envIntensity);
         }
         else
         {

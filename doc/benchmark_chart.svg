@@ -1,75 +1,195 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" width="880" height="300" role="img" aria-label="Bella Firestorm 70-Avatar Sim FPS and VRAM Comparison">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 468" width="920" height="468" role="img" aria-label="Prism 70-Avatar Sim FPS and VRAM Benchmark Comparison">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e1b4b"/>
+    <linearGradient id="bgCard" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0C151D"/>
+      <stop offset="100%" stop-color="#091017"/>
     </linearGradient>
-    <linearGradient id="fpsBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#ec4899"/>
-      <stop offset="100%" stop-color="#8b5cf6"/>
+    <linearGradient id="fpsProgress" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A5C6C"/>
+      <stop offset="100%" stop-color="#0F94AB"/>
     </linearGradient>
-    <linearGradient id="vramGood" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#06b6d4"/>
+    <linearGradient id="fpsFinal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A7285"/>
+      <stop offset="55%" stop-color="#22B8CF"/>
+      <stop offset="100%" stop-color="#C7E8F0"/>
     </linearGradient>
+    <linearGradient id="vramBC7" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0A7285"/>
+      <stop offset="100%" stop-color="#1A9DB5"/>
+    </linearGradient>
+    <clipPath id="mini-prism-hex">
+      <path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/>
+    </clipPath>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace; }
+    </style>
   </defs>
 
-  <rect width="880" height="300" rx="14" fill="url(#bg)" stroke="#334155" stroke-width="1.5"/>
+  <!-- Outer Card -->
+  <rect x="1" y="1" width="918" height="466" rx="16" fill="url(#bgCard)" stroke="#1B3240" stroke-width="1.5"/>
 
-  <!-- Left Panel: FPS -->
-  <text x="28" y="34" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">70-Avatar Sim FPS (All-Max Graphics)</text>
-  <text x="28" y="53" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Ryzen 9 5900X + RTX 4060 8 GB • Higher is better</text>
+  <!-- Header: Mini Prism Sprite Emblem -->
+  <g transform="translate(24, 20) scale(0.18)">
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+    <g clip-path="url(#mini-prism-hex)">
+      <rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/>
+      <polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/>
+      <polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/>
+      <polygon points="51.8,84 51.8,172 88,148" fill="#FFFFFF"/>
+      <polygon points="204.2,84 204.2,172 168,108" fill="#FFFFFF"/>
+      <path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFFFFF"/>
+    </g>
+    <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+    <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+  </g>
 
-  <!-- Gridlines -->
-  <line x1="165" y1="72" x2="165" y2="256" stroke="#334155" stroke-width="1"/>
-  <line x1="250" y1="72" x2="250" y2="256" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,3"/>
-  <line x1="335" y1="72" x2="335" y2="256" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,3"/>
-  <line x1="420" y1="72" x2="420" y2="256" stroke="#334155" stroke-width="1" stroke-dasharray="4,3"/>
-  <text x="165" y="274" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="11" text-anchor="middle">0</text>
-  <text x="250" y="274" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="11" text-anchor="middle">20</text>
-  <text x="335" y="274" fill="#64748b" font-family="Segoe UI, Arial, sans-serif" font-size="11" text-anchor="middle">40</text>
-  <text x="420" y="274" fill="#a78bfa" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" text-anchor="middle">60 FPS</text>
+  <!-- Header Title & Subtitle -->
+  <text x="82" y="42" class="sans" font-size="19" font-weight="700" fill="#FFFFFF">Prism — 70-Avatar Crowded Sim Benchmark</text>
+  <text x="82" y="61" class="sans" font-size="11.5" fill="#84A9B9">Ultra Max Settings (Shadows, SSAO, Probes, SMAA, DoF, Glow) • Ryzen 9 5900X + RTX 4060 8 GB</text>
 
-  <!-- Bars (scale: 60 FPS = 255px => 4.25 px/FPS) -->
-  <text x="155" y="96" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="end">Stock Baseline</text>
-  <rect x="165" y="81" width="47" height="20" rx="5" fill="#475569"/>
-  <text x="220" y="96" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">~11.0 FPS</text>
+  <!-- Header KPI Pills -->
+  <rect x="654" y="25" width="104" height="34" rx="8" fill="#0A7285"/>
+  <text x="706" y="46" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#FFFFFF">~5.5× FPS</text>
 
-  <text x="155" y="132" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="end">GL + MDI (Phases 0–4)</text>
-  <rect x="165" y="117" width="94" height="20" rx="5" fill="#6366f1" opacity="0.75"/>
-  <text x="267" y="132" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">22.0 FPS</text>
+  <rect x="768" y="25" width="128" height="34" rx="8" fill="#103642" stroke="#1E7B8F" stroke-width="1"/>
+  <text x="832" y="46" text-anchor="middle" class="sans" font-size="13" font-weight="700" fill="#C7E8F0">-4.7 GB VRAM</text>
 
-  <text x="155" y="168" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="end">GPU Compute BC7</text>
-  <rect x="165" y="153" width="132" height="20" rx="5" fill="#8b5cf6" opacity="0.85"/>
-  <text x="305" y="168" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">31.0 FPS</text>
+  <!-- Header Divider -->
+  <line x1="24" y1="82" x2="896" y2="82" stroke="#18303D" stroke-width="1"/>
 
-  <text x="155" y="204" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" text-anchor="end">CPU + PBO Wave 3</text>
-  <rect x="165" y="189" width="203" height="20" rx="5" fill="#a855f7" opacity="0.9"/>
-  <text x="376" y="204" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600">47.8 FPS</text>
+  <!-- Column Headers -->
+  <text x="28" y="108" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#6F93A4">OPTIMIZATION STAGE</text>
+  <text x="225" y="108" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#C7E8F0">AVERAGE FPS (HIGHER IS BETTER)</text>
+  <text x="580" y="108" class="sans" font-size="10.5" font-weight="700" letter-spacing="0.8" fill="#C7E8F0">ACTIVE VRAM (MiB • LOWER IS BETTER)</text>
 
-  <text x="155" y="240" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700" text-anchor="end">Bella Firestorm Final</text>
-  <rect x="165" y="225" width="255" height="20" rx="5" fill="url(#fpsBar)"/>
-  <text x="428" y="240" fill="#f472b6" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">56.5–60.0 FPS</text>
+  <!-- Vertical Gridlines: FPS Panel (x=225..465, 4px per FPS) -->
+  <g stroke="#172C38" stroke-width="1">
+    <line x1="225" y1="120" x2="225" y2="404"/>
+    <line x1="305" y1="120" x2="305" y2="404"/>
+    <line x1="385" y1="120" x2="385" y2="404"/>
+  </g>
+  <!-- 60 FPS Target Line -->
+  <line x1="465" y1="120" x2="465" y2="404" stroke="#22B8CF" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.65"/>
 
-  <!-- Divider -->
-  <line x1="518" y1="24" x2="518" y2="276" stroke="#334155" stroke-width="1"/>
+  <!-- Vertical Gridlines: VRAM Panel (x=580..785, 8188 MiB = 205px) -->
+  <g stroke="#172C38" stroke-width="1">
+    <line x1="580" y1="120" x2="580" y2="404"/>
+    <line x1="631.3" y1="120" x2="631.3" y2="404"/>
+    <line x1="682.5" y1="120" x2="682.5" y2="404"/>
+    <line x1="733.8" y1="120" x2="733.8" y2="404"/>
+  </g>
+  <!-- 8 GB VRAM Limit Line -->
+  <line x1="785" y1="120" x2="785" y2="404" stroke="#F87171" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.65"/>
 
-  <!-- Right Panel: VRAM -->
-  <text x="542" y="34" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="700">Active VRAM Usage (8 GB GPU)</text>
-  <text x="542" y="53" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="12">Real-time OpenGL 4.3 BC7 • Lower is better</text>
+  <!-- Final Row Highlight Band -->
+  <rect x="20" y="366" width="880" height="34" rx="8" fill="#0A7285" fill-opacity="0.22" stroke="#1E7B8F" stroke-width="1" stroke-opacity="0.5"/>
 
-  <!-- 8192 MiB limit line -->
-  <line x1="834" y1="80" x2="834" y2="232" stroke="#ef4444" stroke-width="1.5" stroke-dasharray="4,3"/>
-  <text x="834" y="250" fill="#f87171" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" text-anchor="end">8,192 MiB GPU Limit</text>
+  <!-- Row 1: Stock Baseline -->
+  <text x="28" y="142" class="sans" font-size="12" fill="#9CB6C4">Stock Baseline</text>
+  <rect x="225" y="129" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="129" width="44" height="18" rx="4" fill="#47606E"/>
+  <text x="546" y="142" text-anchor="end" class="mono" font-size="11.5" fill="#9CB6C4">9–12</text>
 
-  <!-- VRAM Bars (scale: 8192 MiB = 290px => 0.0354 px/MiB) -->
-  <text x="542" y="98" fill="#cbd5e1" font-family="Segoe UI, Arial, sans-serif" font-size="12">Before BC7 (Oversubscribed)</text>
-  <rect x="542" y="108" width="264" height="24" rx="5" fill="#ef4444" opacity="0.85"/>
-  <text x="552" y="125" fill="#fff" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">~7,450 MiB</text>
+  <rect x="580" y="129" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="129" width="186.5" height="18" rx="4" fill="#47606E"/>
+  <text x="892" y="142" text-anchor="end" class="mono" font-size="11.5" fill="#9CB6C4">~7,450</text>
 
-  <text x="542" y="164" fill="#f8fafc" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">Bella Firestorm (GPU Compute BC7)</text>
-  <rect x="542" y="174" width="124" height="24" rx="5" fill="url(#vramGood)"/>
-  <text x="674" y="191" fill="#34d399" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="700">2,755–4,210 MiB</text>
+  <!-- Row 2: Phases 0-4 (GL & MDI) -->
+  <text x="28" y="177" class="sans" font-size="12" fill="#B5CDD9">Phases 0–4 (GL &amp; MDI)</text>
+  <rect x="225" y="164" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="164" width="88" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="177" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">22.0</text>
 
-  <text x="542" y="274" fill="#94a3b8" font-family="Segoe UI, Arial, sans-serif" font-size="11">Saves 3.1–4.7 GB VRAM • 0.07 ms/frame compute cost</text>
+  <rect x="580" y="164" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="164" width="186.5" height="18" rx="4" fill="#47606E" fill-opacity="0.45"/>
+  <rect x="580" y="164" width="171.5" height="18" rx="4" fill="#47606E"/>
+  <text x="892" y="177" text-anchor="end" class="mono" font-size="11.5" fill="#9CB6C4">6,850–7,450</text>
+
+  <!-- Row 3: CPU uProf Fixes (Pt. 1) -->
+  <text x="28" y="212" class="sans" font-size="12" fill="#B5CDD9">CPU uProf Fixes (Pt. 1)</text>
+  <rect x="225" y="199" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="199" width="90.5" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="212" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">22.6</text>
+
+  <rect x="580" y="199" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="199" width="186.5" height="18" rx="4" fill="#47606E" fill-opacity="0.45"/>
+  <rect x="580" y="199" width="171.5" height="18" rx="4" fill="#47606E"/>
+  <text x="892" y="212" text-anchor="end" class="mono" font-size="11.5" fill="#9CB6C4">6,850–7,450</text>
+
+  <!-- Row 4: GPU Compute BC7 (Pt. 2) -->
+  <text x="28" y="247" class="sans" font-size="12" fill="#B5CDD9">GPU Compute BC7 (Pt. 2)</text>
+  <rect x="225" y="234" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="234" width="124.2" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="247" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">31.0</text>
+
+  <rect x="580" y="234" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="234" width="120" height="18" rx="4" fill="url(#vramBC7)"/>
+  <text x="892" y="247" text-anchor="end" class="mono" font-size="11.5" fill="#C7E8F0">4,792</text>
+
+  <!-- Row 5: Wave 1-2 (Top-10 uProf) -->
+  <text x="28" y="282" class="sans" font-size="12" fill="#B5CDD9">Wave 1–2 (Top-10 uProf)</text>
+  <rect x="225" y="269" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="269" width="148.6" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="282" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">37.2</text>
+
+  <rect x="580" y="269" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="269" width="133.2" height="18" rx="4" fill="url(#vramBC7)"/>
+  <text x="892" y="282" text-anchor="end" class="mono" font-size="11.5" fill="#C7E8F0">5,320</text>
+
+  <!-- Row 6: Wave 3 (PBO & Cadence) -->
+  <text x="28" y="317" class="sans" font-size="12" fill="#B5CDD9">Wave 3 (PBO &amp; Cadence)</text>
+  <rect x="225" y="304" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="304" width="191.1" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="317" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">47.8</text>
+
+  <rect x="580" y="304" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="304" width="119.7" height="18" rx="4" fill="url(#vramBC7)"/>
+  <text x="892" y="317" text-anchor="end" class="mono" font-size="11.5" fill="#C7E8F0">4,781</text>
+
+  <!-- Row 7: Wave 4 (16-Frame Sched) -->
+  <text x="28" y="352" class="sans" font-size="12" fill="#B5CDD9">Wave 4 (16-Frame Sched)</text>
+  <rect x="225" y="339" width="240" height="18" rx="4" fill="#111F29"/>
+  <rect x="225" y="339" width="221.8" height="18" rx="4" fill="url(#fpsProgress)"/>
+  <text x="546" y="352" text-anchor="end" class="mono" font-size="11.5" fill="#B5CDD9">55.5</text>
+
+  <rect x="580" y="339" width="205" height="18" rx="4" fill="#111F29"/>
+  <rect x="580" y="339" width="107.2" height="18" rx="4" fill="url(#vramBC7)"/>
+  <text x="892" y="352" text-anchor="end" class="mono" font-size="11.5" fill="#C7E8F0">4,282</text>
+
+  <!-- Row 8: Prism (Final) -->
+  <text x="28" y="387" class="sans" font-size="12.5" font-weight="700" fill="#FFFFFF">Prism (Final)</text>
+  <rect x="225" y="374" width="240" height="18" rx="4" fill="#0B1F2A"/>
+  <rect x="225" y="374" width="240" height="18" rx="4" fill="#C7E8F0" fill-opacity="0.45"/>
+  <rect x="225" y="374" width="225.9" height="18" rx="4" fill="url(#fpsFinal)"/>
+  <text x="546" y="387" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#FFFFFF">56.5–60.0</text>
+
+  <rect x="580" y="374" width="205" height="18" rx="4" fill="#0B1F2A"/>
+  <rect x="580" y="374" width="105.4" height="18" rx="4" fill="#C7E8F0" fill-opacity="0.38"/>
+  <rect x="580" y="374" width="69" height="18" rx="4" fill="#C7E8F0"/>
+  <text x="892" y="387" text-anchor="end" class="mono" font-size="12" font-weight="700" fill="#FFFFFF">2,755–4,210</text>
+
+  <!-- X-Axis Labels: FPS -->
+  <g class="mono" font-size="10.5" fill="#6F93A4">
+    <text x="225" y="421" text-anchor="middle">0</text>
+    <text x="305" y="421" text-anchor="middle">20</text>
+    <text x="385" y="421" text-anchor="middle">40</text>
+    <text x="465" y="421" text-anchor="middle" fill="#22B8CF" font-weight="700">60 FPS</text>
+  </g>
+
+  <!-- X-Axis Labels: VRAM -->
+  <g class="mono" font-size="10.5" fill="#6F93A4">
+    <text x="580" y="421" text-anchor="middle">0</text>
+    <text x="631.3" y="421" text-anchor="middle">2 GB</text>
+    <text x="682.5" y="421" text-anchor="middle">4 GB</text>
+    <text x="733.8" y="421" text-anchor="middle">6 GB</text>
+    <text x="785" y="421" text-anchor="middle" fill="#F87171" font-weight="700">8 GB Cap</text>
+  </g>
+
+  <!-- Footer Summary Bar -->
+  <line x1="24" y1="436" x2="896" y2="436" stroke="#18303D" stroke-width="1"/>
+  <text x="28" y="454" class="sans" font-size="11" fill="#84A9B9">
+    Driver CPU (<tspan class="mono" fill="#C7E8F0">nvoglv64.dll</tspan>): 26.37 s → 3.10 s (<tspan fill="#22B8CF" font-weight="700">-88%</tspan>)   •   Frame Time: 91–111 ms → <tspan fill="#FFFFFF" font-weight="700">16.7–17.7 ms</tspan>   •   GL State Churn: <tspan fill="#22B8CF" font-weight="700">-86% to -99%</tspan>
+  </text>
+  <text x="892" y="454" text-anchor="end" class="sans" font-size="10.5" fill="#608191">Lighter bar extensions show measured range</text>
 </svg>

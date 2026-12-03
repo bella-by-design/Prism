@@ -38,6 +38,7 @@ void calcAtmospherics(vec3 inPositionEye);
 vec3 atmosAmbient();
 vec3 atmosAffectDirectionalLight(float lightIntensity);
 
+uniform vec4 clipPlane;
 out vec3 vary_position;
 
 out vec4 vertex_color;
@@ -71,4 +72,5 @@ void main()
     calcAtmospherics(pos.xyz);
 
     vertex_color = diffuse_color;
+    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

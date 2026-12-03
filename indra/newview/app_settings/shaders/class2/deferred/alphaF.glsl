@@ -76,13 +76,18 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen);
 
 float getAmbientClamp();
 
-void mirrorClip(vec3 pos);
+void mirrorClipAlpha(vec3 pos);
 
 void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout vec3 legacyenv,
         vec2 tc, vec3 pos, vec3 norm, float glossiness, float envIntensity, bool transparent, vec3 amblit_linear);
 
 vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 diffuse, vec3 v, vec3 n, vec4 lp, vec3 ln, float la, float fa, float is_pointlight, float ambiance)
 {
+    if (dot(light_col, light_col) <= 0.0 || la <= 0.0)
+    {
+        return vec3(0.0);
+    }
+
     // SL-14895 inverted attenuation work-around
     // This routine is tweaked to match deferred lighting, but previously used an inverted la value. To reconstruct
     // that previous value now that the inversion is corrected, we reverse the calculations in LLPipeline::setupHWLights()
@@ -91,39 +96,29 @@ vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 diffuse, vec3 v, vec3 n, vec
     float inverted_la = falloff_factor / la;
     // Yes, it makes me want to cry as well. DJH
 
+    if (inverted_la <= 0.0)
+    {
+        return vec3(0.0);
+    }
+
     vec3 col = vec3(0);
 
     //get light vector
     vec3 lv = lp.xyz-v;
-
-    //get distance
-    float dist = length(lv);
-    float da = 1.0;
-
-    /*if (dist > inverted_la)
+    float dist2 = dot(lv, lv);
+    if (dist2 <= 0.0 || dist2 >= inverted_la * inverted_la)
     {
         return col;
     }
 
-    clip to projector bounds
-     vec4 proj_tc = proj_mat * lp;
+    //get distance
+    float dist = sqrt(dist2);
+    float da = 1.0;
 
-    if (proj_tc.z < 0
-     || proj_tc.z > 1
-     || proj_tc.x < 0
-     || proj_tc.x > 1
-     || proj_tc.y < 0
-     || proj_tc.y > 1)
+    if (dist > 0.0)
     {
-        return col;
-    }*/
-
-    if (dist > 0.0 && inverted_la > 0.0)
-    {
+        lv /= dist;
         dist /= inverted_la;
-
-        //normalize light vector
-        lv = normalize(lv);
 
         //distance attenuation
         float dist_atten = clamp(1.0-(dist-1.0*(1.0-fa))/fa, 0.0, 1.0);
@@ -170,7 +165,7 @@ vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 diffuse, vec3 v, vec3 n, vec
 
 void main()
 {
-    mirrorClip(vary_position);
+    mirrorClipAlpha(vary_position);
 
     vec2 frag = vary_fragcoord.xy/vary_fragcoord.z*0.5+0.5;
 
@@ -180,12 +175,6 @@ void main()
     waterClip(pos.xyz);
 #endif
     vec3 norm = vary_norm;
-
-    float shadow = 1.0f;
-
-#ifdef HAS_SUN_SHADOW
-    shadow = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
-#endif
 
 #ifdef USE_DIFFUSE_TEX
     vec4 diffuse_tap = texture(diffuseMap,vary_texcoord0.xy);
@@ -217,11 +206,7 @@ void main()
 
 #else // FOR_IMPOSTOR
 
-    vec4 diffuse_linear = vec4(srgb_to_linear(diffuse_srgb.rgb), diffuse_srgb.a);
-
-    vec3 light_dir = (sun_up_factor == 1) ? sun_dir: moon_dir; // TODO -- factor out "sun_up_factor" and just send in the appropriate light vector
-
-    float final_alpha = diffuse_linear.a;
+    float final_alpha = diffuse_srgb.a;
 
 #ifdef IS_AVATAR_SKIN
     if(final_alpha < minimum_alpha)
@@ -240,8 +225,16 @@ void main()
     }
 
     diffuse_srgb.rgb *= vertex_color.rgb;
-    diffuse_linear.rgb = srgb_to_linear(diffuse_srgb.rgb);
 #endif // USE_VERTEX_COLOR
+
+    vec4 diffuse_linear = vec4(srgb_to_linear(diffuse_srgb.rgb), diffuse_srgb.a);
+
+    float shadow = 1.0f;
+#ifdef HAS_SUN_SHADOW
+    shadow = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
+#endif
+
+    vec3 light_dir = (sun_up_factor == 1) ? sun_dir: moon_dir; // TODO -- factor out "sun_up_factor" and just send in the appropriate light vector
 
     vec3 sunlit;
     vec3 amblit;

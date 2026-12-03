@@ -39,6 +39,7 @@ out vec3 vary_mat1;
 out vec3 vary_mat2;
 out vec4 vertex_color;
 out vec2 vary_texcoord0;
+uniform vec4 clipPlane;
 out vec3 vary_position;
 
 #ifdef HAS_SKIN
@@ -73,4 +74,5 @@ void main()
     vary_mat2 = vec3(t.z, b.z, n.z);
 
     vertex_color = diffuse_color;
+    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }

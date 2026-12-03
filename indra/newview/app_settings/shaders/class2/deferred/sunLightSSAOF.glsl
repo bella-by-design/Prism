@@ -31,7 +31,7 @@ out vec4 frag_color;
 // Inputs
 in vec2 vary_fragcoord;
 
-vec4 getPosition(vec2 pos_screen);
+vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 vec4 getNorm(vec2 pos_screen);
 float getDepthAo(vec2 pos_screen);
 
@@ -42,12 +42,13 @@ float calcAmbientOcclusion(vec4 pos, vec3 norm, vec2 pos_screen);
 void main()
 {
     vec2 pos_screen = vary_fragcoord.xy;
-    if (getDepthAo(pos_screen) >= 0.99999)
+    float depth = getDepthAo(pos_screen);
+    if (depth >= 0.99999)
     {
         frag_color = vec4(1.0);
         return;
     }
-    vec4 pos  = getPosition(pos_screen);
+    vec4 pos  = getPositionWithDepth(pos_screen, depth);
     vec4 norm = getNorm(pos_screen);
 
     vec4 col;

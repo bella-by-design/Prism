@@ -697,6 +697,10 @@ uniform samplerCubeArray   heroProbes;
 
 void tapHeroProbe(inout vec3 glossenv, vec3 pos, vec3 norm, float glossiness)
 {
+    if (glossiness <= 0.75)
+    {
+        return;
+    }
     float clipDist = dot(pos.xyz, clipPlane.xyz) + clipPlane.w;
     float w = 0;
     float dw = 0;
@@ -720,7 +724,10 @@ void tapHeroProbe(inout vec3 glossenv, vec3 pos, vec3 norm, float glossiness)
     clipDist = clamp(clipDist * falloffMult, 0, 1);
     w = clamp(w * falloffMult * clipDist, 0, 1);
     w = mix(0, w, clamp(glossiness - 0.75, 0, 1) * 4); // We only generate a quarter of the mips for the hero probes.  Linearly interpolate between normal probes and hero probes based upon glossiness.
-    glossenv = mix(glossenv, textureLod(heroProbes, vec4(env_mat * refnormpersp, 0), (1.0-glossiness)*heroMipCount).xyz, w);
+    if (w > 0.0)
+    {
+        glossenv = mix(glossenv, textureLod(heroProbes, vec4(env_mat * refnormpersp, 0), (1.0-glossiness)*heroMipCount).xyz, w);
+    }
 }
 
 #else
@@ -845,23 +852,28 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     float reflection_lods = max_probe_lod;
     preProbeSample(pos);
 
-    vec3 refnormpersp = reflect(pos.xyz, norm.xyz);
-
     ambenv = amblit;
 
     if (classic_mode == 0)
         ambenv = sampleProbeAmbient(pos, norm, amblit);
 
+    if (glossiness <= 0.0 && envIntensity <= 0.0)
+    {
+        return;
+    }
+
+    vec3 refnormpersp = normalize(reflect(pos.xyz, norm.xyz));
+
     if (glossiness > 0.0)
     {
         float lod = (1.0-glossiness)*reflection_lods;
-        glossenv = sampleProbes(pos, normalize(refnormpersp), lod);
+        glossenv = sampleProbes(pos, refnormpersp, lod);
 
     }
 
     if (envIntensity > 0.0)
     {
-        legacyenv = sampleProbes(pos, normalize(refnormpersp), 0.0);
+        legacyenv = sampleProbes(pos, refnormpersp, 0.0);
     }
 
 #if defined(SSR)
@@ -884,8 +896,14 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     }
 #endif
 
-    tapHeroProbe(glossenv, pos, norm, glossiness);
-    tapHeroProbe(legacyenv, pos, norm, 1.0);
+    if (glossiness > 0.75)
+    {
+        tapHeroProbe(glossenv, pos, norm, glossiness);
+    }
+    if (envIntensity > 0.0)
+    {
+        tapHeroProbe(legacyenv, pos, norm, 1.0);
+    }
 
     glossenv = clamp(glossenv, vec3(0), vec3(10));
 }

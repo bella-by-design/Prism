@@ -38,6 +38,7 @@ in vec4 weight;
 
 out vec3 vary_normal;
 out vec2 vary_texcoord0;
+uniform vec4 clipPlane;
 out vec3 vary_position;
 
 #ifdef AVATAR_CLOTH
@@ -134,6 +135,7 @@ void main()
 
     vary_position = pos.xyz;
     gl_Position = projection_matrix * pos;
+    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }
 
 

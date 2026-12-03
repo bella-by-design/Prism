@@ -38,6 +38,7 @@ mat4 getObjectSkinnedTransform();
 uniform mat3 normal_matrix;
 #endif
 
+uniform vec4 clipPlane;
 out vec3 vary_position;
 
 uniform mat4 texture_matrix0;
@@ -127,5 +128,6 @@ void main()
 #if !defined(HAS_SKIN)
     vary_position = (modelview_matrix*vec4(position.xyz, 1.0)).xyz;
 #endif
+    gl_ClipDistance[0] = dot(vary_position.xyz, clipPlane.xyz) + clipPlane.w;
 }
 

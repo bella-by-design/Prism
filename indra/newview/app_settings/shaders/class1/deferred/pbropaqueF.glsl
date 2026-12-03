@@ -70,16 +70,14 @@ void main()
     mirrorClip(vary_position);
 
     vec4 basecolor = texture(diffuseMap, base_color_texcoord.xy).rgba;
-    basecolor.rgb = srgb_to_linear(basecolor.rgb);
-
-    basecolor *= vertex_color;
+    basecolor.a *= vertex_color.a;
 
     if (basecolor.a < minimum_alpha)
     {
         discard;
     }
 
-    vec3 col = basecolor.rgb;
+    vec3 col = srgb_to_linear(basecolor.rgb) * vertex_color.rgb;
 
     // from mikktspace.com
     vec3 vNt = texture(bumpMap, normal_texcoord.xy).xyz*2.0-1.0;
@@ -101,7 +99,10 @@ void main()
     spec.b *= metallicFactor;
 
     vec3 emissive = emissiveColor;
-    emissive *= srgb_to_linear(texture(emissiveMap, emissive_texcoord.xy).rgb);
+    if (dot(emissive, emissive) > 0.0)
+    {
+        emissive *= srgb_to_linear(texture(emissiveMap, emissive_texcoord.xy).rgb);
+    }
 
     tnorm *= gl_FrontFacing ? 1.0 : -1.0;
 
@@ -157,7 +158,10 @@ void main()
     vec3 col = vertex_color.rgb * srgb_to_linear(basecolor.rgb);
 
     vec3 emissive = emissiveColor;
-    emissive *= srgb_to_linear(texture(emissiveMap, emissive_texcoord.xy).rgb);
+    if (dot(emissive, emissive) > 0.0)
+    {
+        emissive *= srgb_to_linear(texture(emissiveMap, emissive_texcoord.xy).rgb);
+    }
 
     col += emissive;
 

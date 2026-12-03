@@ -4804,6 +4804,7 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             if (hasRenderType(poolp->getType()) && poolp->getNumDeferredPasses() > 0)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
+                LLGLEnable mirror_clip((mHeroProbeManager.isMirrorPass() && cur_type != LLDrawPool::POOL_WL_SKY && cur_type != LLDrawPool::POOL_SKY) ? GL_CLIP_DISTANCE0 : 0);
 
                 gGLLastMatrix = NULL;
                 gGL.loadMatrix(gGLModelView);

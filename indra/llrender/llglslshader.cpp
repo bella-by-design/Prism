@@ -1056,6 +1056,11 @@ void LLGLSLShader::bind()
 
     llassert_always(mProgramObject != 0);
 
+    if (sCurBoundShader == mProgramObject && !mUniformsDirty)
+    {
+        return;
+    }
+
     gGL.flush();
 
     if (sCurBoundShader != mProgramObject)  // Don't re-bind current shader
@@ -1105,6 +1110,10 @@ void LLGLSLShader::bind(bool rigged)
 void LLGLSLShader::unbind(void)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_SHADER;
+    if (sCurBoundShader == 0)
+    {
+        return;
+    }
     gGL.flush();
     LLVertexBuffer::unbind();
 

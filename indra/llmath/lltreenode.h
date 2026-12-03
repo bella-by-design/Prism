@@ -56,17 +56,31 @@ public:
     virtual bool insert(T* data);
     virtual bool remove(T* data);
     virtual void notifyRemoval(T* data);
-    virtual U32 hasListeners() const { return !mListeners.empty(); }
-    virtual U32 getListenerCount() const { return static_cast<U32>(mListeners.size()); }
-    virtual LLTreeListener<T>* getListener(U32 index) const
+#if defined(_MSC_VER)
+    __forceinline U32 hasListeners() const noexcept { return mPrimaryListener != nullptr || !mListeners.empty(); }
+    __forceinline U32 getListenerCount() const noexcept { return static_cast<U32>(mListeners.size()); }
+    __forceinline LLTreeListener<T>* getListener(U32 index) const noexcept
     {
-        if (index < mListeners.size())
-        {
-            return mListeners[index];
-        }
-        return NULL;
+        if (index == 0) return mPrimaryListener;
+        return (index < mListeners.size()) ? mListeners[index].get() : nullptr;
     }
-    virtual void addListener(LLTreeListener<T>* listener) { mListeners.push_back(listener); }
+#else
+    inline U32 hasListeners() const noexcept { return mPrimaryListener != nullptr || !mListeners.empty(); }
+    inline U32 getListenerCount() const noexcept { return static_cast<U32>(mListeners.size()); }
+    inline LLTreeListener<T>* getListener(U32 index) const noexcept
+    {
+        if (index == 0) return mPrimaryListener;
+        return (index < mListeners.size()) ? mListeners[index].get() : nullptr;
+    }
+#endif
+    virtual void addListener(LLTreeListener<T>* listener)
+    {
+        if (mListeners.empty())
+        {
+            mPrimaryListener = listener;
+        }
+        mListeners.push_back(listener);
+    }
 
 protected:
     void destroyListeners()
@@ -75,10 +89,12 @@ protected:
         {
             mListeners[i]->handleDestruction(this);
         }
+        mPrimaryListener = nullptr;
         mListeners.clear();
     }
 
 public:
+    LLTreeListener<T>* mPrimaryListener = nullptr;
     std::vector<LLPointer<LLTreeListener<T> > > mListeners;
 };
 

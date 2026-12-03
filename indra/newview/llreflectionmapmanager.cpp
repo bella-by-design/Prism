@@ -332,7 +332,7 @@ void LLReflectionMapManager::update()
     LLReflectionMap* oldestProbe = nullptr;
     LLReflectionMap* oldestOccluded = nullptr;
 
-    if (mUpdatingProbe != nullptr)
+    if (mUpdatingProbe != nullptr && (gFrameCount & 1) != 0)
     {
         did_update = true;
         doProbeUpdate();
@@ -475,11 +475,27 @@ void LLReflectionMapManager::update()
         // lighting values etc
         bool radiance_pass = isRadiancePass();
         mRadiancePass = mRealtimeRadiancePass;
-        for (U32 i = 0; i < 6; ++i)
+        static U32 sRealtimeFace = 0;
+        static LLReflectionMap* sLastRealtimeProbe = nullptr;
+        if (sLastRealtimeProbe != closestDynamic)
         {
-            updateProbeFace(closestDynamic, i);
+            for (U32 i = 0; i < 6; ++i)
+            {
+                updateProbeFace(closestDynamic, i);
+            }
+            sLastRealtimeProbe = closestDynamic;
+            sRealtimeFace = 0;
+            mRealtimeRadiancePass = !mRealtimeRadiancePass;
         }
-        mRealtimeRadiancePass = !mRealtimeRadiancePass;
+        else if ((gFrameCount & 1) == 0)
+        {
+            updateProbeFace(closestDynamic, sRealtimeFace);
+            if (++sRealtimeFace >= 6)
+            {
+                sRealtimeFace = 0;
+                mRealtimeRadiancePass = !mRealtimeRadiancePass;
+            }
+        }
 
         // restore "isRadiancePass"
         mRadiancePass = radiance_pass;
@@ -498,8 +514,8 @@ void LLReflectionMapManager::update()
       oldestProbe = mDefaultProbe;
     }
 
-    // switch to updating the next oldest probe
-    if (!did_update && oldestProbe != nullptr)
+    // switch to updating the next oldest probe (only on odd frames so we never render 2 faces/frame)
+    if (!did_update && (gFrameCount & 1) != 0 && oldestProbe != nullptr)
     {
         LLReflectionMap* probe = oldestProbe;
         llassert(probe->mCubeIndex != -1);

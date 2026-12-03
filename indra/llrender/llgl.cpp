@@ -1314,12 +1314,19 @@ bool LLGLManager::initGL()
 // both of which are rather useless, but it does at least respect the disable_wmi setting.
 
     // Ultimate fallbacks for linux and mesa
-    if (mHasNVXGpuMemoryInfo && mVRAM == 0)
+    if (mHasNVXGpuMemoryInfo)
     {
-        S32 dedicated_memory;
+        S32 dedicated_memory = 0;
         glGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &dedicated_memory);
-        mVRAM = dedicated_memory/1024;
-        LL_INFOS("RenderInit") << "VRAM Detected (NVXMemInfo):" << mVRAM << LL_ENDL;
+        if (dedicated_memory > 0)
+        {
+            U32 nvx_mb = static_cast<U32>(dedicated_memory / 1024);
+            if (nvx_mb > mVRAM)
+            {
+                mVRAM = nvx_mb;
+            }
+            LL_INFOS("RenderInit") << "VRAM Detected (NVXMemInfo):" << mVRAM << LL_ENDL;
+        }
     }
 
 #ifdef LL_WINDOWS

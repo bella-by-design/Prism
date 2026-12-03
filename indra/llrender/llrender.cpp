@@ -188,27 +188,68 @@ void LLTexUnit::disable(void)
 
 void LLTexUnit::bindFast(LLTexture* texture)
 {
+    static const LLTexture* sLastBindFastTex[32] = {};
+    static U32 sLastBindFastName[32] = {};
+    if (mIndex >= 0 && mIndex < 32 && sLastBindFastTex[mIndex] == texture && mCurrTexture != 0 && mCurrTexture == sLastBindFastName[mIndex])
+    {
+        return;
+    }
+
     LLImageGL* gl_tex = texture->getGLTexture();
     texture->setActive();
-    glActiveTexture(GL_TEXTURE0 + mIndex);
-    gGL.mCurrTextureUnitIndex = mIndex;
-    mCurrTexture = gl_tex->getTexName();
-    mCurrTexType = gl_tex->getTarget();
+    const U32 tex_name = gl_tex->getTexName();
+    const eTextureType target = gl_tex->getTarget();
+
+    if (tex_name != 0 && mCurrTexture == tex_name && mCurrTexType == target && !gl_tex->mTexOptionsDirty)
+    {
+        if (mIndex >= 0 && mIndex < 32)
+        {
+            sLastBindFastTex[mIndex] = texture;
+            sLastBindFastName[mIndex] = tex_name;
+        }
+        return;
+    }
+
+    mCurrTexture = tex_name;
+    mCurrTexType = target;
     if (!mCurrTexture)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("MISSING TEXTURE");
+        if (gGL.mCurrTextureUnitIndex != mIndex)
+        {
+            glActiveTexture(GL_TEXTURE0 + mIndex);
+            gGL.mCurrTextureUnitIndex = mIndex;
+        }
         //if deleted, will re-generate it immediately
         texture->forceImmediateUpdate();
         gl_tex->forceUpdateBindStats();
         texture->bindDefaultImage(mIndex);
+        glBindTexture(sGLTextureType[target], mCurrTexture);
     }
-    glBindTexture(sGLTextureType[gl_tex->getTarget()], mCurrTexture);
+    else if (glBindTextureUnit && !gl_tex->mTexOptionsDirty)
+    {
+        glBindTextureUnit(static_cast<GLuint>(mIndex), mCurrTexture);
+    }
+    else
+    {
+        if (gGL.mCurrTextureUnitIndex != mIndex)
+        {
+            glActiveTexture(GL_TEXTURE0 + mIndex);
+            gGL.mCurrTextureUnitIndex = mIndex;
+        }
+        glBindTexture(sGLTextureType[target], mCurrTexture);
+    }
     mHasMipMaps = gl_tex->mHasMipMaps;
     if (gl_tex->mTexOptionsDirty)
     {
         gl_tex->mTexOptionsDirty = false;
-        setTextureAddressModeFast(gl_tex->mAddressMode, gl_tex->getTarget());
-        setTextureFilteringOptionFast(gl_tex->mFilterOption, gl_tex->getTarget());
+        setTextureAddressModeFast(gl_tex->mAddressMode, target);
+        setTextureFilteringOptionFast(gl_tex->mFilterOption, target);
+    }
+    if (mIndex >= 0 && mIndex < 32)
+    {
+        sLastBindFastTex[mIndex] = texture;
+        sLastBindFastName[mIndex] = mCurrTexture;
     }
 }
 
@@ -438,11 +479,13 @@ void LLTexUnit::unbind(eTextureType type)
 
 void LLTexUnit::unbindFast(eTextureType type)
 {
-    activate();
-
-    // Disabled caching of binding state.
-    if (mCurrTexType == type)
+    if (mCurrTexType == type && mCurrTexture != 0)
     {
+        if (gGL.mCurrTextureUnitIndex != mIndex)
+        {
+            glActiveTexture(GL_TEXTURE0 + mIndex);
+            gGL.mCurrTextureUnitIndex = mIndex;
+        }
         mCurrTexture = 0;
 
         if (type == LLTexUnit::TT_TEXTURE)
@@ -930,14 +973,20 @@ void LLRender::syncMatrices()
 
     static glm::mat4 cached_mvp;
     static glm::mat4 cached_inv_mdv;
+    static U32 cached_inv_mdv_hash = 0xFFFFFFFF;
     static U32 cached_mvp_mdv_hash = 0xFFFFFFFF;
     static U32 cached_mvp_proj_hash = 0xFFFFFFFF;
 
     static glm::mat4 cached_normal;
     static U32 cached_normal_hash = 0xFFFFFFFF;
 
+    static glm::mat4 cached_inv_proj;
+    static U32 cached_inv_proj_hash = 0xFFFFFFFF;
+
     if (shader)
     {
+        if (std::memcmp(mMatHash, shader->mMatHash, sizeof(mMatHash)) != 0)
+        {
         bool mvp_done = false;
 
         U32 i = MM_MODELVIEW;
@@ -945,45 +994,49 @@ void LLRender::syncMatrices()
         { //update modelview, normal, and MVP
             const glm::mat4& mat = mMatrix[MM_MODELVIEW][mMatIdx[MM_MODELVIEW]];
 
-            // if MDV has changed, update the cached inverse as well
-            if (cached_mvp_mdv_hash != mMatHash[MM_MODELVIEW])
-            {
-                cached_inv_mdv = glm::inverse(mat);
-            }
-
             shader->uniformMatrix4fv(name[MM_MODELVIEW], 1, GL_FALSE, glm::value_ptr(mat));
             shader->mMatHash[MM_MODELVIEW] = mMatHash[MM_MODELVIEW];
 
-            //update normal matrix
-            S32 loc = shader->getUniformLocation(LLShaderMgr::NORMAL_MATRIX);
-            if (loc > -1)
+            //update normal matrix and inverse modelview only if shader uses them
+            S32 loc_norm = shader->getUniformLocation(LLShaderMgr::NORMAL_MATRIX);
+            S32 loc_inv_mdv = shader->getUniformLocation(LLShaderMgr::INVERSE_MODELVIEW_MATRIX);
+            if (loc_norm > -1 || loc_inv_mdv >= 0)
             {
-                if (cached_normal_hash != mMatHash[i])
+                if (cached_inv_mdv_hash != mMatHash[MM_MODELVIEW])
                 {
-                    cached_normal = glm::transpose(cached_inv_mdv);
-                    cached_normal_hash = mMatHash[i];
+                    cached_inv_mdv = glm::inverse(mat);
+                    cached_inv_mdv_hash = mMatHash[MM_MODELVIEW];
                 }
 
-                auto norm = glm::value_ptr(cached_normal);
-
-                F32 norm_mat[] =
+                if (loc_norm > -1)
                 {
-                    norm[0], norm[1], norm[2],
-                    norm[4], norm[5], norm[6],
-                    norm[8], norm[9], norm[10]
-                };
+                    if (cached_normal_hash != mMatHash[i])
+                    {
+                        cached_normal = glm::transpose(cached_inv_mdv);
+                        cached_normal_hash = mMatHash[i];
+                    }
 
-                shader->uniformMatrix3fv(LLShaderMgr::NORMAL_MATRIX, 1, GL_FALSE, norm_mat);
-            }
+                    auto norm = glm::value_ptr(cached_normal);
 
-            if (shader->getUniformLocation(LLShaderMgr::INVERSE_MODELVIEW_MATRIX) >= 0)
-            {
-                shader->uniformMatrix4fv(LLShaderMgr::INVERSE_MODELVIEW_MATRIX, 1, GL_FALSE, glm::value_ptr(cached_inv_mdv));
+                    F32 norm_mat[] =
+                    {
+                        norm[0], norm[1], norm[2],
+                        norm[4], norm[5], norm[6],
+                        norm[8], norm[9], norm[10]
+                    };
+
+                    shader->uniformMatrix3fv(LLShaderMgr::NORMAL_MATRIX, 1, GL_FALSE, norm_mat);
+                }
+
+                if (loc_inv_mdv >= 0)
+                {
+                    shader->uniformMatrix4fv(LLShaderMgr::INVERSE_MODELVIEW_MATRIX, 1, GL_FALSE, glm::value_ptr(cached_inv_mdv));
+                }
             }
 
             //update MVP matrix
             mvp_done = true;
-            loc = shader->getUniformLocation(LLShaderMgr::MODELVIEW_PROJECTION_MATRIX);
+            S32 loc = shader->getUniformLocation(LLShaderMgr::MODELVIEW_PROJECTION_MATRIX);
             if (loc > -1)
             {
                 U32 proj = MM_PROJECTION;
@@ -1010,8 +1063,12 @@ void LLRender::syncMatrices()
             // Anything beyond the standard proj and inv proj mats are special cases.  Please setup special uniforms accordingly in the future.
             if (shader->getUniformLocation(LLShaderMgr::INVERSE_PROJECTION_MATRIX) >= 0)
             {
-                glm::mat4 inv_proj = glm::inverse(mat);
-                shader->uniformMatrix4fv(LLShaderMgr::INVERSE_PROJECTION_MATRIX, 1, false, glm::value_ptr(inv_proj));
+                if (cached_inv_proj_hash != mMatHash[MM_PROJECTION])
+                {
+                    cached_inv_proj = glm::inverse(mat);
+                    cached_inv_proj_hash = mMatHash[MM_PROJECTION];
+                }
+                shader->uniformMatrix4fv(LLShaderMgr::INVERSE_PROJECTION_MATRIX, 1, false, glm::value_ptr(cached_inv_proj));
             }
 
             // Used by some full screen effects - such as full screen lights, glow, etc.
@@ -1051,9 +1108,10 @@ void LLRender::syncMatrices()
                 shader->mMatHash[i] = mMatHash[i];
             }
         }
+        }
 
-
-        if (shader->mFeatures.hasLighting || shader->mFeatures.calculatesLighting || shader->mFeatures.calculatesAtmospherics)
+        if (shader->mLightHash != mLightHash &&
+            (shader->mFeatures.hasLighting || shader->mFeatures.calculatesLighting || shader->mFeatures.calculatesAtmospherics))
         { //also sync light state
             syncLightState();
         }

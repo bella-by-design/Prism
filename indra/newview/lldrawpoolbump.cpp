@@ -408,6 +408,7 @@ void LLDrawPoolBump::endFullbrightShiny()
 void LLDrawPoolBump::renderGroup(LLSpatialGroup* group, U32 type, bool texture = true)
 {
     LLSpatialGroup::drawmap_elem_t& draw_info = group->mDrawMap[type];
+    LLVertexBuffer* lastVB = nullptr;
 
     for (LLSpatialGroup::drawmap_elem_t::iterator k = draw_info.begin(); k != draw_info.end(); ++k)
     {
@@ -415,7 +416,11 @@ void LLDrawPoolBump::renderGroup(LLSpatialGroup* group, U32 type, bool texture =
 
         applyModelMatrix(params);
 
-        params.mVertexBuffer->setBuffer();
+        if (params.mVertexBuffer.get() != lastVB)
+        {
+            lastVB = params.mVertexBuffer.get();
+            lastVB->setBuffer();
+        }
         params.mVertexBuffer->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
     }
 }

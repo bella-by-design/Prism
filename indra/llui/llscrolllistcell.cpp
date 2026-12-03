@@ -276,7 +276,7 @@ LLScrollListText::LLScrollListText(const LLScrollListCell::Params& p)
 :   LLScrollListCell(p),
     mText(p.label.isProvided() ? p.label() : p.value().asString()),
     mAltText(p.alt_value().asString()),
-    mFont(p.font),
+    mFont(p.font ? p.font : LLFontGL::getFontSansSerifSmall()),
     mColor(p.color),
     mUseColor(p.color.isProvided()),
     mFontAlignment(p.font_halign),

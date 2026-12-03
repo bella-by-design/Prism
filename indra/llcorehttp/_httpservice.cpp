@@ -295,19 +295,23 @@ void HttpService::threadRun(LLCoreInt::HttpThread * thread)
         try
         {
             loop = processRequestQueue(loop);
+            const ELoopSpeed req_loop = loop;
 
             // Process ready queue issuing new requests as needed
-            ELoopSpeed new_loop = mPolicy->processReadyQueue();
-            loop = (std::min)(loop, new_loop);
+            const ELoopSpeed ready_loop = mPolicy->processReadyQueue();
+            loop = (std::min)(loop, ready_loop);
 
             // Give libcurl some cycles
-            new_loop = mTransport->processTransport();
+            ELoopSpeed new_loop = mTransport->processTransport();
             loop = (std::min)(loop, new_loop);
 
             // Determine whether to spin, sleep briefly or sleep for next request
             if (REQUEST_SLEEP != loop)
             {
-                ms_sleep(HTTP_SERVICE_LOOP_SLEEP_NORMAL_MS);
+                const int sleep_ms = (req_loop == REQUEST_SLEEP && ready_loop == REQUEST_SLEEP)
+                    ? 8
+                    : HTTP_SERVICE_LOOP_SLEEP_NORMAL_MS;
+                ms_sleep(sleep_ms);
             }
         }
         catch (const LLContinueError&)

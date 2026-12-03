@@ -29,6 +29,7 @@
 #include "llfasttimer.h"
 #include "llsys.h"
 #include "llvertexbuffer.h"
+#include "llrendertarget.h"
 // #include "llrender.h"
 #include "llglheaders.h"
 #include "llrender.h"
@@ -1771,6 +1772,30 @@ void LLVertexBuffer::setBuffer()
 {
     STOP_GLERROR;
 
+    if (LLRenderTarget::sBoundTarget == nullptr && LLRenderTarget::sCurFBO != 0)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        LLRenderTarget::sCurFBO = 0;
+        glViewport(gGLViewport[0], gGLViewport[1], gGLViewport[2], gGLViewport[3]);
+        LLRenderTarget::sCurResX = gGLViewport[2];
+        LLRenderTarget::sCurResY = gGLViewport[3];
+    }
+
+    const bool use_attrib_binding = (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer);
+    const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
+    const bool mask_compatible = (sConfiguredAttributeMask == data_mask)
+        || (((sConfiguredAttributeMask & data_mask) == data_mask)
+            && !((sConfiguredAttributeMask | data_mask) & MAP_EMISSIVE));
+    if (!mMapped
+        && sGLRenderBuffer == mGLBuffer
+        && sGLRenderIndices == mGLIndices
+        && sConfiguredAttributeBuffer == mGLBuffer
+        && sConfiguredAttributeLayoutID == mAttributeLayoutID
+        && mask_compatible)
+    {
+        return;
+    }
+
     if (mMapped)
     {
         LL_WARNS_ONCE() << "Missing call to unmapBuffer or flushBuffers" << LL_ENDL;
@@ -1783,8 +1808,6 @@ void LLVertexBuffer::setBuffer()
 
     // a shader must be bound
     llassert(LLGLSLShader::sCurBoundShaderPtr);
-
-    U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
 
     // this Vertex Buffer must provide all necessary attributes for currently bound shader
     llassert_msg((data_mask & mTypeMask) == data_mask,
@@ -1814,7 +1837,7 @@ void LLVertexBuffer::setBuffer()
     // state. Only setupVertexBuffer() can mark this layout/mask as configured.
     if (sConfiguredAttributeLayoutID != mAttributeLayoutID
         || sConfiguredAttributeBuffer != mGLBuffer
-        || sConfiguredAttributeMask != data_mask)
+        || !mask_compatible)
     {
         setupVertexBuffer();
     }
@@ -1837,6 +1860,78 @@ void LLVertexBuffer::setupVertexBuffer()
     U8* base = nullptr;
 
     U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
+
+    if (sGLRenderBuffer == mGLBuffer
+        && sGLRenderIndices == mGLIndices
+        && sConfiguredAttributeBuffer == mGLBuffer
+        && sConfiguredAttributeLayoutID == mAttributeLayoutID
+        && sConfiguredAttributeMask == data_mask)
+    {
+        return;
+    }
+
+    if (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer)
+    {
+        static bool sAttribFormatInitialized = false;
+        static GLsizei sBindingStrides[TYPE_MAX];
+        if (!sAttribFormatInitialized)
+        {
+            glVertexAttribFormat(TYPE_VERTEX,        3, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_NORMAL,        3, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_TEXCOORD0,     2, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_TEXCOORD1,     2, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_TEXCOORD2,     2, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_TEXCOORD3,     2, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_COLOR,         4, GL_UNSIGNED_BYTE, GL_TRUE,  0);
+            glVertexAttribFormat(TYPE_EMISSIVE,      4, GL_UNSIGNED_BYTE, GL_TRUE,  0);
+            glVertexAttribFormat(TYPE_TANGENT,       4, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_WEIGHT,        1, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_WEIGHT4,       4, GL_FLOAT,         GL_FALSE, 0);
+            glVertexAttribFormat(TYPE_CLOTHWEIGHT,   4, GL_FLOAT,         GL_TRUE,  0);
+            glVertexAttribIFormat(TYPE_JOINT,        4, GL_UNSIGNED_SHORT,          0);
+            glVertexAttribIFormat(TYPE_TEXTURE_INDEX,1, GL_UNSIGNED_INT,            0);
+
+            for (GLuint i = 0; i < TYPE_MAX; ++i)
+            {
+                glVertexAttribBinding(i, i);
+                sBindingStrides[i] = static_cast<GLsizei>(LLVertexBuffer::sTypeSize[i]);
+            }
+            sBindingStrides[TYPE_TEXTURE_INDEX] = static_cast<GLsizei>(LLVertexBuffer::sTypeSize[TYPE_VERTEX]);
+            sAttribFormatInitialized = true;
+        }
+
+        U32 mask = data_mask & ((1u << TYPE_MAX) - 1u);
+        if ((data_mask & MAP_EMISSIVE) && !(data_mask & MAP_COLOR))
+        {
+            mask |= MAP_COLOR;
+        }
+        while (mask)
+        {
+            unsigned long loc = 0;
+#ifdef _MSC_VER
+            _BitScanForward(&loc, mask);
+#else
+            loc = static_cast<unsigned long>(__builtin_ctz(mask));
+#endif
+            mask &= (mask - 1u);
+            GLintptr off = static_cast<GLintptr>(mOffsets[loc]);
+            if (loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
+            {
+                off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
+            }
+            else if (loc == TYPE_TEXTURE_INDEX)
+            {
+                off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
+            }
+            glBindVertexBuffer(loc, mGLBuffer, off, sBindingStrides[loc]);
+        }
+
+        sConfiguredAttributeLayoutID = mAttributeLayoutID;
+        sConfiguredAttributeBuffer = mGLBuffer;
+        sConfiguredAttributeMask = data_mask;
+        STOP_GLERROR;
+        return;
+    }
 
     if (data_mask & MAP_NORMAL)
     {

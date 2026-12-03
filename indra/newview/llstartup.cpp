@@ -1426,7 +1426,10 @@ bool idle_startup()
                 }
             }
             do_startup_frame();
-            LLStartUp::setStartupState( STATE_LOGIN_WAIT );     // Wait for user input
+            if (LLStartUp::getStartupState() == STATE_LOGIN_SHOW)
+            {
+                LLStartUp::setStartupState( STATE_LOGIN_WAIT );     // Wait for user input
+            }
         }
         else
         {

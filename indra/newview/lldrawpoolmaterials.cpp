@@ -186,6 +186,7 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
     const LLVOAvatar* lastAvatar = nullptr;
     U64 lastMeshId = 0;
     bool skipLastSkin = false;
+    LLVertexBuffer* lastVB = nullptr;
 
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
@@ -276,8 +277,150 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
             params.mGroup->rebuildMesh();
         }*/
 
-        params.mVertexBuffer->setBuffer();
-        params.mVertexBuffer->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
+        LLVertexBuffer* vb = params.mVertexBuffer.get();
+        if (vb != lastVB)
+        {
+            lastVB = vb;
+            lastVB->setBuffer();
+        }
+
+        if (!rigged && !tex_setup)
+        {
+            gGL.syncMatrices();
+            const size_t idx_stride = (vb->getNumIndices() > 0 && (vb->getIndicesSize() / vb->getNumIndices()) == 4) ? 4 : 2;
+            const GLenum idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            static constexpr GLsizei MAX_MULTI_DRAW = 64;
+            GLsizei counts[MAX_MULTI_DRAW];
+            const GLvoid* offsets[MAX_MULTI_DRAW];
+            GLsizei batch_n = 1;
+            counts[0] = static_cast<GLsizei>(params.mCount);
+            offsets[0] = reinterpret_cast<const GLvoid*>(params.mOffset * idx_stride);
+            U32 min_start = params.mStart;
+            U32 max_end = params.mEnd;
+            U32 last_end_idx = params.mOffset + params.mCount;
+
+            while (i != end && batch_n < MAX_MULTI_DRAW)
+            {
+                LLDrawInfo* next = *i;
+                if (next->mVertexBuffer.get() != vb
+                    || next->mModelMatrix != params.mModelMatrix
+                    || next->mTextureMatrix != nullptr
+                    || next->mTexture != lastDiffuse
+                    || (normChannel > -1 && next->mNormalMap != lastNormalMap)
+                    || (specChannel > -1 && next->mSpecularMap != lastSpecMap)
+                    || (specular > -1 && next->mSpecColor != lastSpecular)
+                    || (intensity != -1 && next->mEnvIntensity != lastIntensity)
+                    || (minAlpha > -1 && next->mAlphaMaskCutoff != lastMinimumAlpha)
+                    || (brightness > -1 && (next->mFullbright ? 1.f : 0.f) != lastFullbright))
+                {
+                    break;
+                }
+                LLCullResult::increment_iterator(i, end);
+                if (next->mOffset == last_end_idx)
+                {
+                    counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                    last_end_idx += next->mCount;
+                    if (next->mStart < min_start) min_start = next->mStart;
+                    if (next->mEnd > max_end) max_end = next->mEnd;
+                }
+                else
+                {
+                    counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                    offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                    last_end_idx = next->mOffset + next->mCount;
+                    ++batch_n;
+                }
+            }
+
+            if (batch_n == 1)
+            {
+                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            }
+            else if (glMultiDrawElementsIndirect)
+            {
+                struct DrawElementsIndirectCmd {
+                    GLuint count;
+                    GLuint instanceCount;
+                    GLuint firstIndex;
+                    GLint  baseVertex;
+                    GLuint baseInstance;
+                };
+                static GLuint sMatIndirectBO = 0;
+                static DrawElementsIndirectCmd* sMatMappedRing = nullptr;
+                static bool sMatPersistent = false;
+                static constexpr size_t RING_CAPACITY = 131072;
+                static constexpr GLsizeiptr RING_BYTES = static_cast<GLsizeiptr>(RING_CAPACITY * sizeof(DrawElementsIndirectCmd));
+                static size_t sMatCursor = 0;
+
+                if (sMatIndirectBO == 0)
+                {
+                    glGenBuffers(1, &sMatIndirectBO);
+                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sMatIndirectBO);
+                    if (glBufferStorage && glMapBufferRange)
+                    {
+                        const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+                        glBufferStorage(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, flags);
+                        sMatMappedRing = static_cast<DrawElementsIndirectCmd*>(
+                            glMapBufferRange(GL_DRAW_INDIRECT_BUFFER, 0, RING_BYTES, flags));
+                        sMatPersistent = (sMatMappedRing != nullptr);
+                    }
+                    if (!sMatPersistent)
+                    {
+                        glBufferData(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, GL_STREAM_DRAW);
+                    }
+                }
+                else
+                {
+                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sMatIndirectBO);
+                    if (sMatCursor + static_cast<size_t>(batch_n) > RING_CAPACITY)
+                    {
+                        if (!sMatPersistent)
+                        {
+                            glBufferData(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, GL_STREAM_DRAW);
+                        }
+                        sMatCursor = 0;
+                    }
+                }
+
+                const size_t shift = (idx_stride == 4) ? 2 : 1;
+                const GLintptr byte_off = static_cast<GLintptr>(sMatCursor * sizeof(DrawElementsIndirectCmd));
+                if (sMatPersistent)
+                {
+                    DrawElementsIndirectCmd* dst = sMatMappedRing + sMatCursor;
+                    for (GLsizei k = 0; k < batch_n; ++k)
+                    {
+                        dst[k].count = static_cast<GLuint>(counts[k]);
+                        dst[k].instanceCount = 1;
+                        dst[k].firstIndex = static_cast<GLuint>(reinterpret_cast<uintptr_t>(offsets[k]) >> shift);
+                        dst[k].baseVertex = 0;
+                        dst[k].baseInstance = 0;
+                    }
+                }
+                else
+                {
+                    DrawElementsIndirectCmd cmds[MAX_MULTI_DRAW];
+                    for (GLsizei k = 0; k < batch_n; ++k)
+                    {
+                        cmds[k].count = static_cast<GLuint>(counts[k]);
+                        cmds[k].instanceCount = 1;
+                        cmds[k].firstIndex = static_cast<GLuint>(reinterpret_cast<uintptr_t>(offsets[k]) >> shift);
+                        cmds[k].baseVertex = 0;
+                        cmds[k].baseInstance = 0;
+                    }
+                    glBufferSubData(GL_DRAW_INDIRECT_BUFFER, byte_off, batch_n * sizeof(DrawElementsIndirectCmd), cmds);
+                }
+                glMultiDrawElementsIndirect(GL_TRIANGLES, idx_type, reinterpret_cast<const void*>(byte_off), batch_n, 0);
+                sMatCursor += static_cast<size_t>(batch_n);
+            }
+            else
+            {
+                glMultiDrawElements(GL_TRIANGLES, counts, idx_type, offsets, batch_n);
+            }
+        }
+        else
+        {
+            vb->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
+        }
 
         if (tex_setup)
         {

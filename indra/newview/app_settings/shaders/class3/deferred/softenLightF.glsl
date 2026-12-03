@@ -119,16 +119,37 @@ void adjustIrradiance(inout vec3 irradiance, float ambocc)
 void main()
 {
     vec2  tc           = vary_fragcoord.xy;
+    GBufferInfo gb     = getGBuffer(tc);
+    vec3 colorEmissive = gb.emissive.rgb;
+    vec4 baseColor     = gb.albedo;
+
+    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_HDRI))
+    {
+        float final_scale = (classic_mode > 0) ? 1.1 : 1.0;
+        frag_color.rgb = clampHDRRange(colorEmissive.rgb * final_scale);
+        frag_color.a = 0.0;
+        return;
+    }
+    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_SKIP_ATMOS))
+    {
+#if defined(HAS_EMISSIVE)
+        vec3 sky_col = colorEmissive.rgb;
+#else
+        vec3 sky_col = baseColor.rgb;
+#endif
+        sky_col = srgb_to_linear(sky_col) * sky_hdr_scale;
+        float final_scale = (classic_mode > 0) ? 1.1 : 1.0;
+        frag_color.rgb = clampHDRRange(sky_col * final_scale);
+        frag_color.a = 0.0;
+        return;
+    }
+
     float depth        = getDepth(tc.xy);
     vec4  pos          = getPositionWithDepth(tc, depth);
 
-    GBufferInfo gb = getGBuffer(tc);
-
-    vec3 colorEmissive = gb.emissive.rgb;
     float envIntensity = gb.envIntensity;
     vec3  light_dir   = (sun_up_factor == 1) ? sun_dir : moon_dir;
 
-    vec4 baseColor     = gb.albedo;
     vec4 spec        = gb.specular; // NOTE: PBR linear Emissive
 
 #if defined(HAS_SUN_SHADOW) || defined(HAS_SSAO)
@@ -239,8 +260,6 @@ void main()
 
         color.rgb *= baseColor.rgb;
 
-        vec3 refnormpersp = reflect(pos.xyz, gb.normal);
-
         if (spec.a > 0.0)
         {
             vec3  lv = light_dir.xyz;
@@ -253,10 +272,11 @@ void main()
             {
                 float lit = min(nl*6.0, 1.0);
 
-                float sa = nh;
-                float fres = pow(1 - vh, 5) * 0.4+0.5;
-                float gtdenom = 2 * nh;
-                float gt = max(0,(min(gtdenom * nv / vh, gtdenom * nl / vh)));
+                float omv = 1.0 - vh;
+                float omv2 = omv * omv;
+                float fres = omv2 * omv2 * omv * 0.4 + 0.5;
+                float gtdenom = 2.0 * nh;
+                float gt = max(0.0, (min(gtdenom * nv / vh, gtdenom * nl / vh)));
 
                 scol *= fres*texture(lightFunc, vec2(nh, spec.a)).r*gt/(nh*nl);
                 color.rgb += lit*scol*sunlit_linear.rgb*spec.rgb;

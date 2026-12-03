@@ -214,11 +214,13 @@ void HttpPolicy::retryOp(const HttpOpRequest::ptr_t &op)
 HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;// <FS:Beq/> missing http trace
-    const HttpTime now(totalTime());
+    HttpTime now(0);
+    bool have_now(false);
     HttpService::ELoopSpeed result(HttpService::REQUEST_SLEEP);
     HttpLibcurl & transport(mService->getTransport());
 
-    for (int policy_class(0); policy_class < mClasses.size(); ++policy_class)
+    const int class_count = static_cast<int>(mClasses.size());
+    for (int policy_class(0); policy_class < class_count; ++policy_class)
     {
         ClassState & state(*mClasses[policy_class]);
         HttpRetryQueue & retryq(state.mRetryQueue);
@@ -236,6 +238,12 @@ HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
         if (retryq.empty() && readyq.empty())
         {
             continue;
+        }
+
+        if (!have_now)
+        {
+            now = totalTime();
+            have_now = true;
         }
 
         const bool throttle_enabled(state.mOptions.mThrottleRate > 0L);

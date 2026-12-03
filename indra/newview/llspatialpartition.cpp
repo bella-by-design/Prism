@@ -635,10 +635,11 @@ void LLSpatialGroup::updateDistance(LLCamera &camera)
 #endif
     if (!isEmpty())
     {
-        mRadius = getSpatialPartition()->mRenderByGroup ? mObjectBounds[1].getLength3().getF32() :
+        LLSpatialPartition* part = getSpatialPartition();
+        mRadius = part->mRenderByGroup ? mObjectBounds[1].getLength3().getF32() :
                         (F32) mOctreeNode->getSize().getLength3().getF32();
-        mDistance = getSpatialPartition()->calcDistance(this, camera);
-        mPixelArea = getSpatialPartition()->calcPixelArea(this, camera);
+        mDistance = part->calcDistance(this, camera);
+        mPixelArea = part->calcPixelArea(this, camera);
     }
 }
 
@@ -654,7 +655,7 @@ F32 LLSpatialPartition::calcDistance(LLSpatialGroup* group, LLCamera& camera)
 
     F32 dist = 0.f;
 
-    if (group->mDrawMap.find(LLRenderPass::PASS_ALPHA) != group->mDrawMap.end())
+    if (!group->mDrawMap.empty() && group->mDrawMap.find(LLRenderPass::PASS_ALPHA) != group->mDrawMap.end())
     {
         LLVector4a v = eye;
 
@@ -1059,18 +1060,20 @@ public:
 
     virtual bool earlyFail(LLViewerOctreeGroup* base_group)
     {
-        if (LLPipeline::sReflectionRender)
+        if (LLPipeline::sReflectionRender || !LLPipeline::sUseOcclusion)
         {
             return false;
         }
 
         LLSpatialGroup* group = (LLSpatialGroup*)base_group;
-        group->checkOcclusion();
+        if (group->isOcclusionState(LLSpatialGroup::QUERY_PENDING))
+        {
+            group->checkOcclusion();
+        }
 
-        if (group->getOctreeNode() &&
-            group->getOctreeNode()->getParent() &&  //never occlusion cull the root node
-            LLPipeline::sUseOcclusion &&            //ignore occlusion if disabled
-            group->isOcclusionState(LLSpatialGroup::OCCLUDED))
+        if (group->isOcclusionState(LLSpatialGroup::OCCLUDED) &&
+            group->getOctreeNode() &&
+            group->getOctreeNode()->getParent())    //never occlusion cull the root node
         {
             gPipeline.markOccluder(group);
             return true;
@@ -1082,10 +1085,12 @@ public:
     virtual S32 frustumCheck(const LLViewerOctreeGroup* group)
     {
         LL_PROFILE_ZONE_SCOPED;
-        S32 res = AABBInFrustumNoFarClipGroupBounds(group);
+        const LLVector4a* bounds = group->getBounds();
+        S32 res = mCamera->AABBInFrustumNoFarClip(bounds[0], bounds[1]);
         if (res != 0)
         {
-            res = llmin(res, AABBSphereIntersectGroupExtents(group));
+            const LLVector4a* extents = group->getExtents();
+            res = llmin(res, AABBSphereIntersect(extents[0], extents[1], mCamera->getOrigin(), mCamera->mFrustumCornerDist));
         }
         return res;
     }
@@ -1157,39 +1162,83 @@ public:
 
     virtual bool earlyFail(LLViewerOctreeGroup* base_group)
     {
-        LLSpatialGroup* group = (LLSpatialGroup*)base_group;
-
-        if (group->getOctreeNode()->getParent() &&  //never occlusion cull the root node
-            LLPipeline::sUseOcclusion &&            //ignore occlusion if disabled
-            group->isOcclusionState(LLSpatialGroup::OCCLUDED))
+        if (!LLPipeline::sUseOcclusion)
         {
-            return true;
+            return false;
         }
+        LLSpatialGroup* group = (LLSpatialGroup*)base_group;
+        return group->isOcclusionState(LLSpatialGroup::OCCLUDED) &&
+               group->getOctreeNode()->getParent();
+    }
 
-        return false;
+    inline void traverseChildrenPrefetched(const OctreeNode* n)
+    {
+        visit(n);
+        const U32 count = n->getChildCount();
+#if defined(_MSC_VER)
+        for (U32 i = 0; i < count; ++i)
+        {
+            const OctreeNode* child = n->getChild(i);
+            _mm_prefetch(reinterpret_cast<const char*>(child), _MM_HINT_T0);
+        }
+#endif
+        for (U32 i = 0; i < count; ++i)
+        {
+            const OctreeNode* child = n->getChild(i);
+#if defined(_MSC_VER)
+            if (i + 1 < count)
+            {
+                _mm_prefetch(reinterpret_cast<const char*>(n->getChild(i + 1)->getListener(0)), _MM_HINT_T0);
+            }
+#endif
+            traverse(child);
+        }
     }
 
     virtual void traverse(const OctreeNode* n)
     {
         LLSpatialGroup* group = (LLSpatialGroup*) n->getListener(0);
 
-        if (earlyFail(group))
+        if (LLPipeline::sUseOcclusion &&
+            group->isOcclusionState(LLSpatialGroup::OCCLUDED) &&
+            n->getParent())
         {
             return;
         }
 
-        if ((mRes && group->hasState(LLSpatialGroup::SKIP_FRUSTUM_CHECK)) ||
-            mRes == 2)
+        if (mRes == 2)
+        {
+            // Entire branch is inside the frustum; group->getExtents() already bounds the whole subtree.
+            if (!group->isEmpty() || n->getChildCount() > 0)
+            {
+                mEmpty = false;
+                const LLVector4a* exts = group->getExtents();
+                update_min_max(mMin, mMax, exts[0]);
+                update_min_max(mMin, mMax, exts[1]);
+            }
+            return;
+        }
+        if (mRes && group->hasState(LLSpatialGroup::SKIP_FRUSTUM_CHECK))
         {   //don't need to do frustum check
-            OctreeTraveler::traverse(n);
+            traverseChildrenPrefetched(n);
         }
         else
         {
             mRes = frustumCheck(group);
 
-            if (mRes)
-            { //at least partially in, run on down
-                OctreeTraveler::traverse(n);
+            if (mRes == 2)
+            {
+                if (!group->isEmpty() || n->getChildCount() > 0)
+                {
+                    mEmpty = false;
+                    const LLVector4a* exts = group->getExtents();
+                    update_min_max(mMin, mMax, exts[0]);
+                    update_min_max(mMin, mMax, exts[1]);
+                }
+            }
+            else if (mRes)
+            { //partially in, run on down
+                traverseChildrenPrefetched(n);
             }
 
             mRes = 0;
@@ -4399,6 +4448,33 @@ void LLCullResult::pushDrawInfo(U32 type, LLDrawInfo* draw_info)
     }
     ++mRenderMapSize[type];
     mRenderMapEnd[type] = &(mRenderMap[type][mRenderMapSize[type]]);
+}
+
+void LLCullResult::pushDrawInfoBatch(U32 type, const LLSpatialGroup::drawmap_elem_t& src_vec)
+{
+    const size_t count = src_vec.size();
+    if (count == 0)
+    {
+        return;
+    }
+    U32& size = mRenderMapSize[type];
+    U32& alloc = mRenderMapAllocated[type];
+    auto& dest = mRenderMap[type];
+    const U32 needed = size + static_cast<U32>(count);
+    if (needed > alloc)
+    {
+        U32 new_alloc = alloc ? alloc : 64;
+        while (new_alloc < needed)
+        {
+            new_alloc *= 2;
+        }
+        dest.resize(new_alloc);
+        alloc = new_alloc;
+    }
+    static_assert(sizeof(LLPointer<LLDrawInfo>) == sizeof(LLDrawInfo*), "LLPointer layout mismatch");
+    std::memcpy(dest.data() + size, src_vec.data(), count * sizeof(LLDrawInfo*));
+    size = needed;
+    mRenderMapEnd[type] = dest.data() + needed;
 }
 
 

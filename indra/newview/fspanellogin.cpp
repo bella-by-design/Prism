@@ -636,6 +636,11 @@ void FSPanelLogin::setFields(LLPointer<LLCredential> credential, bool from_start
         remember = gSavedSettings.getBOOL("RememberPassword");
     }
     sInstance->getChild<LLUICtrl>("remember_check")->setValue(remember);
+    if (remember && gSavedSettings.getBOOL("AutoLogin"))
+    {
+        gSavedSettings.setBOOL("AutoLogin", false);
+        FSPanelLogin::onClickConnect(sInstance);
+    }
 }
 
 

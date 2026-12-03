@@ -713,13 +713,13 @@ void ll_nvapi_init(NvDRSSessionHandle hSession)
         LL_INFOS() << "Creating application for " << exe_name << " for NVIDIA application profile" << LL_ENDL;
 
         // Add this exe to the profile
-        NVDRS_APPLICATION application;
+        NVDRS_APPLICATION application = {0};
         application.version = NVDRS_APPLICATION_VER;
         application.isPredefined = 0;
         wsprintf(reinterpret_cast<wchar_t*>(application.appName), L"%s", w_exe_name.c_str());
         wsprintf(reinterpret_cast<wchar_t*>(application.userFriendlyName), L"%s", w_exe_name.c_str());
         wsprintf(reinterpret_cast<wchar_t*>(application.launcher), L"%s", w_exe_name.c_str());
-        wsprintf(reinterpret_cast<wchar_t*>(application.fileInFolder), L"%s", "");
+        wsprintf(reinterpret_cast<wchar_t*>(application.fileInFolder), L"%s", L"");
 
         status = NvAPI_DRS_CreateApplication(hSession, hProfile, &application);
         if (status != NVAPI_OK)
@@ -1261,8 +1261,257 @@ static void checkTemp()
 }
 // </FS:ND>
 
+#include <dbghelp.h>
+#include <atomic>
+#include <thread>
+#include <fstream>
+#include <sstream>
+#include "llgl.h"
+
+extern U32 gFrameCount;
+
+namespace
+{
+    std::atomic<bool> sQADebuggerRunning{ false };
+    std::atomic<bool> sQADebuggerVisible{ true };
+    std::atomic<int>  sQACrashLogged{ 0 };
+
+    static std::string qa_get_log_dir()
+    {
+        char appdata[MAX_PATH] = {};
+        if (GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH) > 0)
+        {
+            return std::string(appdata) + "\\Firestorm_x64\\logs";
+        }
+        return ".";
+    }
+
+    static LONG CALLBACK qa_vectored_exception_handler(PEXCEPTION_POINTERS ep)
+    {
+        if (!ep || !ep->ExceptionRecord) return EXCEPTION_CONTINUE_SEARCH;
+        const DWORD code = ep->ExceptionRecord->ExceptionCode;
+        if (code != EXCEPTION_ACCESS_VIOLATION &&
+            code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+            code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+            code != EXCEPTION_STACK_OVERFLOW &&
+            code != EXCEPTION_ARRAY_BOUNDS_EXCEEDED)
+        {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        if (sQACrashLogged.exchange(1) != 0)
+        {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+
+        HMODULE hDbg = LoadLibraryA("dbghelp.dll");
+        const std::string logDir = qa_get_log_dir();
+        const std::string txtPath = logDir + "\\qa_crash_stack.txt";
+        const std::string dmpPath = logDir + "\\qa_crash_dump.dmp";
+
+        std::ofstream out(txtPath, std::ios::out | std::ios::trunc);
+        if (out.is_open())
+        {
+            out << "Exception Code: 0x" << std::hex << code
+                << " Address: 0x" << reinterpret_cast<uintptr_t>(ep->ExceptionRecord->ExceptionAddress)
+                << std::dec << "\n\n";
+        }
+
+        if (hDbg)
+        {
+            using SymInitFn = BOOL(WINAPI*)(HANDLE, PCSTR, BOOL);
+            using SymSetOptFn = DWORD(WINAPI*)(DWORD);
+            using StackWalkFn = BOOL(WINAPI*)(DWORD, HANDLE, HANDLE, LPSTACKFRAME64, PVOID, PREAD_PROCESS_MEMORY_ROUTINE64, PFUNCTION_TABLE_ACCESS_ROUTINE64, PGET_MODULE_BASE_ROUTINE64, PTRANSLATE_ADDRESS_ROUTINE64);
+            using SymFuncTableFn = PVOID(WINAPI*)(HANDLE, DWORD64);
+            using SymModBaseFn = DWORD64(WINAPI*)(HANDLE, DWORD64);
+            using SymFromAddrFn = BOOL(WINAPI*)(HANDLE, DWORD64, PDWORD64, PSYMBOL_INFO);
+            using SymGetLineFn = BOOL(WINAPI*)(HANDLE, DWORD64, PDWORD, PIMAGEHLP_LINE64);
+            using MiniDumpFn = BOOL(WINAPI*)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+
+            auto pSymInit = reinterpret_cast<SymInitFn>(GetProcAddress(hDbg, "SymInitialize"));
+            auto pSymSetOpt = reinterpret_cast<SymSetOptFn>(GetProcAddress(hDbg, "SymSetOptions"));
+            auto pStackWalk = reinterpret_cast<StackWalkFn>(GetProcAddress(hDbg, "StackWalk64"));
+            auto pFuncTable = reinterpret_cast<SymFuncTableFn>(GetProcAddress(hDbg, "SymFunctionTableAccess64"));
+            auto pModBase = reinterpret_cast<SymModBaseFn>(GetProcAddress(hDbg, "SymGetModuleBase64"));
+            auto pSymFromAddr = reinterpret_cast<SymFromAddrFn>(GetProcAddress(hDbg, "SymFromAddr"));
+            auto pSymGetLine = reinterpret_cast<SymGetLineFn>(GetProcAddress(hDbg, "SymGetLineFromAddr64"));
+            auto pMiniDump = reinterpret_cast<MiniDumpFn>(GetProcAddress(hDbg, "MiniDumpWriteDump"));
+
+            HANDLE hProc = GetCurrentProcess();
+            HANDLE hThread = GetCurrentThread();
+
+            if (pMiniDump)
+            {
+                HANDLE hFile = CreateFileA(dmpPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (hFile != INVALID_HANDLE_VALUE)
+                {
+                    MINIDUMP_EXCEPTION_INFORMATION mei{};
+                    mei.ThreadId = GetCurrentThreadId();
+                    mei.ExceptionPointers = ep;
+                    mei.ClientPointers = FALSE;
+                    pMiniDump(hProc, GetCurrentProcessId(), hFile, MiniDumpNormal, &mei, nullptr, nullptr);
+                    CloseHandle(hFile);
+                }
+            }
+
+            if (pSymInit && pStackWalk && pFuncTable && pModBase && out.is_open())
+            {
+                if (pSymSetOpt) pSymSetOpt(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME);
+                pSymInit(hProc, nullptr, TRUE);
+
+                CONTEXT ctx = *ep->ContextRecord;
+                STACKFRAME64 sf{};
+                sf.AddrPC.Offset = ctx.Rip;
+                sf.AddrPC.Mode = AddrModeFlat;
+                sf.AddrFrame.Offset = ctx.Rbp;
+                sf.AddrFrame.Mode = AddrModeFlat;
+                sf.AddrStack.Offset = ctx.Rsp;
+                sf.AddrStack.Mode = AddrModeFlat;
+
+                char symBuf[sizeof(SYMBOL_INFO) + 256] = {};
+                auto* sym = reinterpret_cast<SYMBOL_INFO*>(symBuf);
+                sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+                sym->MaxNameLen = 255;
+
+                for (int frame = 0; frame < 48; ++frame)
+                {
+                    if (!pStackWalk(IMAGE_FILE_MACHINE_AMD64, hProc, hThread, &sf, &ctx, nullptr, pFuncTable, pModBase, nullptr))
+                        break;
+                    if (sf.AddrPC.Offset == 0) break;
+
+                    out << "#" << frame << " 0x" << std::hex << sf.AddrPC.Offset << std::dec << " ";
+                    DWORD64 disp = 0;
+                    if (pSymFromAddr && pSymFromAddr(hProc, sf.AddrPC.Offset, &disp, sym))
+                    {
+                        out << sym->Name << "+0x" << std::hex << disp << std::dec;
+                    }
+                    IMAGEHLP_LINE64 line{};
+                    line.SizeOfStruct = sizeof(line);
+                    DWORD ldisp = 0;
+                    if (pSymGetLine && pSymGetLine(hProc, sf.AddrPC.Offset, &ldisp, &line))
+                    {
+                        out << " [" << line.FileName << ":" << line.LineNumber << "]";
+                    }
+                    out << "\n";
+                }
+            }
+        }
+        if (out.is_open()) out.flush();
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    static LRESULT CALLBACK qa_hud_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+    {
+        if (msg == WM_PAINT)
+        {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(18, 20, 26));
+            FillRect(hdc, &rc, bg);
+            DeleteObject(bg);
+
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, RGB(120, 240, 160));
+            HFONT font = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
+            HFONT oldFont = (HFONT)SelectObject(hdc, font);
+
+            char text[512] = {};
+            GetWindowTextA(hwnd, text, sizeof(text));
+            RECT trc = { 10, 8, rc.right - 10, rc.bottom - 8 };
+            DrawTextA(hdc, text, -1, &trc, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+            SelectObject(hdc, oldFont);
+            DeleteObject(font);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        return DefWindowProcA(hwnd, msg, wParam, lParam);
+    }
+
+    static void qa_debugger_start()
+    {
+        if (sQADebuggerRunning.exchange(true)) return;
+        AddVectoredExceptionHandler(1, qa_vectored_exception_handler);
+
+        std::thread([]()
+        {
+            WNDCLASSA wc{};
+            wc.lpfnWndProc = qa_hud_wndproc;
+            wc.hInstance = GetModuleHandleA(nullptr);
+            wc.lpszClassName = "FSQADebuggerHUD";
+            RegisterClassA(&wc);
+
+            const int w = 290, h = 104;
+            const int sx = GetSystemMetrics(SM_CXSCREEN);
+            HWND hwnd = CreateWindowExA(
+                WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                "FSQADebuggerHUD", "QA Debugger", WS_POPUP,
+                sx - w - 16, 40, w, h, nullptr, nullptr, wc.hInstance, nullptr);
+            if (!hwnd) return;
+            SetLayeredWindowAttributes(hwnd, 0, 215, LWA_ALPHA);
+            ShowWindow(hwnd, SW_SHOWNA);
+
+            U32 lastFrame = gFrameCount;
+            DWORD lastTick = GetTickCount();
+            DWORD lastMoveTick = lastTick;
+            bool f9WasDown = false;
+
+            while (sQADebuggerRunning.load(std::memory_order_relaxed))
+            {
+                MSG msg;
+                while (PeekMessageA(&msg, hwnd, 0, 0, PM_REMOVE))
+                {
+                    TranslateMessage(&msg);
+                    DispatchMessageA(&msg);
+                }
+
+                const bool f9Down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+                if (f9Down && !f9WasDown)
+                {
+                    bool vis = !sQADebuggerVisible.load(std::memory_order_relaxed);
+                    sQADebuggerVisible.store(vis, std::memory_order_relaxed);
+                    ShowWindow(hwnd, vis ? SW_SHOWNA : SW_HIDE);
+                }
+                f9WasDown = f9Down;
+
+                DWORD now = GetTickCount();
+                if (now - lastTick >= 500)
+                {
+                    U32 curFrame = gFrameCount;
+                    U32 df = curFrame - lastFrame;
+                    double dt = (now - lastTick) / 1000.0;
+                    double fps = (dt > 0.0) ? (df / dt) : 0.0;
+                    double ms = (fps > 0.01) ? (1000.0 / fps) : 0.0;
+                    if (df > 0) lastMoveTick = now;
+                    const bool stalled = (now - lastMoveTick) > 3000;
+
+                    if (sQADebuggerVisible.load(std::memory_order_relaxed))
+                    {
+                        char buf[512];
+                        snprintf(buf, sizeof(buf),
+                            "QA DEBUGGER [F9: Hide/Show]\n"
+                            "FPS: %.1f (%.1f ms)\n"
+                            "VRAM: %u MB | Watchdog: %s\n"
+                            "Crash Catcher: ARMED (PDB+DMP)",
+                            fps, ms, gGLManager.mVRAM, stalled ? "STALL >3s!" : "OK");
+                        SetWindowTextA(hwnd, buf);
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                    lastFrame = curFrame;
+                    lastTick = now;
+                }
+                Sleep(30);
+            }
+            DestroyWindow(hwnd);
+        }).detach();
+    }
+}
+
 bool LLAppViewerWin32::init()
 {
+    qa_debugger_start();
     bool success{ false }; // <FS:ND/> For BugSplat we need to call base::init() early on or there's no access to settings.
     // Platform specific initialization.
 

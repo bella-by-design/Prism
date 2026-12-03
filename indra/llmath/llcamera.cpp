@@ -212,31 +212,24 @@ S32 LLCamera::AABBInFrustum(const LLVector4a &center, const LLVector4a& radius, 
         planes = mAgentPlanes;
     }
 
-    U8 mask = 0;
     bool result = false;
-    LLVector4a rscale, maxp, minp;
-    LLSimdScalar d;
+    LLVector4a abs_p;
     U32 max_planes = llmin(mPlaneCount, (U32) AGENT_PLANE_USER_CLIP_NUM);       // mAgentPlanes[] size is 7
     for (U32 i = 0; i < max_planes; i++)
     {
-        mask = mPlaneMask[i];
-        if (mask < PLANE_MASK_NUM)
+        if (mPlaneMask[i] < PLANE_MASK_NUM)
         {
             const LLPlane& p(planes[i]);
-            p.getAt<3>(d);
-            rscale.setMul(radius, sFrustumScaler[mask]);
-            minp.setSub(center, rscale);
-            d = -d;
-            if (p.dot3(minp).getF32() > d)
+            static_assert(sizeof(LLPlane) == sizeof(LLVector4a), "LLPlane layout mismatch");
+            const LLVector4a& pv = *reinterpret_cast<const LLVector4a*>(&p);
+            abs_p.setAbs(pv);
+            const F32 dist = pv.dot3(center).getF32() + p[3];
+            const F32 r = abs_p.dot3(radius).getF32();
+            if (dist > r)
             {
                 return 0;
             }
-
-            if(!result)
-            {
-                maxp.setAdd(center, rscale);
-                result = (p.dot3(maxp).getF32() > d);
-            }
+            result |= (dist > -r);
         }
     }
 
@@ -258,31 +251,24 @@ S32 LLCamera::AABBInFrustumNoFarClip(const LLVector4a& center, const LLVector4a&
         planes = mAgentPlanes;
     }
 
-    U8 mask = 0;
     bool result = false;
-    LLVector4a rscale, maxp, minp;
-    LLSimdScalar d;
+    LLVector4a abs_p;
     U32 max_planes = llmin(mPlaneCount, (U32) AGENT_PLANE_USER_CLIP_NUM);       // mAgentPlanes[] size is 7
     for (U32 i = 0; i < max_planes; i++)
     {
-        mask = mPlaneMask[i];
-        if ((i != 5) && (mask < PLANE_MASK_NUM))
+        if ((i != 5) && (mPlaneMask[i] < PLANE_MASK_NUM))
         {
             const LLPlane& p(planes[i]);
-            p.getAt<3>(d);
-            rscale.setMul(radius, sFrustumScaler[mask]);
-            minp.setSub(center, rscale);
-            d = -d;
-            if (p.dot3(minp).getF32() > d)
+            static_assert(sizeof(LLPlane) == sizeof(LLVector4a), "LLPlane layout mismatch");
+            const LLVector4a& pv = *reinterpret_cast<const LLVector4a*>(&p);
+            abs_p.setAbs(pv);
+            const F32 dist = pv.dot3(center).getF32() + p[3];
+            const F32 r = abs_p.dot3(radius).getF32();
+            if (dist > r)
             {
                 return 0;
             }
-
-            if(!result)
-            {
-                maxp.setAdd(center, rscale);
-                result = (p.dot3(maxp).getF32() > d);
-            }
+            result |= (dist > -r);
         }
     }
 

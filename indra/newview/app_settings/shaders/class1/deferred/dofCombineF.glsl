@@ -52,21 +52,25 @@ void main()
 {
     vec2 tc = vary_fragcoord.xy;
 
-    vec4 dof = dofSample(diffuseRect, vary_fragcoord.xy*res_scale);
-
-    vec4 diff = texture(lightMap, vary_fragcoord.xy);
+    vec4 diff = texture(lightMap, tc);
 
     float a = min(abs(diff.a*2.0-1.0) * max_cof*res_scale*res_scale, 1.0);
+    if (a <= 0.001)
+    {
+        frag_color = diff;
+        return;
+    }
+
+    vec4 dof = dofSample(diffuseRect, tc*res_scale);
 
     if (a > 0.25 && a < 0.75)
     { //help out the transition a bit
-        float sc = a/res_scale;
+        vec2 sc_uv = vec2(a / res_scale) / screen_res;
 
-        vec4 col;
-        col = texture(lightMap, vary_fragcoord.xy+vec2(sc,sc)/screen_res);
-        col += texture(lightMap, vary_fragcoord.xy+vec2(-sc,sc)/screen_res);
-        col += texture(lightMap, vary_fragcoord.xy+vec2(sc,-sc)/screen_res);
-        col += texture(lightMap, vary_fragcoord.xy+vec2(-sc,-sc)/screen_res);
+        vec4 col = texture(lightMap, tc + sc_uv);
+        col += texture(lightMap, tc + vec2(-sc_uv.x, sc_uv.y));
+        col += texture(lightMap, tc + vec2(sc_uv.x, -sc_uv.y));
+        col += texture(lightMap, tc - sc_uv);
 
         diff = mix(diff, col*0.25, a);
     }

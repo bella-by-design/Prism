@@ -978,6 +978,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 LLViewerTexture::updateClass();
             }
 
+            if ((gFrameCount & 3) == 0)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Image Update Bump");
                 gBumpImageList.updateImages();  // must be called before gTextureList version so that it's textures are thrown out first.
@@ -986,7 +987,9 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("List");
                 F32 max_image_decode_time = 0.050f*gFrameIntervalSeconds.value(); // 50 ms/second decode time
-                max_image_decode_time = llclamp(max_image_decode_time, 0.002f, 0.005f ); // min 2ms/frame, max 5ms/frame)
+                max_image_decode_time = ((gFrameCount & 1) == 0)
+                    ? llclamp(max_image_decode_time, 0.002f, 0.005f)
+                    : llclamp(max_image_decode_time, 0.001f, 0.0025f);
                 gTextureList.updateImages(max_image_decode_time);
             }
 
@@ -1102,12 +1105,13 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         {
             constexpr F32 g = 0.5f;
             glClearColor(g, g, g, 1.f);
+            gPipeline.mRT->deferredScreen.clear();
         }
         else
         {
-            glClearColor(1, 0, 1, 1);
+            // Skybox and opaque geometry overwrite 100% of G-buffer color pixels; only depth clear is needed.
+            gPipeline.mRT->deferredScreen.clear(GL_DEPTH_BUFFER_BIT);
         }
-        gPipeline.mRT->deferredScreen.clear();
 
         gGL.setColorMask(true, false);
 
@@ -1369,12 +1373,12 @@ void display_cube_face()
     if (gUseWireframe)
     {
         glClearColor(0.5f, 0.5f, 0.5f, 1.f);
+        gPipeline.mRT->deferredScreen.clear();
     }
     else
     {
-        glClearColor(1.f, 0.f, 1.f, 1.f);
+        gPipeline.mRT->deferredScreen.clear(GL_DEPTH_BUFFER_BIT);
     }
-    gPipeline.mRT->deferredScreen.clear();
 
     LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
 

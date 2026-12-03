@@ -82,44 +82,56 @@ void main()
 
         float sc = (diff.a*2.0-1.0)*max_cof;
 
-        float PI = 3.14159265358979323846264;
-
-        // sample quite uniformly spaced points within a circle, for a circular 'bokeh'
-        if (sc > 0.5)
+        if (abs(sc) > 0.5)
         {
-            while (sc > 0.5)
-            {
-                int its = int(max(1.0,(sc*3.7)));
-                for (int i=0; i<its; ++i)
-                {
-                    float ang = sc+i*2*PI/its; // sc is added for rotary perturbance
-                    float samp_x = sc*sin(ang);
-                    float samp_y = sc*cos(ang);
-                    // you could test sample coords against an interesting non-circular aperture shape here, if desired.
-                    dofSampleNear(diff, w, sc, vary_fragcoord.xy + (vec2(samp_x,samp_y) / screen_res));
-                }
-                sc -= 1.0;
-            }
-        }
-        else if (sc < -0.5)
-        {
-            sc = abs(sc);
-            while (sc > 0.5)
-            {
-                int its = int(max(1.0,(sc*3.7)));
-                for (int i=0; i<its; ++i)
-                {
-                    float ang = sc+i*2*PI/its; // sc is added for rotary perturbance
-                    float samp_x = sc*sin(ang);
-                    float samp_y = sc*cos(ang);
-                    // you could test sample coords against an interesting non-circular aperture shape here, if desired.
-                    dofSample(diff, w, sc, vary_fragcoord.xy + (vec2(samp_x,samp_y) / screen_res));
-                }
-                sc -= 1.0;
-            }
-        }
+            const float TWO_PI = 6.28318530717958647692528;
+            vec2 inv_screen_res = 1.0 / screen_res;
 
-        diff /= w;
+            // sample quite uniformly spaced points within a circle, for a circular 'bokeh'
+            if (sc > 0.5)
+            {
+                while (sc > 0.5)
+                {
+                    int its = int(max(1.0,(sc*3.7)));
+                    float step_ang = TWO_PI / float(its);
+                    float ca = cos(step_ang);
+                    float sa = sin(step_ang);
+                    float sx = sc * sin(sc);
+                    float cy = sc * cos(sc);
+                    for (int i=0; i<its; ++i)
+                    {
+                        dofSampleNear(diff, w, sc, vary_fragcoord.xy + vec2(sx, cy) * inv_screen_res);
+                        float nx = sx * ca + cy * sa;
+                        cy = cy * ca - sx * sa;
+                        sx = nx;
+                    }
+                    sc -= 1.0;
+                }
+            }
+            else
+            {
+                sc = abs(sc);
+                while (sc > 0.5)
+                {
+                    int its = int(max(1.0,(sc*3.7)));
+                    float step_ang = TWO_PI / float(its);
+                    float ca = cos(step_ang);
+                    float sa = sin(step_ang);
+                    float sx = sc * sin(sc);
+                    float cy = sc * cos(sc);
+                    for (int i=0; i<its; ++i)
+                    {
+                        dofSample(diff, w, sc, vary_fragcoord.xy + vec2(sx, cy) * inv_screen_res);
+                        float nx = sx * ca + cy * sa;
+                        cy = cy * ca - sx * sa;
+                        sx = nx;
+                    }
+                    sc -= 1.0;
+                }
+            }
+
+            diff /= w;
+        }
     }
 
     diff.rgb = clampHDRRange(diff.rgb);

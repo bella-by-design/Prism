@@ -1128,27 +1128,32 @@ void LLOcclusionCullingGroup::checkOcclusion()
         }
         else
         {
-            GLuint available;
+            U32& check_count = mOcclusionCheckCount[LLViewerCamera::sCurCameraID];
+            if (check_count == 0)
             {
-                LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("co - query available");
-                glGetQueryObjectuiv(mOcclusionQuery[LLViewerCamera::sCurCameraID], GL_QUERY_RESULT_AVAILABLE, &available);
-                mOcclusionCheckCount[LLViewerCamera::sCurCameraID]++;
+                // Give the GPU 1 frame of pipeline latency before first glGetQueryObjectuiv poll
+                ++check_count;
+                return;
+            }
+            if (check_count > 1 && (gFrameCount & 3) != 0)
+            {
+                return;
+            }
+            const GLuint qid = mOcclusionQuery[LLViewerCamera::sCurCameraID];
+            GLuint query_result = 0xFFFFFFFFu;
+            {
+                LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("co - query no_wait");
+                glGetQueryObjectuiv(qid, GL_QUERY_RESULT_NO_WAIT, &query_result);
+                ++check_count;
             }
 
             static LLCachedControl<U32> occlusion_timeout(gSavedSettings, "RenderOcclusionTimeout", 4);
 
-            if (available || mOcclusionCheckCount[LLViewerCamera::sCurCameraID] > occlusion_timeout)
+            if (query_result != 0xFFFFFFFFu)
             {
                 mOcclusionCheckCount[LLViewerCamera::sCurCameraID] = 0;
-                GLuint query_result;    // Will be # samples drawn, or a boolean depending on mHasOcclusionQuery2 (both are type GLuint)
-                {
-                    LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("co - query result");
-                    // Ping watchdog before a blocking GL_QUERY_RESULT GPU call
-                    LLAppViewer::instance()->pingMainloopTimeout("Display:CullQueryResult");
-                    glGetQueryObjectuiv(mOcclusionQuery[LLViewerCamera::sCurCameraID], GL_QUERY_RESULT, &query_result);
-                }
 #if LL_TRACK_PENDING_OCCLUSION_QUERIES
-                sPendingQueries.erase(mOcclusionQuery[LLViewerCamera::sCurCameraID]);
+                sPendingQueries.erase(qid);
 #endif
 
                 if (query_result > 0)
@@ -1159,6 +1164,16 @@ void LLOcclusionCullingGroup::checkOcclusion()
                 {
                     setOcclusionState(LLOcclusionCullingGroup::OCCLUDED, LLOcclusionCullingGroup::STATE_MODE_DIFF);
                 }
+                clearOcclusionState(QUERY_PENDING);
+            }
+            else if (mOcclusionCheckCount[LLViewerCamera::sCurCameraID] > occlusion_timeout)
+            {
+                // Avoid blocking GPU pipeline stall; conservatively treat as visible until next query
+                mOcclusionCheckCount[LLViewerCamera::sCurCameraID] = 0;
+#if LL_TRACK_PENDING_OCCLUSION_QUERIES
+                sPendingQueries.erase(qid);
+#endif
+                clearOcclusionState(LLOcclusionCullingGroup::OCCLUDED, LLOcclusionCullingGroup::STATE_MODE_DIFF);
                 clearOcclusionState(QUERY_PENDING);
             }
         }
@@ -1353,23 +1368,43 @@ void LLViewerOctreeCull::traverse(const OctreeNode* n)
         return;
     }
 
-    if (mRes == 2 ||
-        (mRes && group->hasState(LLViewerOctreeGroup::SKIP_FRUSTUM_CHECK)))
-    {   //fully in, just add everything
-        LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("AllInside");
-        OctreeTraveler::traverse(n);
-    }
-    else
+    const bool all_in = (mRes == 2 || (mRes && group->hasState(LLViewerOctreeGroup::SKIP_FRUSTUM_CHECK)));
+    if (!all_in)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("Check inside?");
         mRes = frustumCheck(group);
-
-        if (mRes)
-        { //at least partially in, run on down
-            LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("PartiallyIn");
-            OctreeTraveler::traverse(n);
+        if (!mRes)
+        {
+            return;
         }
+    }
 
+    visit(n);
+    const U32 count = n->getChildCount();
+    if (count > 0)
+    {
+#if defined(_MSC_VER)
+        for (U32 i = 0; i < count; ++i)
+        {
+            _mm_prefetch(reinterpret_cast<const char*>(n->getChild(i)), _MM_HINT_T0);
+        }
+        _mm_prefetch(reinterpret_cast<const char*>(n->getChild(0)->getListener(0)), _MM_HINT_T0);
+#endif
+        for (U32 i = 0; i < count; ++i)
+        {
+            const OctreeNode* child = n->getChild(i);
+#if defined(_MSC_VER)
+            if (i + 1 < count)
+            {
+                _mm_prefetch(reinterpret_cast<const char*>(n->getChild(i + 1)->getListener(0)), _MM_HINT_T0);
+            }
+#endif
+            traverse(child);
+        }
+    }
+
+    if (!all_in)
+    {
         mRes = 0;
     }
 }
@@ -1505,7 +1540,7 @@ void LLViewerOctreeCull::visit(const OctreeNode* branch)
 
     preprocess(group);
 
-    if (checkObjects(branch, group))
+    if (branch->getElementCount() > 0 && checkObjects(branch, group))
     {
         processGroup(group);
     }

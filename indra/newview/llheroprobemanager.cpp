@@ -262,35 +262,18 @@ void LLHeroProbeManager::renderProbes()
         gPipeline.mReflectionMapManager.mRadiancePass = true;
         mRenderingMirror = true;
 
-        S32 rate = sUpdateRate;
-
-        // rate must be divisor of 6 (1, 2, 3, or 6)
-        if (rate < 1)
-        {
-            rate = 1;
-        }
-        else if (rate > 3)
-        {
-            rate = 6;
-        }
-
-        S32 face = gFrameCount % 6;
+        // Time-slice hero probe to 1 face per frame (full 6-face cubemap every 6 frames)
+        // and only regenerate radiance once all 6 faces complete to eliminate 6x per-frame FBO/GPU churn.
+        const S32 face = static_cast<S32>(gFrameCount % 6);
 
         if (!mProbes.empty() && !mProbes[0].isNull() && !mProbes[0]->mOccluded)
         {
-            LL_PROFILE_ZONE_NUM(gFrameCount % rate);
-            LL_PROFILE_ZONE_NUM(rate);
-
             bool dynamic = mNearestHero->getReflectionProbeIsDynamic() && sDetail() > 0;
-            for (U32 i = 0; i < 6; ++i)
+            updateProbeFace(mProbes[0], static_cast<U32>(face), dynamic, near_clip);
+            if (face == 5)
             {
-                if ((gFrameCount % rate) == (i % rate))
-                { // update 6/rate faces per frame
-                    LL_PROFILE_ZONE_NUM(i);
-                    updateProbeFace(mProbes[0], i, dynamic, near_clip);
-                }
+                generateRadiance(mProbes[0]);
             }
-            generateRadiance(mProbes[0]);
         }
 
         mRenderingMirror = false;

@@ -129,31 +129,38 @@ vec4 prefilterEnvMap(vec3 R)
     vec4 color = vec4(0.0);
     float totalWeight = 0.0;
     float envMapDim = float(textureSize(reflectionProbes, 0).s);
-    float roughness = mipLevel/max_probe_lod;
-    uint numSamples = uint(max(PROBE_FILTER_SAMPLES*roughness, 1));
+    float roughness = mipLevel / max_probe_lod;
+    uint numSamples = uint(max(PROBE_FILTER_SAMPLES * roughness, 1.0));
 
-    float numMips = max_probe_lod+1;
+    float invNumSamples = 1.0 / float(numSamples);
+    float alpha = roughness * roughness;
+    float alpha2 = alpha * alpha;
+    float alpha2_m1 = alpha2 - 1.0;
+    float phiJitter = random(N.xz) * 0.1;
+    vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangentX = normalize(cross(up, N));
+    vec3 tangentY = cross(N, tangentX);
+    float invOmegaP = (6.0 * envMapDim * envMapDim) / (4.0 * PI);
+    float alpha2OverPi = alpha2 / PI;
 
     for(uint i = 0u; i < numSamples; i++) {
-        vec2 Xi = hammersley2d(i, numSamples);
-        vec3 H = importanceSample_GGX(Xi, roughness, N);
-        vec3 L = 2.0 * dot(V, H) * H - V;
+        float xiX = float(i) * invNumSamples;
+        float xiY = float(bitfieldReverse(i)) * 2.3283064365386963e-10;
+        float phi = 2.0 * PI * xiX + phiJitter;
+        float cosTheta = sqrt((1.0 - xiY) / (1.0 + alpha2_m1 * xiY));
+        float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+        vec3 H = normalize(tangentX * (sinTheta * cos(phi)) + tangentY * (sinTheta * sin(phi)) + N * cosTheta);
+        float dotVH = max(dot(V, H), 0.0);
+        vec3 L = 2.0 * dotVH * H - V;
         float dotNL = clamp(dot(N, L), 0.0, 1.0);
         if(dotNL > 0.0) {
-            // Filtering based on https://placeholderart.wordpress.com/2015/07/28/implementation-notes-runtime-environment-map-filtering-for-image-based-lighting/
-
-            float dotNH = clamp(dot(N, H), 0.0, 1.0);
-            float dotVH = clamp(dot(V, H), 0.0, 1.0);
-
-            // Probability Distribution Function
-            float pdf = D_GGX(dotNH, roughness) * dotNH / (4.0 * dotVH) + 0.0001;
-            // Slid angle of current smple
-            float omegaS = 1.0 / (float(numSamples) * pdf);
-            // Solid angle of 1 pixel across all cube faces
-            float omegaP = 4.0 * PI / (6.0 * envMapDim * envMapDim);
-            // Biased (+1.0) mip level for better result
-            float mipLevel = roughness == 0.0 ? 0.0 : clamp(0.5 * log2(omegaS / omegaP) + 1.0, 0.0f, max_probe_lod);
-            color += textureLod(reflectionProbes, vec4(L, sourceIdx), mipLevel) * dotNL;
+            float dotNH = dotVH;
+            float denom = dotNH * dotNH * alpha2_m1 + 1.0;
+            float d_ggx = alpha2OverPi / (denom * denom);
+            float pdf = d_ggx * 0.25 + 0.0001;
+            float omegaS = invNumSamples / pdf;
+            float lod = roughness == 0.0 ? 0.0 : clamp(0.5 * log2(omegaS * invOmegaP) + 1.0, 0.0, max_probe_lod);
+            color += textureLod(reflectionProbes, vec4(L, sourceIdx), lod) * dotNL;
             totalWeight += dotNL;
         }
     }

@@ -497,16 +497,19 @@ S32 LLFontGL::renderUTF8(const std::string &text, S32 begin_offset, S32 x, S32 y
 // font metrics - override for LLFontFreetype that returns units of virtual pixels
 F32 LLFontGL::getAscenderHeight() const
 {
+    if (mFontFreetype.isNull()) return 10.f;
     return mFontFreetype->getAscenderHeight() / sScaleY;
 }
 
 F32 LLFontGL::getDescenderHeight() const
 {
+    if (mFontFreetype.isNull()) return 4.f;
     return mFontFreetype->getDescenderHeight() / sScaleY;
 }
 
 S32 LLFontGL::getLineHeight() const
 {
+    if (mFontFreetype.isNull()) return 14;
     return llceil(mFontFreetype->getAscenderHeight() / sScaleY) + llceil(mFontFreetype->getDescenderHeight() / sScaleY);
 }
 

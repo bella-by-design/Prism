@@ -948,13 +948,18 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
         F32 bias = llclamp(max_discard - 2.f, 1.f, LLViewerTexture::sDesiredDiscardBias);
 
         // convert bias into a vsize scaler
-        bias = (F32) llroundf(powf(4, bias - 1.f));
+        bias = (bias <= 1.f) ? 1.f : (F32) llroundf(exp2f(2.f * (bias - 1.f)));
 
         LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
         for (U32 i = 0; i < LLRender::NUM_TEXTURE_CHANNELS; ++i)
         {
-            face_count += imagep->getNumFaces(i);
-            S32 faces_to_check = (face_count > max_faces_to_check) ? 0 : imagep->getNumFaces(i);
+            const U32 num_faces = imagep->getNumFaces(i);
+            if (num_faces == 0)
+            {
+                continue;
+            }
+            face_count += num_faces;
+            S32 faces_to_check = (face_count > max_faces_to_check) ? 0 : num_faces;
 
             for (S32 fi = 0; fi < faces_to_check; ++fi)
             {
@@ -1326,6 +1331,8 @@ F32 LLViewerTextureList::updateImagesFetchTextures(F32 max_time)
 
     LLTimer timer;
 
+    U32 processed = 0;
+    const F32 effective_max_time = max_time * 0.5f;
     for (auto& imagep : entries)
     {
         mLastUpdateKey = LLTextureKey(imagep->getID(), (ETexListType)imagep->getTextureListType());
@@ -1336,7 +1343,7 @@ F32 LLViewerTextureList::updateImagesFetchTextures(F32 max_time)
             imagep->updateFetch();
         }
 
-        if (timer.getElapsedTimeF32() > max_time)
+        if (((++processed & 7u) == 0u) && timer.getElapsedTimeF32() > effective_max_time)
         {
             break;
         }

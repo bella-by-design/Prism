@@ -35,25 +35,52 @@
 // implement that.
 struct sleepy_robin: public boost::fibers::algo::round_robin
 {
-    virtual void suspend_until( std::chrono::steady_clock::time_point const&) noexcept
+#if LL_WINDOWS
+    SRWLOCK mLock = SRWLOCK_INIT;
+    CONDITION_VARIABLE mCV = CONDITION_VARIABLE_INIT;
+    bool mNotified = false;
+#endif
+
+    virtual void suspend_until( std::chrono::steady_clock::time_point const& abs_time) noexcept
     {
 #if LL_WINDOWS
-        // round_robin holds a std::condition_variable, and
-        // round_robin::suspend_until() calls
-        // std::condition_variable::wait_until(). On Windows, that call seems
-        // busier than it ought to be. Try just sleeping.
-        Sleep(1);
+        AcquireSRWLockExclusive(&mLock);
+        if (!mNotified)
+        {
+            DWORD timeout_ms = INFINITE;
+            if (abs_time != (std::chrono::steady_clock::time_point::max)())
+            {
+                auto now = std::chrono::steady_clock::now();
+                if (abs_time <= now)
+                {
+                    timeout_ms = 0;
+                }
+                else
+                {
+                    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(abs_time - now).count();
+                    timeout_ms = (ms > 0) ? static_cast<DWORD>((ms > 60000) ? 60000 : ms) : 1;
+                }
+            }
+            if (timeout_ms > 0)
+            {
+                SleepConditionVariableSRW(&mCV, &mLock, timeout_ms, 0);
+            }
+        }
+        mNotified = false;
+        ReleaseSRWLockExclusive(&mLock);
 #else
-        // currently unused other than windows, but might as well have something here
-        // different units than Sleep(), but we actually just want to sleep for any de-minimis duration
         usleep(1);
 #endif
     }
 
     virtual void notify() noexcept
     {
-        // Since our Sleep() call above will wake up on its own, we need not
-        // take any special action to wake it.
+#if LL_WINDOWS
+        AcquireSRWLockExclusive(&mLock);
+        mNotified = true;
+        ReleaseSRWLockExclusive(&mLock);
+        WakeConditionVariable(&mCV);
+#endif
     }
 };
 

@@ -57,13 +57,14 @@ float pcfShadow(sampler2DShadow shadowMap, vec3 norm, vec4 stc, float bias_mul, 
     float offset = shadow_bias * bias_mul;
     stc.xyz /= stc.w;
     stc.z += offset * 2.0;
-    stc.x = floor(stc.x*shadow_res.x + fract(pos_screen.y*shadow_res.y))/shadow_res.x; // add some chaotic jitter to X sample pos according to Y to disguise the snapping going on here
+    vec2 inv_res = 1.0 / shadow_res;
+    stc.x = floor(stc.x*shadow_res.x + fract(pos_screen.y*shadow_res.y)) * inv_res.x; // add some chaotic jitter to X sample pos according to Y to disguise the snapping going on here
     float cs = texture(shadowMap, stc.xyz);
     float shadow = cs * 4.0;
-    shadow += texture(shadowMap, stc.xyz+vec3( 1.5/shadow_res.x,  0.5/shadow_res.y, 0.0));
-    shadow += texture(shadowMap, stc.xyz+vec3( 0.5/shadow_res.x, -1.5/shadow_res.y, 0.0));
-    shadow += texture(shadowMap, stc.xyz+vec3(-1.5/shadow_res.x, -0.5/shadow_res.y, 0.0));
-    shadow += texture(shadowMap, stc.xyz+vec3(-0.5/shadow_res.x,  1.5/shadow_res.y, 0.0));
+    shadow += texture(shadowMap, stc.xyz+vec3( 1.5*inv_res.x,  0.5*inv_res.y, 0.0));
+    shadow += texture(shadowMap, stc.xyz+vec3( 0.5*inv_res.x, -1.5*inv_res.y, 0.0));
+    shadow += texture(shadowMap, stc.xyz+vec3(-1.5*inv_res.x, -0.5*inv_res.y, 0.0));
+    shadow += texture(shadowMap, stc.xyz+vec3(-0.5*inv_res.x,  1.5*inv_res.y, 0.0));
     return clamp(shadow * 0.125, 0.0, 1.0);
 #else
     return 1.0;
@@ -100,7 +101,11 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
     vec3 light_dir = normalize((sun_up_factor == 1) ? sun_dir : moon_dir);
 
     float dp_directional_light = max(0.0, dot(norm.xyz, light_dir));
-          dp_directional_light = clamp(dp_directional_light, 0.0, 1.0);
+    if (dp_directional_light <= 0.0001)
+    {
+        return 0.0;
+    }
+    dp_directional_light = min(dp_directional_light, 1.0);
 
     vec3 shadow_pos = pos.xyz;
 

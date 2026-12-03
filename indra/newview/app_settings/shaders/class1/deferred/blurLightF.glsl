@@ -44,9 +44,14 @@ vec4 getNorm(vec2 pos_screen);
 void main()
 {
     vec2 tc = vary_fragcoord.xy;
-    vec4 norm = getNorm(tc);
-    vec3 pos = getPosition(tc).xyz;
     vec4 ccol = texture(lightMap, tc).rgba;
+    vec3 pos = getPosition(tc).xyz;
+    if (-pos.z > 64.0)
+    {
+        frag_color = max(ccol, vec4(0));
+        return;
+    }
+    vec4 norm = getNorm(tc);
 
     vec2 dlt = kern_scale * delta / (1.0+norm.xy*norm.xy);
     dlt /= max(-pos.z*dist_factor, 1.0);
@@ -64,44 +69,29 @@ void main()
     tc_mod *= 2.0;
     tc += ( (tc_mod - 0.5) * kern[1].z * dlt * 0.5 );
 
-    // TODO: move this to kern instead of building kernel per pixel
-    vec3 k[7];
-    k[0] = kern[0];
-    k[2] = kern[1];
-    k[4] = kern[2];
-    k[6] = kern[3];
+    vec2 inv_screen_res = 1.0 / screen_res;
+    vec2 tc_uv = tc * inv_screen_res;
+    vec2 dlt_uv = dlt * (2.0 * inv_screen_res);
 
-    k[1] = (k[0]+k[2])*0.5f;
-    k[3] = (k[2]+k[4])*0.5f;
-    k[5] = (k[4]+k[6])*0.5f;
-
-    for (int i = 1; i < 7; i++)
+    for (int i = 1; i < 4; i++)
     {
-        vec2 samptc = tc + k[i].z*dlt*2.0;
-        samptc /= screen_res;
-        vec3 samppos = getPosition(samptc).xyz;
-
-        float d = dot(norm.xyz, samppos.xyz-pos.xyz);// dist from plane
-
-        if (d*d <= pointplanedist_tolerance_pow2)
+        vec2 off = kern[i].z * dlt_uv;
+        vec2 samptc_p = tc_uv + off;
+        vec3 samppos_p = getPosition(samptc_p).xyz;
+        float dp = dot(norm.xyz, samppos_p - pos);
+        if (dp*dp <= pointplanedist_tolerance_pow2)
         {
-            col += texture(lightMap, samptc)*k[i].xyxx;
-            defined_weight += k[i].xy;
+            col += texture(lightMap, samptc_p)*kern[i].xyxx;
+            defined_weight += kern[i].xy;
         }
-    }
 
-    for (int i = 1; i < 7; i++)
-    {
-        vec2 samptc = tc - k[i].z*dlt*2.0;
-        samptc /= screen_res;
-        vec3 samppos = getPosition(samptc).xyz;
-
-        float d = dot(norm.xyz, samppos.xyz-pos.xyz);// dist from plane
-
-        if (d*d <= pointplanedist_tolerance_pow2)
+        vec2 samptc_n = tc_uv - off;
+        vec3 samppos_n = getPosition(samptc_n).xyz;
+        float dn = dot(norm.xyz, samppos_n - pos);
+        if (dn*dn <= pointplanedist_tolerance_pow2)
         {
-            col += texture(lightMap, samptc)*k[i].xyxx;
-            defined_weight += k[i].xy;
+            col += texture(lightMap, samptc_n)*kern[i].xyxx;
+            defined_weight += kern[i].xy;
         }
     }
 

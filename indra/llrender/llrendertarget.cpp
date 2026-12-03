@@ -402,6 +402,8 @@ void LLRenderTarget::release()
         }
 
         glDeleteFramebuffers(1, (GLuint *) &mFBO);
+        extern std::unordered_map<U32, S32>& get_fbo_drawbuf_cache();
+        get_fbo_drawbuf_cache().erase(mFBO);
         mFBO = 0;
     }
 
@@ -417,30 +419,46 @@ void LLRenderTarget::release()
     mResX = mResY = 0;
 }
 
+std::unordered_map<U32, S32>& get_fbo_drawbuf_cache()
+{
+    static std::unordered_map<U32, S32> cache;
+    return cache;
+}
+
 void LLRenderTarget::bindTarget()
 {
     LL_PROFILE_GPU_ZONE("bindTarget");
     llassert(mFBO);
     llassert(!isBoundInStack());
 
-    glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
-    sCurFBO = mFBO;
-
-    //setup multiple render targets
-    GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
-                            GL_COLOR_ATTACHMENT1,
-                            GL_COLOR_ATTACHMENT2,
-                            GL_COLOR_ATTACHMENT3};
-
-    if (mTex.empty())
-    { //no color buffer to draw to
-        glDrawBuffer(GL_NONE);
-        glReadBuffer(GL_NONE);
-    }
-    else
+    if (sCurFBO != mFBO)
     {
-        glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
-        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
+        sCurFBO = mFBO;
+    }
+
+    auto& drawbuf_cache = get_fbo_drawbuf_cache();
+    const S32 desired_count = static_cast<S32>(mTex.size());
+    auto it = drawbuf_cache.find(mFBO);
+    if (it == drawbuf_cache.end() || it->second != desired_count)
+    {
+        //setup multiple render targets
+        static const GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
+                                             GL_COLOR_ATTACHMENT1,
+                                             GL_COLOR_ATTACHMENT2,
+                                             GL_COLOR_ATTACHMENT3};
+
+        if (mTex.empty())
+        { //no color buffer to draw to
+            glDrawBuffer(GL_NONE);
+            glReadBuffer(GL_NONE);
+        }
+        else
+        {
+            glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+        }
+        drawbuf_cache[mFBO] = desired_count;
     }
     check_framebuffer_status();
 
@@ -456,11 +474,15 @@ void LLRenderTarget::clear(U32 mask_in)
 {
     LL_PROFILE_GPU_ZONE("clear");
     llassert(mFBO);
-    U32 mask = GL_COLOR_BUFFER_BIT;
+    U32 mask = mTex.empty() ? 0 : GL_COLOR_BUFFER_BIT;
     if (mUseDepth)
     {
         mask |= GL_DEPTH_BUFFER_BIT;
-
+    }
+    mask &= mask_in;
+    if (mask == 0)
+    {
+        return;
     }
     if (mFBO)
     {
@@ -525,13 +547,9 @@ void LLRenderTarget::flush()
     else
     {
         sBoundTarget = nullptr;
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        sCurFBO = 0;
-        glViewport(gGLViewport[0], gGLViewport[1], gGLViewport[2], gGLViewport[3]);
-        sCurResX = gGLViewport[2];
-        sCurResY = gGLViewport[3];
-        glReadBuffer(GL_BACK);
-        glDrawBuffer(GL_BACK);
+        // Defer glBindFramebuffer(0) and glViewport until an actual backbuffer draw
+        // (LLVertexBuffer::setBuffer) so consecutive offscreen FBO passes transition
+        // directly FBO_A -> FBO_B without redundant FBO 0 / viewport state churn.
     }
 }
 

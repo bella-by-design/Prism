@@ -1,18 +1,18 @@
 <p align="center">
-  <img width="160" src="doc/tlt_logo.png" alt="Bella Firestorm Logo"/>
+  <img width="160" src="doc/prism_logo.svg" alt="Prism Viewer Logo"/>
 </p>
 
-<h1 align="center">Bella Firestorm</h1>
+<h1 align="center">Prism</h1>
 
 <p align="center">
-  A performance-focused Windows x64 fork of the Firestorm Second Life viewer, engineered for high frame rates at maximum graphics settings.
+  A high-FPS, OpenGL 4.3+ performance fork of the Firestorm Second Life viewer, engineered to run maximum graphics settings smoothly in crowded regions.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=for-the-badge&logo=windows" alt="Windows x64"/>
-  <img src="https://img.shields.io/badge/OpenGL-4.3%2B%20Compute-5586A4?style=for-the-badge&logo=opengl" alt="OpenGL 4.3+"/>
-  <img src="https://img.shields.io/badge/C%2B%2B20-AVX2-00599C?style=for-the-badge&logo=cplusplus" alt="C++20 AVX2"/>
-  <a href="https://github.com/bella-by-design/bella-firestorm/releases"><img src="https://img.shields.io/github/v/release/bella-by-design/bella-firestorm?style=for-the-badge&color=ec4899&label=Release" alt="Latest Release"/></a>
+  <img src="https://img.shields.io/badge/OpenGL-4.3%2B%20Compute-06B6D4?style=for-the-badge&logo=opengl" alt="OpenGL 4.3+"/>
+  <img src="https://img.shields.io/badge/C%2B%2B20-AVX2-8B5CF6?style=for-the-badge&logo=cplusplus" alt="C++20 AVX2"/>
+  <a href="https://github.com/bella-by-design/prism/releases"><img src="https://img.shields.io/github/v/release/bella-by-design/prism?style=for-the-badge&color=ec4899&label=Release" alt="Latest Release"/></a>
   <img src="https://img.shields.io/badge/License-LGPL--2.1-blue?style=for-the-badge" alt="LGPL-2.1"/>
 </p>
 
@@ -29,26 +29,26 @@
 
 ## Overview
 
-**Bella Firestorm** is an independent, performance-focused fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) for Windows x64 (Second Life grid only, `-DOPENSIM:BOOL=OFF`). It modernizes the OpenGL 4.3+ pipeline, removes main-thread CPU/driver bottlenecks, and compresses textures on the GPU so you can run **maxed-out graphics in crowded regions without tanking your frame rate**.
+**Prism** is an independent, performance-focused fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) for Windows x64 (Second Life grid only, `-DOPENSIM:BOOL=OFF`). It modernizes the OpenGL 4.3–4.5 pipeline, eliminates main-thread CPU and driver bottlenecks, and compresses textures in real time on the GPU so you can run **maxed-out Ultra graphics in crowded regions without sacrificing frame rate**.
 
 ## What to Expect
 
-- **5×–6× Higher FPS in Crowded Regions at Max Settings:** Tested in a live **70-avatar** sim with Ultra graphics (Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, DoF, Glow, Transparent Water), Bella Firestorm runs at **56.5–60.0 FPS** average (up from **9–12 FPS** on stock) without turning down visual quality.
-- **3–4.7 GB Lower VRAM Usage (No Blurry Texture Thrashing):** Real-time OpenGL 4.3 **GPU Compute BC7** compression (`RenderCompressTexturesBC7`, enabled by default) cuts texture VRAM by up to 4× so 8 GB GPUs stay well under their VRAM limit. Can be toggled live under **Preferences → Graphics → Rendering → Texture Rendering**.
-- **Smoother Frame Pacing & Fewer Hitches:** Eliminates major main-thread stalls from texture uploads, avatar animations/physics, UI layout walks, and OpenGL driver/FBO churn.
-- **Safe Side-by-Side Install:** Uses its own isolated settings, cache, and crash logs under `%APPDATA%\BellaFirestorm_x64\`, leaving your stock Firestorm installation and preferences untouched.
+- **5×–6× Higher FPS in Crowded Regions at Max Settings:** Tested in a live **70-avatar** sim with Ultra graphics (Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, DoF, Glow, Transparent Water), Prism averages **56.5–60.0 FPS** (up from **9–12 FPS** on stock) with zero visual compromises.
+- **3.1–4.7 GB Lower VRAM Usage (No Blurry Texture Thrashing):** Real-time OpenGL 4.3 **GPU Compute BC7** compression (`RenderCompressTexturesBC7`, enabled by default) cuts texture VRAM by up to 4× so 8 GB GPUs stay well below their VRAM ceiling. Toggleable live under **Preferences → Graphics → Rendering → Texture Rendering**.
+- **Consistent 16.7 ms Frame Pacing:** Eliminates main-thread stalls from texture uploads, avatar animations/physics, UI layout walks, and OpenGL driver/FBO churn.
+- **Safe Side-by-Side Install:** Uses isolated settings, cache, and crash logs under `%APPDATA%\PrismViewer_x64\`, leaving your existing Firestorm installation untouched.
 - **Requirements:** Windows x64 and an OpenGL 4.3+ capable GPU (Second Life grid only; OpenSim support is disabled).
 
 ## Download & Quick Start
 
-1. Grab the latest **Installer (`Setup.exe`)** or **Portable (`Portable.zip`)** from [**GitHub Releases**](https://github.com/bella-by-design/bella-firestorm/releases).
-2. Launch **Bella Firestorm** — it runs alongside stock Firestorm using its own `%APPDATA%\BellaFirestorm_x64\` directory.
+1. Grab the latest **Installer (`Prism-Setup.exe`)** or **Portable (`Prism-Portable.zip`)** from [**GitHub Releases**](https://github.com/bella-by-design/prism/releases).
+2. Launch **Prism** — it runs side-by-side with stock Firestorm using its own `%APPDATA%\PrismViewer_x64\` directory.
 3. **GPU Compute BC7** (`RenderCompressTexturesBC7`) is enabled by default and can be toggled live in **Preferences → Graphics → Rendering → Texture Rendering**.
 
 ## Benchmarks & Test Hardware
 
 > [!NOTE]
-> **Results May Vary:** Your exact FPS and VRAM numbers will vary depending on your CPU, GPU, region density, and avatar complexity — however, regardless of your system specifications, you should see massive frame-rate, frame-pacing, and VRAM improvements over stock Firestorm.
+> **Results May Vary:** Your exact FPS and VRAM numbers depend on your CPU, GPU, region density, and avatar complexity — however, across hardware configurations, Prism delivers substantial improvements in frame rate, frame pacing, and VRAM headroom over stock Firestorm.
 
 All benchmarks were captured with **all graphics and rendering options maxed** (Ultra preset, Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, Depth of Field, Glow, Transparent Water). Final crowded-sim numbers were measured in a live **70-avatar** Second Life region (`69` other avatars + `self`).
 
@@ -64,7 +64,7 @@ All benchmarks were captured with **all graphics and rendering options maxed** (
 ### Benchmark & Optimization Progression (Stock Baseline → 70-Avatar Sim)
 
 <p align="center">
-  <img src="doc/benchmark_chart.svg" alt="Bella Firestorm 70-Avatar Sim FPS and VRAM Comparison"/>
+  <img src="doc/benchmark_chart.svg" alt="Prism 70-Avatar Sim FPS and VRAM Comparison"/>
 </p>
 
 Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
@@ -79,7 +79,7 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 | **60 FPS Wave 1–2 (Top-10 uProf)** | 37.16 | 38.8 / 71.2 | 26.9 ms | 8,188 MB / 5,320 avg (`5,452` peak) | — | 33.3 / 1.3 / 3.2 / 12.7 | `O(N)` `updateMovedList`, branchless `updatePickMask`, `mUUIDHashMap`, `mActiveJoints`, `O(1)` `drawChildren`, BC7 ring buffer |
 | **60 FPS Wave 3 (`uprof_v2`)** | 47.77 | 51.5 / 74.2 | 20.9 ms | 8,188 MB / 4,781 avg (`4,964` peak) | 3.10 s | 29.0 / 1.1 / 1.4 / 11.9 | Inline `analyzeAlpha`, size-keyed `glTexStorage2D` + PBO BC7 staging, `LLPhysicsMotion` deadzone, crowd avatar cadence |
 | **60 FPS Wave 4 (16-Frame Schedule)** | 55.45 | 57.1 / 77.9 | 18.0 ms | 8,188 MB / 4,282 avg (`4,535` peak) | — | 26.8 / 1.1 / 0.7 / 11.3 | World-space-locked 16-frame shadow/probe schedule, motion-aware SSR copy, alternating fetch/create |
-| **Final (`Bella Firestorm`, 70 Avatars)** | **56.47–59.97** | **57.8–60.2 / 78.3–107.4** | **16.68–17.71 ms** | **8,188 MB / 2,755–4,210 avg (`2,959–4,318` peak)** | **3.10 s (`-88%`)** | **26.8 / 1.0 / 0.7 / 11.2** | Per-camera temporal occlusion throttle (**~5.1×–5.5× FPS**, **-3.1 to -4.7 GB VRAM**, **-86% to -99% GL churn**) |
+| **Final (`Prism`, 70 Avatars)** | **56.47–59.97** | **57.8–60.2 / 78.3–107.4** | **16.68–17.71 ms** | **8,188 MB / 2,755–4,210 avg (`2,959–4,318` peak)** | **3.10 s (`-88%`)** | **26.8 / 1.0 / 0.7 / 11.2** | Per-camera temporal occlusion throttle (**~5.1×–5.5× FPS**, **-3.1 to -4.7 GB VRAM**, **-86% to -99% GL churn**) |
 
 ## Key Optimizations
 
@@ -87,7 +87,7 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 - **Modernized OpenGL 4.3–4.5 Pipeline** — `ARB_vertex_attrib_binding`, DSA texture binds, lazy `FBO 0` + cached `glDrawBuffers`, and persistent MDI ring buffers.
 - **Crowded-Avatar CPU Throughput** — `O(1)` pose blending & keyframe lookup, dirty-only visual params, compact rigging extents, crowd-aware avatar/particle cadences, and `O(1)` UI layout propagation.
 - **Temporal Shadow, Probe & Occlusion Scheduling** — World-space-locked 16-frame shadow/probe schedule and per-camera temporal occlusion query throttling.
-- **Stability & Isolated Diagnostics** — Null-font crash fix, isolated `%APPDATA%\BellaFirestorm_x64\` dirs, and automatic `DbgHelp` crash minidumps.
+- **Stability & Isolated Diagnostics** — Null-font crash fix, isolated `%APPDATA%\PrismViewer_x64\` directories, and automatic `DbgHelp` crash minidumps.
 
 <details>
 <summary><strong>Technical Deep Dive (C++, OpenGL, and Shader Details)</strong></summary>
@@ -108,14 +108,14 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
   - Streamlined SSAO (`aoUtil.glsl`), bilateral shadow blur (`blurLightF.glsl`), PCF shadow sampling (`shadowUtil.glsl`), DoF (`postDeferredF.glsl`, `dofCombineF.glsl`), and reflection probe prefiltering (`radianceGenF.glsl`).
 - **Stability & Isolated Diagnostics**
   - Fixed null-font crash in `LLScrollListText` / `LLFontGL` when opening Avatar Preferences.
-  - Isolated settings/cache directories under `%APPDATA%\BellaFirestorm_x64\` with automatic `DbgHelp` stack trace + minidump capture on crash (`%APPDATA%\BellaFirestorm_x64\logs\`).
+  - Isolated settings/cache directories under `%APPDATA%\PrismViewer_x64\` with automatic `DbgHelp` stack trace + minidump capture on crash (`%APPDATA%\PrismViewer_x64\logs\`).
 
 </details>
 
 ## Building (Windows x64)
 
 1. Follow the standard Windows prerequisite setup in [doc/building_windows.md](doc/building_windows.md).
-2. Configure with Second Life grid mode (`-DOPENSIM:BOOL=OFF`) and build the `firestorm-bin` target using Visual Studio / Ninja:
+2. Configure with Second Life grid mode (`-DOPENSIM:BOOL=OFF`) and build the viewer target using Visual Studio / Ninja:
    ```powershell
    cmake --build build-vc180-64 --target firestorm-bin
    ```

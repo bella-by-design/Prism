@@ -1,6 +1,6 @@
-# AGENTS.md — Bella Firestorm Engineering Guide
+# AGENTS.md — Prism Engineering Guide
 
-This file provides repository-specific context, build/packaging workflows, architectural invariants, and hard-won gotchas for AI coding agents working on **Bella Firestorm** (`bella-by-design/bella-firestorm`).
+This file provides repository-specific context, build/packaging workflows, architectural invariants, and hard-won gotchas for AI coding agents working on **Prism** (`bella-by-design/Prism`).
 
 ---
 
@@ -9,7 +9,7 @@ This file provides repository-specific context, build/packaging workflows, archi
 - **Codebase**: Windows x64 fork of `phoenix-firestorm` (`7.4.0`, Second Life grid only, `-DOPENSIM:BOOL=OFF`, Havok `hvk`, OpenAL, AVX2).
 - **Primary Goal**: Maximum frame rate and stability at **all graphics & rendering options maxed** (Ultra, Shadows, SSAO, Reflection Probes, SMAA, DoF, Glow, Transparent Water) without reducing visual quality.
 - **Settings & Cache Isolation**: `LLAppViewer` initializes `%APPDATA%\BellaFirestorm_x64` and `%LOCALAPPDATA%\BellaFirestorm_x64` ([llappviewer.cpp](indra/newview/llappviewer.cpp)), keeping user profiles and shader caches isolated from stock `Firestorm_x64`.
-- **Viewer Channel**: `Bella Firestorm` (`-DVIEWER_CHANNEL="Bella Firestorm"`).
+- **Viewer Channel**: `Prism` (`-DVIEWER_CHANNEL="Prism"`).
 
 ---
 
@@ -25,7 +25,7 @@ cmd /c "call `"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliar
 ### Release Configure (with NSIS Packaging)
 ```powershell
 $nsisDir = (Resolve-Path "tools\nsis\nsis-3.10").Path
-cmd /c "call `"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`" >nul && set `"PATH=$nsisDir;%PATH%`" && cmake -S indra -B build-vc180-64 -DVIEWER_CHANNEL=`"Bella Firestorm`" -DOPENSIM:BOOL=OFF -DPACKAGE:BOOL=ON"
+cmd /c "call `"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`" >nul && set `"PATH=$nsisDir;%PATH%`" && cmake -S indra -B build-vc180-64 -DVIEWER_CHANNEL=`"Prism`" -DOPENSIM:BOOL=OFF -DPACKAGE:BOOL=ON"
 ```
 
 ### Build Windows NSIS Installer (`Setup.exe`)
@@ -74,13 +74,13 @@ cmd /c "call `"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliar
 5. **Octree Partition Traversal**
    - Always check `(!part->mOctree->isEmpty() || part->mOctree->getChildCount() > 0)` — checking `!isEmpty()` alone skips non-leaf spatial partitions.
 6. **Custom Icons for Non-Release Channel Names**
-   - Because `VIEWER_CHANNEL="Bella Firestorm"` does not contain `"release"`, CMake selects `indra/newview/icons/private/firestorm_icon.ico`. Keep `icons/private/`, `icons/release/`, `res/`, and `installers/windows/` icons in sync.
+   - Because `VIEWER_CHANNEL="Prism"` does not contain `"release"`, CMake selects `indra/newview/icons/private/firestorm_icon.ico`. Keep `icons/private/`, `icons/release/`, `res/`, and `installers/windows/` icons in sync.
 
 ---
 
 ## 5. Git & Repository Rules
 
-- **Remote**: `bella` (`git@github.com:bella-by-design/bella-firestorm.git`), branch `master`.
+- **Remote**: `bella` (`git@github.com:bella-by-design/Prism.git`), branch `master`.
 - **Author Identity**: Repo-local Git config is set to `bella-by-design <bella-by-design@users.noreply.github.com>`.
 - **Never commit build/distribution artifacts**: Keep `build-vc180-64/`, `release-dist/`, and `tools/` untracked.
 - **No identifying watermarks**: Do not embed studio/author attribution strings inside engine source files, shaders, or UI outputs.

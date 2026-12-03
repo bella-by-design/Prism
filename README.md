@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=for-the-badge&logo=windows" alt="Windows x64"/>
-  <img src="https://img.shields.io/badge/OpenGL-4.3%2B%20Compute-06B6D4?style=for-the-badge&logo=opengl" alt="OpenGL 4.3+"/>
-  <img src="https://img.shields.io/badge/C%2B%2B20-AVX2-8B5CF6?style=for-the-badge&logo=cplusplus" alt="C++20 AVX2"/>
-  <a href="https://github.com/bella-by-design/prism/releases"><img src="https://img.shields.io/github/v/release/bella-by-design/prism?style=for-the-badge&color=ec4899&label=Release" alt="Latest Release"/></a>
-  <img src="https://img.shields.io/badge/License-LGPL--2.1-blue?style=for-the-badge" alt="LGPL-2.1"/>
+  <img src="https://img.shields.io/badge/Platform-Windows%20x64-0A7285?style=for-the-badge&logo=windows&logoColor=white" alt="Windows x64"/>
+  <img src="https://img.shields.io/badge/OpenGL-4.3%2B%20Compute-0E8FA3?style=for-the-badge&logo=opengl&logoColor=white" alt="OpenGL 4.3+"/>
+  <img src="https://img.shields.io/badge/C%2B%2B20-AVX2-155E75?style=for-the-badge&logo=cplusplus&logoColor=white" alt="C++20 AVX2"/>
+  <a href="https://github.com/bella-by-design/prism/releases"><img src="https://img.shields.io/github/v/release/bella-by-design/prism?style=for-the-badge&color=0A7285&label=Release" alt="Latest Release"/></a>
+  <img src="https://img.shields.io/badge/License-LGPL--2.1-334155?style=for-the-badge" alt="LGPL-2.1"/>
 </p>
 
 <p align="center">
@@ -123,7 +123,7 @@ Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 ## Maintainer
 
 <a href="https://my.secondlife.com/sincerelybella">
-  <img src="https://img.shields.io/badge/Second%20Life-sincerelybella.resident-ec4899?style=for-the-badge" alt="Second Life Profile"/>
+  <img src="https://img.shields.io/badge/Second%20Life-sincerelybella.resident-0A7285?style=for-the-badge" alt="Second Life Profile"/>
 </a>
 
 Created and maintained by **sincerelybella** (`sincerelybella.resident`) — [my.secondlife.com/sincerelybella](https://my.secondlife.com/sincerelybella).

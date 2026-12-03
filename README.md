@@ -12,11 +12,19 @@
 
 ## Overview
 
-**Bella Firestorm** is an independent, experimental fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) focused on modernizing the OpenGL rendering pipeline, eliminating CPU/driver bottlenecks, and improving stability on modern desktop hardware (Second Life grid only, `-DOPENSIM:BOOL=OFF`).
+**Bella Firestorm** is an independent, performance-focused fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) for Windows x64 (Second Life grid only, `-DOPENSIM:BOOL=OFF`). It modernizes the OpenGL 4.3+ pipeline, removes main-thread CPU/driver bottlenecks, and compresses textures on the GPU so you can run **maxed-out graphics in crowded regions without tanking your frame rate**.
+
+## What to Expect
+
+- **5×–6× Higher FPS in Crowded Regions at Max Settings:** Tested in a live **70-avatar** sim with Ultra graphics (Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, DoF, Glow, Transparent Water), Bella Firestorm runs at **56.5–60.0 FPS** average (up from **9–12 FPS** on stock) without turning down visual quality.
+- **3–4.7 GB Lower VRAM Usage (No Blurry Texture Thrashing):** Real-time OpenGL 4.3 **GPU Compute BC7** compression (`RenderCompressTexturesBC7`, enabled by default) cuts texture VRAM by up to 4× so 8 GB GPUs stay well under their VRAM limit. Can be toggled live under **Preferences → Graphics → Rendering → Texture Rendering**.
+- **Smoother Frame Pacing & Fewer Hitches:** Eliminates major main-thread stalls from texture uploads, avatar animations/physics, UI layout walks, and OpenGL driver/FBO churn.
+- **Safe Side-by-Side Install:** Uses its own isolated settings, cache, and crash logs under `%APPDATA%\BellaFirestorm_x64\`, leaving your stock Firestorm installation and preferences untouched.
+- **Requirements:** Windows x64 and an OpenGL 4.3+ capable GPU (Second Life grid only; OpenSim support is disabled).
 
 ## Benchmarks & Test Hardware
 
-All benchmarks were captured in a heavy Second Life stress scene with **all graphics and rendering options maxed** (Ultra preset, Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, Depth of Field, Glow, Transparent Water).
+All benchmarks were captured with **all graphics and rendering options maxed** (Ultra preset, Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, Depth of Field, Glow, Transparent Water). Final crowded-sim numbers were measured in a live **70-avatar** Second Life region (`69` other avatars + `self`).
 
 ### Test System
 
@@ -27,9 +35,9 @@ All benchmarks were captured in a heavy Second Life stress scene with **all grap
 | **Memory** | 64 GB RAM |
 | **OS** | Windows 11 Pro (x64) |
 
-### Measured Results & Optimization Progression (Stock Baseline → 70-Avatar Sim)
+### Benchmark & Optimization Progression (Stock Baseline → 70-Avatar Sim)
 
-Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`** with **all graphics and rendering options maxed** (final benchmarks captured in a live **70-avatar** Second Life region: `69` other avatars + `self`):
+Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`**:
 
 | Stage / Build | Avg FPS | Median / Peak FPS | Frame Time | VRAM (Detected / Active) | Driver CPU (`nvoglv64.dll`) | GL Churn (`FBO` / `DrawBuf` / `CubeCopy` / `Clear` per F) | Key Changes |
 | --- | ---: | ---: | ---: | --- | ---: | --- | --- |

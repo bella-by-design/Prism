@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <clipPath id="prism-hex">
+      <path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- Ocean-Teal Rounded App Tile (remove this line for a transparent floating crystal) -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+
+  <!-- Faceted Prism Sprite Body -->
+  <g clip-path="url(#prism-hex)">
+    <!-- Base Ice-Blue Fill -->
+    <rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/>
+
+    <!-- Subtle Mid-Tone Inner Facets -->
+    <polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/>
+    <polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/>
+
+    <!-- High-Contrast Side Facets -->
+    <polygon points="51.8,84 51.8,172 88,148" fill="#FFFFFF"/>
+    <polygon points="204.2,84 204.2,172 168,108" fill="#FFFFFF"/>
+
+    <!-- Rounded Central Crystal Core -->
+    <path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Tilted Pill Eyes -->
+  <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+  <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+</svg>

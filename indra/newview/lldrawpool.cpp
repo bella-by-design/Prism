@@ -1518,6 +1518,10 @@ void LLRenderPass::pushRiggedGLTFBatches(U32 type)
     const LLVOAvatar* lastAvatar = nullptr;
     U64 lastMeshId = 0;
     bool skipLastSkin = false;
+    const LLFetchedGLTFMaterial* last_mat = nullptr;
+    const LLViewerTexture* last_tex = nullptr;
+    LLVertexBuffer* last_vb = nullptr;
+    bool cull_disabled = false;
 
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
@@ -1527,7 +1531,102 @@ void LLRenderPass::pushRiggedGLTFBatches(U32 type)
         LLDrawInfo& params = **i;
         LLCullResult::increment_iterator(i, end);
 
-        pushRiggedGLTFBatch(params, lastAvatar, lastMeshId, skipLastSkin);
+        if (!uploadMatrixPalette(params.mAvatar, params.mSkinInfo, lastAvatar, lastMeshId, skipLastSkin))
+        {
+            continue;
+        }
+
+        auto& mat = params.mGLTFMaterial;
+        const LLFetchedGLTFMaterial* mat_ptr = mat.get();
+        const LLViewerTexture* tex_ptr = params.mTexture.get();
+        if (mat_ptr && (mat_ptr != last_mat || tex_ptr != last_tex))
+        {
+            mat->bind(params.mTexture);
+            last_mat = mat_ptr;
+            last_tex = tex_ptr;
+        }
+
+        const bool want_disable_cull = (mat_ptr && mat_ptr->mDoubleSided);
+        if (want_disable_cull != cull_disabled)
+        {
+            if (want_disable_cull) glDisable(GL_CULL_FACE);
+            else glEnable(GL_CULL_FACE);
+            cull_disabled = want_disable_cull;
+        }
+
+        setup_texture_matrix(params);
+        applyModelMatrix(params);
+        LLVertexBuffer* vb = params.mVertexBuffer.get();
+        if (vb != last_vb)
+        {
+            last_vb = vb;
+            last_vb->setBuffer();
+        }
+
+        if (!params.mTextureMatrix)
+        {
+            gGL.syncMatrices();
+            const size_t idx_stride = (vb->getNumIndices() > 0 && (vb->getIndicesSize() / vb->getNumIndices()) == 4) ? 4 : 2;
+            const GLenum idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            static constexpr GLsizei MAX_MULTI_DRAW = 64;
+            GLsizei counts[MAX_MULTI_DRAW];
+            const GLvoid* offsets[MAX_MULTI_DRAW];
+            GLsizei batch_n = 1;
+            counts[0] = static_cast<GLsizei>(params.mCount);
+            offsets[0] = reinterpret_cast<const GLvoid*>(params.mOffset * idx_stride);
+            U32 min_start = params.mStart;
+            U32 max_end = params.mEnd;
+            U32 last_end_idx = params.mOffset + params.mCount;
+
+            while (i != end && batch_n < MAX_MULTI_DRAW)
+            {
+                LLDrawInfo* next = *i;
+                if (next->mAvatar != params.mAvatar
+                    || next->mSkinInfo != params.mSkinInfo
+                    || next->mGLTFMaterial.get() != mat_ptr
+                    || next->mTexture.get() != tex_ptr
+                    || next->mVertexBuffer.get() != vb
+                    || next->mModelMatrix != params.mModelMatrix
+                    || next->mTextureMatrix != nullptr)
+                {
+                    break;
+                }
+                LLCullResult::increment_iterator(i, end);
+                if (next->mOffset == last_end_idx)
+                {
+                    counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                    last_end_idx += next->mCount;
+                    if (next->mStart < min_start) min_start = next->mStart;
+                    if (next->mEnd > max_end) max_end = next->mEnd;
+                }
+                else
+                {
+                    counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                    offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                    last_end_idx = next->mOffset + next->mCount;
+                    ++batch_n;
+                }
+            }
+
+            if (batch_n == 1)
+            {
+                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            }
+            else
+            {
+                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+            }
+        }
+        else
+        {
+            vb->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
+            teardown_texture_matrix(params);
+        }
+    }
+
+    if (cull_disabled)
+    {
+        glEnable(GL_CULL_FACE);
     }
 }
 

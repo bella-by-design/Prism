@@ -4264,38 +4264,104 @@ void LLPipeline::postSort(LLCamera &camera)
                 }
             };
 
+            auto sort_rigged_tex_pass = [](LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
+            {
+                if (e - b > 1)
+                {
+                    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
+                    {
+                        if (!a || !c) return a != nullptr;
+                        if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
+                        if (a->mSkinInfo != c->mSkinInfo) return a->mSkinInfo < c->mSkinInfo;
+                        if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
+                        if (a->mVertexBuffer.get() != c->mVertexBuffer.get()) return a->mVertexBuffer.get() < c->mVertexBuffer.get();
+                        if (a->mModelMatrix != c->mModelMatrix) return a->mModelMatrix < c->mModelMatrix;
+                        return a->mOffset < c->mOffset;
+                    });
+                }
+            };
+            auto sort_rigged_gltf_pass = [](LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
+            {
+                if (e - b > 1)
+                {
+                    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
+                    {
+                        if (!a || !c) return a != nullptr;
+                        if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
+                        if (a->mSkinInfo != c->mSkinInfo) return a->mSkinInfo < c->mSkinInfo;
+                        if (a->mGLTFMaterial.get() != c->mGLTFMaterial.get()) return a->mGLTFMaterial.get() < c->mGLTFMaterial.get();
+                        if (a->mVertexBuffer.get() != c->mVertexBuffer.get()) return a->mVertexBuffer.get() < c->mVertexBuffer.get();
+                        if (a->mModelMatrix != c->mModelMatrix) return a->mModelMatrix < c->mModelMatrix;
+                        return a->mOffset < c->mOffset;
+                    });
+                }
+            };
+            auto sort_rigged_mat_pass = [](LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
+            {
+                if (e - b > 1)
+                {
+                    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
+                    {
+                        if (!a || !c) return a != nullptr;
+                        if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
+                        if (a->mSkinInfo != c->mSkinInfo) return a->mSkinInfo < c->mSkinInfo;
+                        if (a->mMaterial.get() != c->mMaterial.get()) return a->mMaterial.get() < c->mMaterial.get();
+                        if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
+                        if (a->mVertexBuffer.get() != c->mVertexBuffer.get()) return a->mVertexBuffer.get() < c->mVertexBuffer.get();
+                        if (a->mModelMatrix != c->mModelMatrix) return a->mModelMatrix < c->mModelMatrix;
+                        return a->mOffset < c->mOffset;
+                    });
+                }
+            };
+
             struct PassJob {
                 LLCullResult::drawinfo_iterator b, e;
-                U8 mode; // 0 = tex, 1 = gltf, 2 = mat
+                U8 mode; // 0=tex, 1=gltf, 2=mat, 3=rigged_tex, 4=rigged_gltf, 5=rigged_mat
             };
             PassJob jobs[] = {
-                { sCull->beginRenderMap(LLRenderPass::PASS_FULLBRIGHT),          sCull->endRenderMap(LLRenderPass::PASS_FULLBRIGHT),          0 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_ALPHA_MASK),          sCull->endRenderMap(LLRenderPass::PASS_ALPHA_MASK),          0 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_BUMP),                sCull->endRenderMap(LLRenderPass::PASS_BUMP),                0 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR),            sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR),            1 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK), sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK), 1 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL),            sCull->endRenderMap(LLRenderPass::PASS_MATERIAL),            2 },
-                { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK), sCull->endRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK), 2 }
+                { sCull->beginRenderMap(LLRenderPass::PASS_FULLBRIGHT),                sCull->endRenderMap(LLRenderPass::PASS_FULLBRIGHT),                0 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_ALPHA_MASK),                sCull->endRenderMap(LLRenderPass::PASS_ALPHA_MASK),                0 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_BUMP),                      sCull->endRenderMap(LLRenderPass::PASS_BUMP),                      0 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR),                  sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR),                  1 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK),       sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK),       1 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL),                  sCull->endRenderMap(LLRenderPass::PASS_MATERIAL),                  2 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),       sCull->endRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),       2 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),             sCull->endRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),             3 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),           sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),           4 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED),sCull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED),4 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),           sCull->endRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),           5 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_NORMMAP_RIGGED),            sCull->endRenderMap(LLRenderPass::PASS_NORMMAP_RIGGED),            5 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_SPECMAP_RIGGED),            sCull->endRenderMap(LLRenderPass::PASS_SPECMAP_RIGGED),            5 },
+                { sCull->beginRenderMap(LLRenderPass::PASS_NORMSPEC_RIGGED),           sCull->endRenderMap(LLRenderPass::PASS_NORMSPEC_RIGGED),           5 }
             };
-            std::future<void> futs[7];
-            for (int i = 0; i < 7; ++i)
+            constexpr int NUM_JOBS = static_cast<int>(sizeof(jobs) / sizeof(jobs[0]));
+            std::future<void> futs[NUM_JOBS];
+            auto run_job = [&](const PassJob& job)
+            {
+                switch (job.mode)
+                {
+                case 0: sort_tex_pass(job.b, job.e); break;
+                case 1: sort_gltf_pass(job.b, job.e); break;
+                case 2: sort_mat_pass(job.b, job.e); break;
+                case 3: sort_rigged_tex_pass(job.b, job.e); break;
+                case 4: sort_rigged_gltf_pass(job.b, job.e); break;
+                default: sort_rigged_mat_pass(job.b, job.e); break;
+                }
+            };
+            for (int i = 0; i < NUM_JOBS; ++i)
             {
                 if (jobs[i].e - jobs[i].b > 64)
                 {
-                    if (jobs[i].mode == 0)      futs[i] = std::async(std::launch::async, sort_tex_pass,  jobs[i].b, jobs[i].e);
-                    else if (jobs[i].mode == 1) futs[i] = std::async(std::launch::async, sort_gltf_pass, jobs[i].b, jobs[i].e);
-                    else                        futs[i] = std::async(std::launch::async, sort_mat_pass,  jobs[i].b, jobs[i].e);
+                    futs[i] = std::async(std::launch::async, [&, i]() { run_job(jobs[i]); });
                 }
             }
             sort_tex_pass(sCull->beginRenderMap(LLRenderPass::PASS_SIMPLE), sCull->endRenderMap(LLRenderPass::PASS_SIMPLE));
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < NUM_JOBS; ++i)
             {
                 if (futs[i].valid()) futs[i].get();
                 else if (jobs[i].e - jobs[i].b > 1)
                 {
-                    if (jobs[i].mode == 0)      sort_tex_pass(jobs[i].b, jobs[i].e);
-                    else if (jobs[i].mode == 1) sort_gltf_pass(jobs[i].b, jobs[i].e);
-                    else                        sort_mat_pass(jobs[i].b, jobs[i].e);
+                    run_job(jobs[i]);
                 }
             }
         }

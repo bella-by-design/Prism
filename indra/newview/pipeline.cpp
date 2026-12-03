@@ -2853,7 +2853,7 @@ void LLPipeline::doOcclusion(LLCamera& camera)
     LL_PROFILE_GPU_ZONE("doOcclusion");
     llassert(!gCubeSnapshot);
 
-    if (sReflectionProbesEnabled && sUseOcclusion > 1 && !LLPipeline::sShadowRender && !gCubeSnapshot && ((gFrameCount & 1) == 0))
+    if (sReflectionProbesEnabled && sUseOcclusion > 1 && !LLPipeline::sShadowRender && !gCubeSnapshot && ((gFrameCount & 3) == 1))
     {
         gGL.setColorMask(false, false);
         LLGLDepthTest depth(GL_TRUE, GL_FALSE);
@@ -10458,10 +10458,25 @@ void LLPipeline::doWaterHaze()
 
 void LLPipeline::doWaterExclusionMask()
 {
+    static bool sMaskClearedEmpty = false;
+    const bool has_exclusions = (mWaterExclusionPool && (beginRenderMap(LLRenderPass::PASS_INVISIBLE) != endRenderMap(LLRenderPass::PASS_INVISIBLE)));
+    if (!has_exclusions && sMaskClearedEmpty)
+    {
+        return;
+    }
+
     mWaterExclusionMask.bindTarget();
     glClearColor(1, 1, 1, 1);
     mWaterExclusionMask.clear();
-    mWaterExclusionPool->render();
+    if (has_exclusions)
+    {
+        mWaterExclusionPool->render();
+        sMaskClearedEmpty = false;
+    }
+    else
+    {
+        sMaskClearedEmpty = true;
+    }
 
     mWaterExclusionMask.flush();
     glClearColor(0, 0, 0, 0);
@@ -12446,6 +12461,7 @@ void LLPipeline::generateImpostor(LLVOAvatar* avatar, bool preview_avatar, bool 
         {
             GLuint buff = GL_COLOR_ATTACHMENT0;
             glDrawBuffers(1, &buff);
+            LLRenderTarget::invalidateDrawBuffers(LLRenderTarget::sCurFBO);
         }
 
         LLGLDisable blend(GL_BLEND);

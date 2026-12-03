@@ -1715,6 +1715,7 @@ void swap()
     LL_PROFILE_GPU_ZONE("swap");
     if (gDisplaySwapBuffers)
     {
+        LLRenderTarget::ensureBackbufferBound();
         gViewerWindow->getWindow()->swapBuffers();
     }
     gDisplaySwapBuffers = true;

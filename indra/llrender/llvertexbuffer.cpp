@@ -1772,6 +1772,8 @@ void LLVertexBuffer::setBuffer()
 {
     STOP_GLERROR;
 
+    LLRenderTarget::ensureBackbufferBound();
+
     const bool use_attrib_binding = (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer);
     const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
     const bool mask_compatible = (sConfiguredAttributeMask == data_mask)

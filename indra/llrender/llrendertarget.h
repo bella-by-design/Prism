@@ -159,6 +159,11 @@ public:
     // asserts  that this target is currently bound
     void flush();
 
+    // Ensure FBO 0 (default backbuffer), viewport, and GL_BACK read/draw buffers are bound
+    // when no offscreen LLRenderTarget is active.
+    static void ensureBackbufferBound();
+    static void invalidateDrawBuffers(U32 fbo);
+
     //Returns TRUE if target is ready to be rendered into.
     //That is, if the target has been allocated with at least
     //one renderable attachment (i.e. color buffer, depth buffer).

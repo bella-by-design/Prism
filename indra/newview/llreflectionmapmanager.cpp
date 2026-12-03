@@ -487,7 +487,7 @@ void LLReflectionMapManager::update()
             sRealtimeFace = 0;
             mRealtimeRadiancePass = !mRealtimeRadiancePass;
         }
-        else if ((gFrameCount & 1) == 0)
+        else if ((gFrameCount & 3) == 2)
         {
             updateProbeFace(closestDynamic, sRealtimeFace);
             if (++sRealtimeFace >= 6)
@@ -514,8 +514,9 @@ void LLReflectionMapManager::update()
       oldestProbe = mDefaultProbe;
     }
 
-    // switch to updating the next oldest probe (only on odd frames so we never render 2 faces/frame)
-    if (!did_update && (gFrameCount & 1) != 0 && oldestProbe != nullptr)
+    // Stagger non-hero probe updates to frame mod 4 == 3 so they never collide with
+    // shadow cascade 2 (mod 2 == 0), cascade 3 (mod 4 == 1), or probe occlusion (mod 4 == 1).
+    if (!did_update && (gFrameCount & 3) == 3 && oldestProbe != nullptr)
     {
         LLReflectionMap* probe = oldestProbe;
         llassert(probe->mCubeIndex != -1);

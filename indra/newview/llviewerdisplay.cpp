@@ -1105,13 +1105,12 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         {
             constexpr F32 g = 0.5f;
             glClearColor(g, g, g, 1.f);
-            gPipeline.mRT->deferredScreen.clear();
         }
         else
         {
-            // Skybox and opaque geometry overwrite 100% of G-buffer color pixels; only depth clear is needed.
-            gPipeline.mRT->deferredScreen.clear(GL_DEPTH_BUFFER_BIT);
+            glClearColor(0.f, 0.f, 0.f, 0.f);
         }
+        gPipeline.mRT->deferredScreen.clear();
 
         gGL.setColorMask(true, false);
 
@@ -1373,12 +1372,12 @@ void display_cube_face()
     if (gUseWireframe)
     {
         glClearColor(0.5f, 0.5f, 0.5f, 1.f);
-        gPipeline.mRT->deferredScreen.clear();
     }
     else
     {
-        gPipeline.mRT->deferredScreen.clear(GL_DEPTH_BUFFER_BIT);
+        glClearColor(0.f, 0.f, 0.f, 0.f);
     }
+    gPipeline.mRT->deferredScreen.clear();
 
     LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
 

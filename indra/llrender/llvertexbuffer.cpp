@@ -1772,15 +1772,6 @@ void LLVertexBuffer::setBuffer()
 {
     STOP_GLERROR;
 
-    if (LLRenderTarget::sBoundTarget == nullptr && LLRenderTarget::sCurFBO != 0)
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        LLRenderTarget::sCurFBO = 0;
-        glViewport(gGLViewport[0], gGLViewport[1], gGLViewport[2], gGLViewport[3]);
-        LLRenderTarget::sCurResX = gGLViewport[2];
-        LLRenderTarget::sCurResY = gGLViewport[3];
-    }
-
     const bool use_attrib_binding = (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer);
     const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
     const bool mask_compatible = (sConfiguredAttributeMask == data_mask)

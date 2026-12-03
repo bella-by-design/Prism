@@ -50,24 +50,12 @@ void main()
 {
     vec2  tc           = vary_fragcoord.xy;
     float depth        = getDepth(tc.xy);
-    if (depth >= 1.0)
-    {
-        //should only be true of sky, clouds, sun/moon, and stars
-        discard;
-    }
-
     vec4  pos          = getPositionWithDepth(tc, depth);
-
-    // mask off atmospherics below water (when camera is under water)
-    bool do_atmospherics = (waterPlane.w > 0.0) || (dot(pos.xyz, waterPlane.xyz) + waterPlane.w > 0.0);
-    if (!do_atmospherics)
-    {
-        frag_color = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
     vec4  norm         = getNorm(tc);
-    vec3  light_dir    = (sun_up_factor == 1) ? sun_dir : moon_dir;
+    vec3  light_dir   = (sun_up_factor == 1) ? sun_dir : moon_dir;
+
+    vec3  color = vec3(0);
+    float bloom = 0.0;
 
     vec3 sunlit;
     vec3 amblit;
@@ -76,6 +64,38 @@ void main()
 
     calcAtmosphericVarsLinear(pos.xyz, norm.xyz, light_dir, sunlit, amblit, additive, atten);
 
-    vec3 color = srgb_to_linear(additive * 2.0) * sky_hdr_scale;
-    frag_color = max(vec4(color.rgb, atten.r), vec4(0.0)); //output linear since local lights will be added to this shader's results
+    // mask off atmospherics below water (when camera is under water)
+    bool do_atmospherics = false;
+
+    if (dot(vec3(0), waterPlane.xyz) + waterPlane.w > 0.0 ||
+        dot(pos.xyz, waterPlane.xyz) + waterPlane.w > 0.0)
+    {
+        do_atmospherics = true;
+    }
+
+    vec3  irradiance = vec3(0);
+    vec3  radiance  = vec3(0);
+
+    if (depth >= 1.0)
+    {
+        //should only be true of sky, clouds, sun/moon, and stars
+        discard;
+    }
+
+   float alpha = 0.0;
+
+    if (do_atmospherics)
+    {
+        alpha = atten.r;
+        color = srgb_to_linear(additive*2.0);
+        color *= sky_hdr_scale;
+    }
+    else
+    {
+        color = vec3(0,0,0);
+        alpha = 1.0;
+    }
+
+    frag_color = max(vec4(color.rgb, alpha), vec4(0)); //output linear since local lights will be added to this shader's results
+
 }

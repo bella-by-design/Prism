@@ -150,22 +150,13 @@ void generateWaveNormals(out vec3 wave1, out vec3 wave2, out vec3 wave3)
     vec3 wave2_a = texture(bumpMap, littleWave.xy).xyz * 2.0 - 1.0;
     vec3 wave3_a = texture(bumpMap, littleWave.zw).xyz * 2.0 - 1.0;
 
-    if (blend_factor > 0.001)
-    {
-        vec3 wave1_b = texture(bumpMap2, bigwave).xyz * 2.0 - 1.0;
-        vec3 wave2_b = texture(bumpMap2, littleWave.xy).xyz * 2.0 - 1.0;
-        vec3 wave3_b = texture(bumpMap2, littleWave.zw).xyz * 2.0 - 1.0;
+    vec3 wave1_b = texture(bumpMap2, bigwave).xyz * 2.0 - 1.0;
+    vec3 wave2_b = texture(bumpMap2, littleWave.xy).xyz * 2.0 - 1.0;
+    vec3 wave3_b = texture(bumpMap2, littleWave.zw).xyz * 2.0 - 1.0;
 
-        wave1 = BlendNormal(wave1_a, wave1_b);
-        wave2 = BlendNormal(wave2_a, wave2_b);
-        wave3 = BlendNormal(wave3_a, wave3_b);
-    }
-    else
-    {
-        wave1 = wave1_a;
-        wave2 = wave2_a;
-        wave3 = wave3_a;
-    }
+    wave1 = BlendNormal(wave1_a, wave1_b);
+    wave2 = BlendNormal(wave2_a, wave2_b);
+    wave3 = BlendNormal(wave3_a, wave3_b);
 }
 
 void calculateFresnelFactors(out vec3 df3, out vec2 df2, vec3 viewVec, vec3 wave1, vec3 wave2, vec3 wave3, vec3 wavef)
@@ -201,7 +192,7 @@ void main()
     float dist = length(pos.xyz);
 
     //normalize view vector
-    vec3 viewVec = pos.xyz / max(dist, 0.0001);
+    vec3 viewVec = normalize(pos.xyz);
 
     // Setup our waves.
 
@@ -229,15 +220,22 @@ void main()
 
     vec3 waver = wavef*3;
 
-    vec3 up = normalize(vN);
-    float vdu = clamp(-dot(viewVec, up) * 2.0, 0.0, 1.0);
+    vec3 up = transform_normal(vN, vT, vB, vec3(0,0,1));
+    float vdu = -dot(viewVec, up)*2;
 
     vec3 wave_ibl = wavef * normScale;
     wave_ibl.z *= 2.0;
     wave_ibl = transform_normal(vN, vT, vB, normalize(wave_ibl));
 
     vec3 norm = transform_normal(vN, vT, vB, normalize(wavef));
-    wavef = norm;
+
+    vdu = clamp(vdu, 0, 1);
+    //wavef.z *= max(vdu*vdu*vdu, 0.1);
+
+    wavef = normalize(wavef);
+
+    //wavef = vec3(0, 0, 1);
+    wavef = transform_normal(vN, vT, vB, wavef);
 
     float dist2 = dist;
     dist = max(dist, 5.0);

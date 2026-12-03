@@ -1135,10 +1135,6 @@ void LLOcclusionCullingGroup::checkOcclusion()
                 ++check_count;
                 return;
             }
-            if (check_count > 1 && (gFrameCount & 3) != 0)
-            {
-                return;
-            }
             const GLuint qid = mOcclusionQuery[LLViewerCamera::sCurCameraID];
             GLuint query_result = 0xFFFFFFFFu;
             {

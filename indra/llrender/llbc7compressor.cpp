@@ -5,26 +5,34 @@
 #include "llrender.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <unordered_map>
 
 namespace
 {
+    std::atomic<U64> sBC7CompressCount{ 0 };
+    std::atomic<U64> sBC7CompressErrors{ 0 };
+    std::atomic<U64> sBC7DownscaleCount{ 0 };
+    std::atomic<U64> sBC7DownscaleErrors{ 0 };
+    std::atomic<U32> sBC7LastGLError{ 0 };
+
     GLuint sBC7Program = 0;
     GLint  sLocMip = -1;
     GLint  sLocSz = -1;
 
-    static constexpr U32 SCRATCH_RING_SIZE = 4;
+    static constexpr U32 SCRATCH_RING_SIZE = 8;
+    static constexpr U32 SRC_BUCKET_RING = 4;
     struct ScratchSrcBucket
     {
-        GLuint tex[2] = { 0, 0 };
+        GLuint tex[SRC_BUCKET_RING] = { 0, 0, 0, 0 };
         S32 levels = 0;
         U32 cursor = 0;
     };
     struct ScratchOutSlot { GLuint tex = 0; S32 dim = 0; S32 levels = 0; };
     std::unordered_map<U64, ScratchSrcBucket> sScratchSrcBuckets;
     ScratchOutSlot sScratchOutPool[SCRATCH_RING_SIZE];
-    GLuint sUploadPBO[SCRATCH_RING_SIZE] = { 0, 0, 0, 0 };
+    GLuint sUploadPBO[SCRATCH_RING_SIZE] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     U32 sScratchRingCursor = 0;
 
     S32    sSupportedState = -1; // -1 = untested, 0 = unsupported, 1 = supported
@@ -298,7 +306,8 @@ bool LLBC7Compressor::compress2D(
     bool generate_mips,
     S32& out_mip_levels)
 {
-    if (!data_in || dst_tex_name == 0 || width < 4 || height < 4 || (width & 3) != 0 || (height & 3) != 0)
+    if (!data_in || dst_tex_name == 0 || width < 4 || height < 4
+        || (width & (width - 1)) != 0 || (height & (height - 1)) != 0)
     {
         return false;
     }
@@ -324,13 +333,17 @@ bool LLBC7Compressor::compress2D(
     const U32 slot_idx = (sScratchRingCursor++) & (SCRATCH_RING_SIZE - 1u);
     ScratchOutSlot& out_slot = sScratchOutPool[slot_idx];
 
+    // Compute mip count stopping while both dimensions remain >= 4 (full 4x4 BC7 block alignment)
+    // to guarantee valid glCopyImageSubData (RGBA32UI -> BC7) without GL_INVALID_VALUE on 2x2 / 1x1 mips.
     S32 num_mips = 1;
     if (generate_mips)
     {
-        S32 max_dim = std::max(width, height);
-        while (max_dim > 1)
+        S32 tw = width;
+        S32 th = height;
+        while ((tw >> 1) >= 4 && (th >> 1) >= 4)
         {
-            max_dim >>= 1;
+            tw >>= 1;
+            th >>= 1;
             ++num_mips;
         }
     }
@@ -338,7 +351,7 @@ bool LLBC7Compressor::compress2D(
 
     const U64 size_key = (static_cast<U64>(static_cast<U32>(width)) << 32) | static_cast<U64>(static_cast<U32>(height));
     ScratchSrcBucket& bucket = sScratchSrcBuckets[size_key];
-    const U32 ping = (bucket.cursor++) & 1u;
+    const U32 ping = (bucket.cursor++) & (SRC_BUCKET_RING - 1u);
     if (bucket.tex[ping] == 0)
     {
         S32 full_mips = 1;
@@ -374,13 +387,13 @@ bool LLBC7Compressor::compress2D(
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(prev_pbo));
 
-    if (generate_mips)
+    if (generate_mips && num_mips > 1)
     {
         glGenerateMipmap(GL_TEXTURE_2D);
     }
 
     // 2. Ensure ring slot's mipmapped RGBA32UI scratch texture fits all mip levels concurrently
-    const S32 req_dim = std::max((width + 3) >> 2, (height + 3) >> 2);
+    const S32 req_dim = std::max(width >> 2, height >> 2);
     if (out_slot.tex == 0 || out_slot.dim < req_dim)
     {
         if (out_slot.tex != 0)
@@ -401,21 +414,27 @@ bool LLBC7Compressor::compress2D(
         glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA32UI, pow2_dim, pow2_dim);
     }
 
-    // 3. Allocate destination BC7 mipchain (mutable glCompressedTexImage2D so later scaleDown/reuploads remain compatible)
+    // 3. Allocate complete destination BC7 mipchain before glCopyImageSubData
     glBindTexture(GL_TEXTURE_2D, dst_tex_name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, num_mips - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (num_mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     S32 mw = width;
     S32 mh = height;
     for (S32 mip = 0; mip < num_mips; ++mip)
     {
-        const S32 bw = std::max(1, (mw + 3) >> 2);
-        const S32 bh = std::max(1, (mh + 3) >> 2);
+        const S32 bw = mw >> 2;
+        const S32 bh = mh >> 2;
         const GLsizei byte_size = static_cast<GLsizei>(bw * bh * 16);
         glCompressedTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_BPTC_UNORM, mw, mh, 0, byte_size, nullptr);
-        mw = std::max(1, mw >> 1);
-        mh = std::max(1, mh >> 1);
+        mw >>= 1;
+        mh >>= 1;
     }
 
-    // 4. Batch-dispatch BC7 compute shader across distinct mip levels of out_slot.tex with ONE barrier
+    // 4. Synchronize prior texture/copy ops, then batch-dispatch BC7 compute across all mip levels
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+
     glUseProgram(sBC7Program);
     glBindTexture(GL_TEXTURE_2D, src_tex);
 
@@ -424,102 +443,156 @@ bool LLBC7Compressor::compress2D(
     mh = height;
     for (S32 mip = 0; mip < batched_mips; ++mip)
     {
-        const S32 bw = std::max(1, (mw + 3) >> 2);
-        const S32 bh = std::max(1, (mh + 3) >> 2);
+        const S32 bw = mw >> 2;
+        const S32 bh = mh >> 2;
         glBindImageTexture(0, out_slot.tex, mip, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
         glUniform1i(sLocMip, mip);
         glUniform2i(sLocSz, mw, mh);
         glDispatchCompute(static_cast<GLuint>((bw + 7) >> 3), static_cast<GLuint>((bh + 7) >> 3), 1u);
-        mw = std::max(1, mw >> 1);
-        mh = std::max(1, mh >> 1);
+        mw >>= 1;
+        mh >>= 1;
     }
 
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+
+    // Drain any unrelated pre-existing GL error before checking our copies
+    while (glGetError() != GL_NO_ERROR) {}
 
     mw = width;
     mh = height;
     for (S32 mip = 0; mip < batched_mips; ++mip)
     {
-        const S32 bw = std::max(1, (mw + 3) >> 2);
-        const S32 bh = std::max(1, (mh + 3) >> 2);
+        const S32 bw = mw >> 2;
+        const S32 bh = mh >> 2;
         glCopyImageSubData(
             out_slot.tex, GL_TEXTURE_2D, mip, 0, 0, 0,
             dst_tex_name, GL_TEXTURE_2D, mip, 0, 0, 0,
             bw, bh, 1);
-        mw = std::max(1, mw >> 1);
-        mh = std::max(1, mh >> 1);
+        mw >>= 1;
+        mh >>= 1;
     }
 
-    // Handle any trailing 1x1 mips (2x2 and 1x1 on full mipchains) using the 1x1 tail level
-    for (S32 mip = batched_mips; mip < num_mips; ++mip)
-    {
-        glBindImageTexture(0, out_slot.tex, out_slot.levels - 1, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
-        glUniform1i(sLocMip, mip);
-        glUniform2i(sLocSz, mw, mh);
-        glDispatchCompute(1u, 1u, 1u);
-        glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
-        glCopyImageSubData(
-            out_slot.tex, GL_TEXTURE_2D, out_slot.levels - 1, 0, 0, 0,
-            dst_tex_name, GL_TEXTURE_2D, mip, 0, 0, 0,
-            1, 1, 1);
-        mw = std::max(1, mw >> 1);
-        mh = std::max(1, mh >> 1);
-    }
+    const GLenum copy_err = glGetError();
+
+    // Ensure destination BC7 texture is visible to subsequent sampling and scratch ring is safe for reuse
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 
     // Restore GL state
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex0));
     glActiveTexture(static_cast<GLenum>(prev_active_unit));
     glUseProgram(static_cast<GLuint>(prev_prog));
+
+    if (copy_err != GL_NO_ERROR)
+    {
+        sBC7CompressErrors.fetch_add(1, std::memory_order_relaxed);
+        sBC7LastGLError.store(static_cast<U32>(copy_err), std::memory_order_relaxed);
+        LL_WARNS("LLBC7Compressor") << "compress2D glCopyImageSubData error " << copy_err
+                                    << " for " << width << "x" << height << " mips=" << num_mips << LL_ENDL;
+        return false;
+    }
+    sBC7CompressCount.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
 bool LLBC7Compressor::downscaleBC7(
-    LLGLuint& tex_name,
-    S32 src_width,
-    S32 src_height,
+    LLGLuint src_tex_name,
+    LLGLuint dst_tex_name,
+    S32 src_mip_levels,
     S32 src_mip_start,
     S32 dst_width,
     S32 dst_height,
-    S32 dst_mip_levels)
+    bool generate_mips,
+    S32& out_dst_mip_levels)
 {
-    if (!glCopyImageSubData || tex_name == 0 || src_mip_start <= 0 || dst_width < 4 || dst_height < 4)
+    if (!glCopyImageSubData || src_tex_name == 0 || dst_tex_name == 0
+        || src_mip_start <= 0 || src_mip_start >= src_mip_levels
+        || dst_width < 4 || dst_height < 4
+        || (dst_width & (dst_width - 1)) != 0 || (dst_height & (dst_height - 1)) != 0)
     {
         return false;
     }
 
-    GLuint new_tex = 0;
-    glGenTextures(1, &new_tex);
-    if (!new_tex) return false;
+    S32 dst_mips = 1;
+    if (generate_mips)
+    {
+        S32 tw = dst_width;
+        S32 th = dst_height;
+        while ((tw >> 1) >= 4 && (th >> 1) >= 4 && (src_mip_start + dst_mips) < src_mip_levels)
+        {
+            tw >>= 1;
+            th >>= 1;
+            ++dst_mips;
+        }
+    }
+    out_dst_mip_levels = dst_mips;
 
-    GLint prev_tex = 0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
-    glBindTexture(GL_TEXTURE_2D, new_tex);
+    GLint prev_active_unit = 0;
+    GLint prev_tex0 = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active_unit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex0);
 
+    glBindTexture(GL_TEXTURE_2D, dst_tex_name);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, dst_mips - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (dst_mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    // Pass 1: Allocate ALL destination mip levels first so dst_tex_name is mipmap-complete
+    // before any glCopyImageSubData call (OpenGL rejects glCopyImageSubData with GL_INVALID_OPERATION 1282
+    // if the destination texture is still incomplete!).
     S32 mw = dst_width;
     S32 mh = dst_height;
-    for (S32 mip = 0; mip < dst_mip_levels; ++mip)
+    for (S32 mip = 0; mip < dst_mips; ++mip)
     {
-        const S32 bw = std::max(1, (mw + 3) >> 2);
-        const S32 bh = std::max(1, (mh + 3) >> 2);
+        const S32 bw = mw >> 2;
+        const S32 bh = mh >> 2;
         const GLsizei byte_size = static_cast<GLsizei>(bw * bh * 16);
         glCompressedTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_BPTC_UNORM, mw, mh, 0, byte_size, nullptr);
-
-        // For compressed->compressed glCopyImageSubData, srcWidth/srcHeight are in TEXELS
-        // (multiple of 4 for mip >= 4, or exact mip dimension for 2x2 / 1x1 mips)
-        glCopyImageSubData(
-            tex_name, GL_TEXTURE_2D, src_mip_start + mip, 0, 0, 0,
-            new_tex,  GL_TEXTURE_2D, mip, 0, 0, 0,
-            mw, mh, 1);
-
-        mw = std::max(1, mw >> 1);
-        mh = std::max(1, mh >> 1);
+        mw >>= 1;
+        mh >>= 1;
     }
 
-    glDeleteTextures(1, &tex_name);
-    tex_name = new_tex;
-    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    while (glGetError() != GL_NO_ERROR) {}
+
+    // Pass 2: Copy compressed BC7 blocks from src_tex_name into the now-complete dst_tex_name
+    mw = dst_width;
+    mh = dst_height;
+    for (S32 mip = 0; mip < dst_mips; ++mip)
+    {
+        glCopyImageSubData(
+            src_tex_name, GL_TEXTURE_2D, src_mip_start + mip, 0, 0, 0,
+            dst_tex_name, GL_TEXTURE_2D, mip, 0, 0, 0,
+            mw, mh, 1);
+        mw >>= 1;
+        mh >>= 1;
+    }
+
+    const GLenum copy_err = glGetError();
+
+    glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex0));
+    glActiveTexture(static_cast<GLenum>(prev_active_unit));
+
+    if (copy_err != GL_NO_ERROR)
+    {
+        sBC7DownscaleErrors.fetch_add(1, std::memory_order_relaxed);
+        sBC7LastGLError.store(static_cast<U32>(copy_err), std::memory_order_relaxed);
+        LL_WARNS("LLBC7Compressor") << "downscaleBC7 glCopyImageSubData error " << copy_err
+                                    << " for " << dst_width << "x" << dst_height
+                                    << " src_start=" << src_mip_start << " dst_mips=" << dst_mips << LL_ENDL;
+        return false;
+    }
+    sBC7DownscaleCount.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
+
+U64 LLBC7Compressor::getCompressCount()      { return sBC7CompressCount.load(std::memory_order_relaxed); }
+U64 LLBC7Compressor::getCompressErrorCount() { return sBC7CompressErrors.load(std::memory_order_relaxed); }
+U64 LLBC7Compressor::getDownscaleCount()     { return sBC7DownscaleCount.load(std::memory_order_relaxed); }
+U64 LLBC7Compressor::getDownscaleErrorCount(){ return sBC7DownscaleErrors.load(std::memory_order_relaxed); }
+U32 LLBC7Compressor::getLastGLError()        { return sBC7LastGLError.load(std::memory_order_relaxed); }
 
 void LLBC7Compressor::cleanupGL()
 {
@@ -528,7 +601,7 @@ void LLBC7Compressor::cleanupGL()
     sLocSz = -1;
     for (auto& kv : sScratchSrcBuckets)
     {
-        for (U32 j = 0; j < 2; ++j)
+        for (U32 j = 0; j < SRC_BUCKET_RING; ++j)
         {
             if (kv.second.tex[j]) { glDeleteTextures(1, &kv.second.tex[j]); }
         }

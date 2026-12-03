@@ -867,6 +867,10 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
             }
             else if (mAutoGenMips)
             {
+                if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM)
+                {
+                    mFormatInternal = (mComponents == 4) ? GL_RGBA8 : GL_RGB8;
+                }
                 stop_glerror();
                 {
                     if(mFormatSwapBytes)
@@ -2573,26 +2577,32 @@ bool LLImageGL::scaleDown(S32 desired_discard)
 
     if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM)
     {
-        S32 dst_mips = 1;
-        if (mHasMipMaps)
+        if (mip <= 0 || mip >= mMipLevels || desired_width < 4 || desired_height < 4)
         {
-            S32 d = llmax(desired_width, desired_height);
-            while (d > 1) { d >>= 1; ++dst_mips; }
+            return false;
         }
-        const S32 cur_w = getWidth(mCurrentDiscardLevel);
-        const S32 cur_h = getHeight(mCurrentDiscardLevel);
+        LLGLuint new_tex = 0;
+        LLImageGL::generateTextures(1, &new_tex);
+        if (!new_tex)
+        {
+            return false;
+        }
+        S32 dst_mips = 1;
         const LLGLuint old_tex = mTexName;
-        if (LLBC7Compressor::downscaleBC7(mTexName, cur_w, cur_h, mip, desired_width, desired_height, dst_mips))
+        if (LLBC7Compressor::downscaleBC7(old_tex, new_tex, mMipLevels, mip, desired_width, desired_height, mHasMipMaps, dst_mips))
         {
             free_tex_image(old_tex);
-            gGL.getTexUnit(0)->bind(this);
-            alloc_tex_image(desired_width, desired_height, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
-            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+            LLImageGL::deleteTextures(1, &old_tex);
+            mTexName = new_tex;
             mMipLevels = dst_mips;
             mTexOptionsDirty = true;
+            gGL.getTexUnit(0)->bind(this, false, true);
+            alloc_tex_image(desired_width, desired_height, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
+            gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
             mCurrentDiscardLevel = desired_discard;
             return true;
         }
+        LLImageGL::deleteTextures(1, &new_tex);
         return false;
     }
 

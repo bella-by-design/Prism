@@ -188,25 +188,19 @@ void LLTexUnit::disable(void)
 
 void LLTexUnit::bindFast(LLTexture* texture)
 {
-    static const LLTexture* sLastBindFastTex[32] = {};
-    static U32 sLastBindFastName[32] = {};
-    if (mIndex >= 0 && mIndex < 32 && sLastBindFastTex[mIndex] == texture && mCurrTexture != 0 && mCurrTexture == sLastBindFastName[mIndex])
-    {
-        return;
-    }
-
     LLImageGL* gl_tex = texture->getGLTexture();
     texture->setActive();
     const U32 tex_name = gl_tex->getTexName();
     const eTextureType target = gl_tex->getTarget();
 
+    if (gGL.mCurrTextureUnitIndex != mIndex)
+    {
+        glActiveTexture(GL_TEXTURE0 + mIndex);
+        gGL.mCurrTextureUnitIndex = mIndex;
+    }
+
     if (tex_name != 0 && mCurrTexture == tex_name && mCurrTexType == target && !gl_tex->mTexOptionsDirty)
     {
-        if (mIndex >= 0 && mIndex < 32)
-        {
-            sLastBindFastTex[mIndex] = texture;
-            sLastBindFastName[mIndex] = tex_name;
-        }
         return;
     }
 
@@ -215,41 +209,18 @@ void LLTexUnit::bindFast(LLTexture* texture)
     if (!mCurrTexture)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("MISSING TEXTURE");
-        if (gGL.mCurrTextureUnitIndex != mIndex)
-        {
-            glActiveTexture(GL_TEXTURE0 + mIndex);
-            gGL.mCurrTextureUnitIndex = mIndex;
-        }
         //if deleted, will re-generate it immediately
         texture->forceImmediateUpdate();
         gl_tex->forceUpdateBindStats();
         texture->bindDefaultImage(mIndex);
-        glBindTexture(sGLTextureType[target], mCurrTexture);
     }
-    else if (glBindTextureUnit && !gl_tex->mTexOptionsDirty)
-    {
-        glBindTextureUnit(static_cast<GLuint>(mIndex), mCurrTexture);
-    }
-    else
-    {
-        if (gGL.mCurrTextureUnitIndex != mIndex)
-        {
-            glActiveTexture(GL_TEXTURE0 + mIndex);
-            gGL.mCurrTextureUnitIndex = mIndex;
-        }
-        glBindTexture(sGLTextureType[target], mCurrTexture);
-    }
+    glBindTexture(sGLTextureType[target], mCurrTexture);
     mHasMipMaps = gl_tex->mHasMipMaps;
     if (gl_tex->mTexOptionsDirty)
     {
         gl_tex->mTexOptionsDirty = false;
         setTextureAddressModeFast(gl_tex->mAddressMode, target);
         setTextureFilteringOptionFast(gl_tex->mFilterOption, target);
-    }
-    if (mIndex >= 0 && mIndex < 32)
-    {
-        sLastBindFastTex[mIndex] = texture;
-        sLastBindFastName[mIndex] = mCurrTexture;
     }
 }
 
@@ -479,13 +450,14 @@ void LLTexUnit::unbind(eTextureType type)
 
 void LLTexUnit::unbindFast(eTextureType type)
 {
-    if (mCurrTexType == type && mCurrTexture != 0)
+    if (gGL.mCurrTextureUnitIndex != mIndex)
     {
-        if (gGL.mCurrTextureUnitIndex != mIndex)
-        {
-            glActiveTexture(GL_TEXTURE0 + mIndex);
-            gGL.mCurrTextureUnitIndex = mIndex;
-        }
+        glActiveTexture(GL_TEXTURE0 + mIndex);
+        gGL.mCurrTextureUnitIndex = mIndex;
+    }
+
+    if (mCurrTexType == type)
+    {
         mCurrTexture = 0;
 
         if (type == LLTexUnit::TT_TEXTURE)
@@ -525,6 +497,7 @@ void LLTexUnit::setTextureFilteringOption(LLTexUnit::eTextureFilterOptions optio
     if (mIndex < 0 || mCurrTexture == 0 || mCurrTexType == LLTexUnit::TT_MULTISAMPLE_TEXTURE) return;
 
     gGL.flush();
+    activate();
 
     setTextureFilteringOptionFast(option, mCurrTexType);
 }

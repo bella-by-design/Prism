@@ -1365,16 +1365,6 @@ bool LLGLManager::initGL()
         mVRAM = meminfo[0] / 1024;
         LL_INFOS("RenderInit") << "VRAM Detected (ATIMemInfo):" << mVRAM << LL_ENDL;
     }
-
-#ifdef LL_WINDOWS
-    // Reserve 1,536 MB VRAM headroom on >=6 GB GPUs for Windows DWM, FBOs, and VBOs
-    // so Firestorm's texture manager does not trigger WDDM PCIe VRAM paging stalls.
-    if (mVRAM >= 6144)
-    {
-        mVRAM -= 1536;
-        LL_INFOS("RenderInit") << "VRAM Budget (after Windows DWM/FBO headroom):" << mVRAM << LL_ENDL;
-    }
-#endif
     // <FS:Beq> stop doing this and trust the hardware detection
     // if (mVRAM < 256 && old_vram > 0)
     // {

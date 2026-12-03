@@ -308,10 +308,7 @@ void HttpService::threadRun(LLCoreInt::HttpThread * thread)
             // Determine whether to spin, sleep briefly or sleep for next request
             if (REQUEST_SLEEP != loop)
             {
-                const int sleep_ms = (req_loop == REQUEST_SLEEP && ready_loop == REQUEST_SLEEP)
-                    ? 8
-                    : HTTP_SERVICE_LOOP_SLEEP_NORMAL_MS;
-                ms_sleep(sleep_ms);
+                ms_sleep(HTTP_SERVICE_LOOP_SLEEP_NORMAL_MS);
             }
         }
         catch (const LLContinueError&)

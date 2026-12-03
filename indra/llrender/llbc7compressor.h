@@ -31,17 +31,25 @@ public:
         S32& out_mip_levels);
 
     // Downscales an existing BC7-compressed texture by copying lower mip levels
-    // directly into a fresh BC7 texture via glCopyImageSubData (zero decompression).
+    // directly into a caller-allocated BC7 texture via glCopyImageSubData (zero decompression).
     static bool downscaleBC7(
-        LLGLuint& tex_name,
-        S32 src_width,
-        S32 src_height,
+        LLGLuint src_tex_name,
+        LLGLuint dst_tex_name,
+        S32 src_mip_levels,
         S32 src_mip_start,
         S32 dst_width,
         S32 dst_height,
-        S32 dst_mip_levels);
+        bool generate_mips,
+        S32& out_dst_mip_levels);
 
     static void cleanupGL();
+
+    // Lightweight diagnostic counters (lock-free atomics)
+    static U64 getCompressCount();
+    static U64 getCompressErrorCount();
+    static U64 getDownscaleCount();
+    static U64 getDownscaleErrorCount();
+    static U32 getLastGLError();
 };
 
 #endif // LL_LLBC7COMPRESSOR_H

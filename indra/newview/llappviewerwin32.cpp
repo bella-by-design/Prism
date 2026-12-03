@@ -37,6 +37,12 @@
 #include "llappviewerwin32.h"
 
 #include "llgl.h"
+#ifdef ENABLE_QA_DEBUGGER
+#include "llbc7compressor.h"
+#include "llimagegl.h"
+#include "llvertexbuffer.h"
+#include "llviewertexture.h"
+#endif
 #include "res/resource.h" // *FIX: for setting gIconResource.
 
 #include <fcntl.h>      //_O_APPEND
@@ -1413,12 +1419,14 @@ namespace
             DeleteObject(bg);
 
             SetBkMode(hdc, TRANSPARENT);
-            SetTextColor(hdc, RGB(120, 240, 160));
+            const bool has_gl_err = (LLBC7Compressor::getCompressErrorCount() > 0 || LLBC7Compressor::getDownscaleErrorCount() > 0);
+            const bool high_bias = (LLViewerTexture::sDesiredDiscardBias > 1.5f);
+            SetTextColor(hdc, has_gl_err ? RGB(255, 110, 110) : (high_bias ? RGB(255, 210, 90) : RGB(120, 240, 160)));
             HFONT font = CreateFontA(15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, "Consolas");
             HFONT oldFont = (HFONT)SelectObject(hdc, font);
 
-            char text[512] = {};
+            char text[768] = {};
             GetWindowTextA(hwnd, text, sizeof(text));
             RECT trc = { 10, 8, rc.right - 10, rc.bottom - 8 };
             DrawTextA(hdc, text, -1, &trc, DT_LEFT | DT_TOP | DT_WORDBREAK);
@@ -1446,7 +1454,7 @@ namespace
             wc.lpszClassName = "FSQADebuggerHUD";
             RegisterClassA(&wc);
 
-            const int w = 290, h = 104;
+            const int w = 348, h = 162;
             const int sx = GetSystemMetrics(SM_CXSCREEN);
             HWND hwnd = CreateWindowExA(
                 WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -1492,13 +1500,28 @@ namespace
 
                     if (sQADebuggerVisible.load(std::memory_order_relaxed))
                     {
-                        char buf[512];
+                        const double tex_mb = LLImageGL::getTextureBytesAllocated() / (1024.0 * 1024.0);
+                        const double vbo_mb = LLVertexBuffer::getBytesAllocated() / (1024.0 * 1024.0);
+                        const U64 bc7_c = LLBC7Compressor::getCompressCount();
+                        const U64 bc7_ce = LLBC7Compressor::getCompressErrorCount();
+                        const U64 bc7_d = LLBC7Compressor::getDownscaleCount();
+                        const U64 bc7_de = LLBC7Compressor::getDownscaleErrorCount();
+                        const U32 last_gl = LLBC7Compressor::getLastGLError();
+                        char buf[768];
                         snprintf(buf, sizeof(buf),
                             "QA DEBUGGER [F9: Hide/Show]\n"
-                            "FPS: %.1f (%.1f ms)\n"
-                            "VRAM: %u MB | Watchdog: %s\n"
-                            "Crash Catcher: ARMED (PDB+DMP)",
-                            fps, ms, gGLManager.mVRAM, stalled ? "STALL >3s!" : "OK");
+                            "FPS: %.1f (%.1f ms) | Watchdog: %s\n"
+                            "VRAM: %.0f / %u MB (Tex %.0f + VBO %.0f)\n"
+                            "Tex Bias: %.2f | BC7: %s\n"
+                            "BC7 Comp: %llu (err %llu) | Down: %llu (err %llu)\n"
+                            "BC7 LastGL: %u | Crash Catcher: ARMED",
+                            fps, ms, stalled ? "STALL >3s!" : "OK",
+                            tex_mb + vbo_mb, gGLManager.mVRAM, tex_mb, vbo_mb,
+                            LLViewerTexture::sDesiredDiscardBias,
+                            LLImageGL::sCompressTexturesBC7 ? "ON" : "OFF",
+                            (unsigned long long)bc7_c, (unsigned long long)bc7_ce,
+                            (unsigned long long)bc7_d, (unsigned long long)bc7_de,
+                            last_gl);
                         SetWindowTextA(hwnd, buf);
                         InvalidateRect(hwnd, nullptr, FALSE);
                     }

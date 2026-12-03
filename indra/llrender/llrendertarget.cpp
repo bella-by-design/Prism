@@ -458,28 +458,21 @@ void LLRenderTarget::bindTarget()
         sCurFBO = mFBO;
     }
 
-    auto& drawbuf_cache = get_fbo_drawbuf_cache();
-    const S32 desired_count = static_cast<S32>(mTex.size());
-    auto it = drawbuf_cache.find(mFBO);
-    if (it == drawbuf_cache.end() || it->second != desired_count)
-    {
-        //setup multiple render targets
-        static const GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
-                                             GL_COLOR_ATTACHMENT1,
-                                             GL_COLOR_ATTACHMENT2,
-                                             GL_COLOR_ATTACHMENT3};
+    //setup multiple render targets
+    static const GLenum drawbuffers[] = {GL_COLOR_ATTACHMENT0,
+                                         GL_COLOR_ATTACHMENT1,
+                                         GL_COLOR_ATTACHMENT2,
+                                         GL_COLOR_ATTACHMENT3};
 
-        if (mTex.empty())
-        { //no color buffer to draw to
-            glDrawBuffer(GL_NONE);
-            glReadBuffer(GL_NONE);
-        }
-        else
-        {
-            glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
-            glReadBuffer(GL_COLOR_ATTACHMENT0);
-        }
-        drawbuf_cache[mFBO] = desired_count;
+    if (mTex.empty())
+    { //no color buffer to draw to
+        glDrawBuffer(GL_NONE);
+        glReadBuffer(GL_NONE);
+    }
+    else
+    {
+        glDrawBuffers(static_cast<GLsizei>(mTex.size()), drawbuffers);
+        glReadBuffer(GL_COLOR_ATTACHMENT0);
     }
     check_framebuffer_status();
 
@@ -568,8 +561,13 @@ void LLRenderTarget::flush()
     else
     {
         sBoundTarget = nullptr;
-        // Defer FBO 0 + viewport + GL_BACK restore until ensureBackbufferBound()
-        // so consecutive offscreen FBO passes transition directly FBO_A -> FBO_B.
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        sCurFBO = 0;
+        glViewport(gGLViewport[0], gGLViewport[1], gGLViewport[2], gGLViewport[3]);
+        sCurResX = gGLViewport[2];
+        sCurResY = gGLViewport[3];
+        glReadBuffer(GL_BACK);
+        glDrawBuffer(GL_BACK);
     }
 }
 

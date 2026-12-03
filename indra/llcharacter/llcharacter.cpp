@@ -511,31 +511,6 @@ void LLCharacter::addVisualParam(LLVisualParam *param)
 //-----------------------------------------------------------------------------
 void LLCharacter::updateVisualParams()
 {
-    if (!mAllVisualParamsDirty)
-    {
-        if (mDirtyVisualParams.empty())
-        {
-            return;
-        }
-        for (LLVisualParam* root : mDirtyVisualParams)
-        {
-            for (LLVisualParam* param = root; param; param = param->getNextParam())
-            {
-                if (param->isAnimating())
-                {
-                    continue;
-                }
-                const F32 effective_weight = (param->getSex() & mSex) ? param->getWeight() : param->getDefaultWeight();
-                if (effective_weight != param->getLastWeight())
-                {
-                    param->apply(mSex);
-                }
-            }
-        }
-        mDirtyVisualParams.clear();
-        return;
-    }
-
     mAllVisualParamsDirty = false;
     mDirtyVisualParams.clear();
     for (const auto& entry : mVisualParamIndexMap)

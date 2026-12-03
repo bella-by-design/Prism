@@ -14,6 +14,31 @@
 
 **Bella Firestorm** is an independent, experimental fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) focused on modernizing the OpenGL rendering pipeline, eliminating CPU/driver bottlenecks, and improving stability on modern desktop hardware (Second Life grid only, `-DOPENSIM:BOOL=OFF`).
 
+## Benchmarks & Test Hardware
+
+All benchmarks were captured in a heavy Second Life stress scene with **all graphics and rendering options maxed** (Ultra preset, Sun/Moon + Projector Shadows, SSAO, Reflection Probes, SMAA, Depth of Field, Glow, Transparent Water).
+
+### Test System
+
+| Component | Specification |
+| --- | --- |
+| **CPU** | AMD Ryzen 9 5900X (12-Core / 24-Thread) |
+| **GPU** | NVIDIA GeForce RTX 4060 (8 GB VRAM, OpenGL 4.6) |
+| **Memory** | 64 GB RAM |
+| **OS** | Windows 11 Pro (x64) |
+
+### Measured Results (Baseline vs. Bella Firestorm)
+
+| Metric | Stock Baseline | Bella Firestorm | Improvement |
+| --- | --- | --- | --- |
+| **Frame Rate (All-Max Stress Scene)** | 9–12 FPS | **52–56.1 FPS** | **~5× faster** |
+| **GPU Utilization** | CPU-bound | **92–100%** | Eliminated CPU/driver bottleneck |
+| **NVIDIA Driver CPU (`nvoglv64.dll`)** | 26.37 s | **19.72 s** | **-25%** driver CPU overhead |
+| **Detected VRAM** | 1,024 MB (fallback cap) | **8,188 MB** (`gpu_class: 4`) | Full 8 GB VRAM unlocked |
+| **`glBindFramebuffer` / frame** | 368 / frame | **75 / frame** | **-80%** FBO churn |
+| **`glCopyTexSubImage3D` / frame** | 77.6 / frame | **17.5 / frame** | **-77%** cubemap copy churn |
+| **`glClear` / frame** | 80.2 / frame | **24.2 / frame** | **-70%** redundant clears |
+
 ## Key Optimizations
 
 - **OpenGL 4.3 / 4.4 / 4.5 Pipeline Modernization**

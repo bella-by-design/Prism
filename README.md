@@ -1,36 +1,46 @@
-<img align="left" width="100" height="100" src="doc/firestorm_256.png" alt="Logo of Firestorm viewer"/>
+<p align="center">
+  <img width="160" src="doc/tlt_logo.png" alt="Bella Firestorm Logo"/>
+</p>
 
-**[Firestorm](https://www.firestormviewer.org) is a free client for 3D virtual worlds such as Second Life and various OpenSim worlds where users can create, connect and chat with others from around the world.**
+<h1 align="center">Bella Firestorm</h1>
 
-This repository contains the official source code for the Firestorm viewer.
+<p align="center">
+  A performance-focused Windows x64 fork of the Firestorm Second Life viewer, engineered for high frame rates at maximum graphics settings.
+</p>
 
-## Open Source
+---
 
-Firestorm is a third party viewer derived from the official [Second Life](https://github.com/secondlife/viewer) client. The client codebase has been open source since 2007 and is available under the LGPL license.
+## Overview
 
-## Download
+**Bella Firestorm** is an independent, experimental fork of [phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm) focused on modernizing the OpenGL rendering pipeline, eliminating CPU/driver bottlenecks, and improving stability on modern desktop hardware (Second Life grid only, `-DOPENSIM:BOOL=OFF`).
 
-Pre-built versions of the viewer releases for Windows, Mac and Linux can be downloaded from the [official website](https://www.firestormviewer.org/choose-your-platform/).
+## Key Optimizations
 
-## Build Instructions
+- **OpenGL 4.3 / 4.4 / 4.5 Pipeline Modernization**
+  - OpenGL 4.3 `ARB_vertex_attrib_binding` (`glVertexAttribFormat` / `glVertexAttribIFormat` / `glBindVertexBuffer`) with active-bit traversal to reduce per-draw vertex state churn.
+  - OpenGL 4.5 Direct State Access (`glBindTextureUnit`) and redundant-bind fast paths in `LLTexUnit::bindFast` / `unbindFast`.
+  - Persistently-mapped coherent `GL_DRAW_INDIRECT_BUFFER` (`glMultiDrawElementsIndirect`) ring buffers for batched opaque, untextured, material, and glTF draws.
+- **CPU & Render Pipeline Throughput**
+  - Parallelized opaque PBR/Material/Bump pass sorting and zero-sort shadow pass coalescing in `LLPipeline::postSort()`.
+  - Time-sliced hero reflection probe updates (1 cubemap face per frame with deferred radiance generation) and sub-pixel far-shadow cascade culling.
+  - Non-blocking `GL_QUERY_RESULT_NO_WAIT` occlusion query polling with 1-frame GPU latency.
+  - Accurate full-VRAM detection via `GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX` (preventing 1 GB fallback caps on modern GPUs).
+- **Deferred Shader Optimizations**
+  - Streamlined SSAO (`aoUtil.glsl`), bilateral shadow blur (`blurLightF.glsl`), PCF shadow sampling (`shadowUtil.glsl`), DoF (`postDeferredF.glsl`, `dofCombineF.glsl`), and reflection probe prefiltering (`radianceGenF.glsl`).
+- **Stability & Built-in Diagnostics**
+  - Fixed null-font crash in `LLScrollListText` / `LLFontGL` when opening Avatar Preferences.
+  - Built-in click-through **QA Debugger HUD** (`F9` to show/hide) displaying live FPS, frame time, VRAM usage, hang watchdog, and automatic `DbgHelp` stack trace + minidump capture on crash (`%APPDATA%\Firestorm_x64\logs\`).
 
-Build instructions for each operating system can be found using the links below and in the official [wiki](https://wiki.firestormviewer.org).
+## Building (Windows x64)
 
-- [Windows](doc/building_windows.md)
-- [Mac](doc/building_macos.md)
-- [Linux](doc/building_linux.md)
+1. Follow the standard Windows prerequisite setup in [doc/building_windows.md](doc/building_windows.md).
+2. Configure with Second Life grid mode (`-DOPENSIM:BOOL=OFF`) and build the `firestorm-bin` target using Visual Studio / Ninja:
+   ```powershell
+   cmake --build build-vc180-64 --target firestorm-bin
+   ```
 
-> [!NOTE]
-> We do not provide support for compiling the viewer or issues resulting from using a self-compiled viewer. However, there is a self-compilers group within Second Life that can be joined to ask questions related to compiling the viewer: [Firestorm Self Compilers](https://tinyurl.com/firestorm-self-compilers)
+## License & Upstream Attribution
 
-## Contribute
+This repository is derived from the open-source [Firestorm Viewer](https://github.com/FirestormViewer/phoenix-firestorm) and the [Second Life Viewer](https://github.com/secondlife/viewer), and is distributed under the **GNU Lesser General Public License v2.1 (LGPL-2.1)**.
 
-Help make Firestorm better! You can get involved with improvements by filing bugs and suggesting enhancements via [JIRA](https://jira.firestormviewer.org) or [creating pull requests](CONTRIBUTING.md).
-
-## Community Respect
-
-This section is guided by the [TPV Policy](https://secondlife.com/corporate/third-party-viewers) and the [Second Life Code of Conduct](https://github.com/secondlife/viewer?tab=coc-ov-file).
-
-Firestorm code is made available during ongoing development, with the **master** branch representing the current nightly build. Developers and self-compilers are encouraged to work on their own forks and contribute back via pull requests, as detailed in the [contributing guide](CONTRIBUTING.md).
-
-If you intend to use our code for your own viewer beyond personal use, please only use code from official release branches (for example, `Firestorm_7.1.13`), rather than from pre-release/preview or nightly builds.
+This is an unofficial community fork and is not affiliated with or supported by the Firestorm Viewer team or Linden Research, Inc.

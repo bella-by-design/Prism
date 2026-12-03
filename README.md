@@ -27,34 +27,21 @@ All benchmarks were captured in a heavy Second Life stress scene with **all grap
 | **Memory** | 64 GB RAM |
 | **OS** | Windows 11 Pro (x64) |
 
-### Measured Results (Stock Baseline → Bella Firestorm, 70-Avatar Sim)
+### Measured Results & Optimization Progression (Stock Baseline → 70-Avatar Sim)
 
-Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`** with **all graphics and rendering options maxed** (newest run in a live **70-avatar** Second Life region: `69` other avatars + `self`):
+Captured via **NVIDIA Nsight Systems**, **AMD uProf**, and **`nvidia-smi`** with **all graphics and rendering options maxed** (final benchmarks captured in a live **70-avatar** Second Life region: `69` other avatars + `self`):
 
-| Metric | Original Stock Baseline | Bella Firestorm (70 Avatars) | Improvement |
-| --- | --- | --- | --- |
-| **Average Frame Rate** | 9–12 FPS (`~91–111 ms`) | **56.5–60.0 FPS** (`16.7–17.7 ms`) | **~5×–6× faster** |
-| **Median / Peak FPS (70 Avatars)** | ~11 FPS | **57.8–60.2 FPS** median / **78.3–107.4 FPS** peak | Smooth 60 FPS target |
-| **Detected VRAM** | 1,024 MB (fallback cap) | **8,188 MB** (`gpu_class: 4`) | Full 8 GB VRAM unlocked |
-| **Active VRAM Usage (8 GB RTX 4060)** | ~7,450 MiB (oversubscribed) | **2,755–4,210 MiB** avg (`2,959–4,318 MiB` peak) | **-3.1 to -4.7 GB** saved (GPU Compute BC7) |
-| **NVIDIA Driver CPU (`nvoglv64.dll`, 15s uProf)** | 26.37 s | **3.10 s** | **-88%** driver CPU overhead |
-| **`glBindFramebuffer` / frame** | 368 / frame | **26.8 / frame** (`1.98 ms/F`) | **-92.7%** FBO churn |
-| **`glDrawBuffers` / frame** | 76.5 / frame | **1.0 / frame** (`0.01 ms/F`) | **-98.7%** draw-buffer churn |
-| **`glCopyTexSubImage3D` / frame** | 77.6 / frame | **0.7 / frame** (`0.01 ms/F`) | **-99.1%** cubemap copy churn |
-| **`glClear` / frame** | 80.2 / frame | **11.2 / frame** (`0.05 ms/F`) | **-86.0%** redundant clears |
-
-### Optimization Progression Spreadsheet (70-Avatar Sim, All-Max Graphics)
-
-| Stage | Avg FPS | Median (`p50`) | Peak (`min` frame) | Frame Time | VRAM (Avg / Peak) | Key Changes |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| **Baseline (Portable Build)** | ~11.00 | — | — | ~90.9 ms | ~7,450 MiB (oversubscribed) | Initial crowded-sim bottleneck |
-| **Phases 0–4 (GL State, MDI, Keyframe/Avatar/Particle)** | 22.00 | — | — | 45.5 ms | ~6,850–7,450 MiB | Lazy FBO 0, cached `glDrawBuffers`, rigged MDI & shadow coalescing, `RotationCurve` `-73%` |
-| **CPU uProf Fixes (Part 1)** | 22.62 | — | — | 44.2 ms | ~6,850–7,450 MiB | `LLPoseBlender` `-63%`, `updateVisualParams` `-75%+`, `calcPixelArea` `-39%` |
-| **GPU Compute BC7 (Part 2)** | 31.04 | — | — | 32.2 ms | 4,792 / 5,347 MiB | Real-time OpenGL 4.3 GPU Compute BC7 Mode-6 compression (`RenderCompressTexturesBC7`) |
-| **60 FPS Wave 1–2 (Top-10 uProf + 8-Frame Schedule)** | 37.16 | 38.8 | 71.2 | 26.9 ms | 5,320 / 5,452 MiB | `O(N)` `updateMovedList`, branchless `updatePickMask`, `mUUIDHashMap`, `mActiveJoints`, `O(1)` `drawChildren`, BC7 ring buffer |
-| **60 FPS Wave 3 (`uprof_v2` Follow-Up)** | 47.77 | 51.5 | 74.2 | 20.9 ms | 4,781 / 4,964 MiB | Zero-copy inline `analyzeAlpha`, size-keyed `glTexStorage2D` + PBO BC7 staging, `LLPhysicsMotion` deadzone, crowd avatar cadence |
-| **60 FPS Wave 4 (16-Frame Schedule + SSR)** | 55.45 | 57.1 | 77.9 | 18.0 ms | 4,282 / 4,535 MiB | World-space-locked 16-frame shadow/probe schedule, motion-aware SSR copy, alternating fetch/create |
-| **Final (Per-Camera Occlusion Throttle)** | **56.47–59.97** | **57.8–60.2** | **78.3–107.4** | **16.68–17.71 ms** | **2,755–4,210 / 2,959–4,318 MiB** | Per-camera temporal occlusion query throttling; **5.1×–5.45×** FPS over baseline, **-3.1 to -4.7 GB** VRAM |
+| Stage / Build | Avg FPS | Median / Peak FPS | Frame Time | VRAM (Detected / Active) | Driver CPU (`nvoglv64.dll`) | GL Churn (`FBO` / `DrawBuf` / `CubeCopy` / `Clear` per F) | Key Changes |
+| --- | ---: | ---: | ---: | --- | ---: | --- | --- |
+| **Original Stock Baseline** | 9–12 | ~11 / — | ~91–111 ms | 1,024 MB cap / ~7,450 MiB | 26.37 s | 368 / 76.5 / 77.6 / 80.2 | Unmodified baseline |
+| **Portable Baseline (70 Avatars)** | ~11.00 | ~11.0 / — | ~90.9 ms | 8,188 MB / ~7,450 MiB | — | 76.5 / 76.5 / 17.5 / 24.2 | Initial 70-avatar crowded sim |
+| **Phases 0–4 (GL State & MDI)** | 22.00 | — | 45.5 ms | 8,188 MB / ~6,850–7,450 MiB | — | 39.6 / 2.6 / — / — | Lazy FBO 0, cached `glDrawBuffers`, rigged MDI & shadow coalescing, `RotationCurve` `-73%` |
+| **CPU uProf Fixes (Part 1)** | 22.62 | — | 44.2 ms | 8,188 MB / ~6,850–7,450 MiB | — | — | `LLPoseBlender` `-63%`, `updateVisualParams` `-75%+`, `calcPixelArea` `-39%` |
+| **GPU Compute BC7 (Part 2)** | 31.04 | — | 32.2 ms | 8,188 MB / 4,792 avg (`5,347` peak) | 5.54 s | 39.8 / 1.8 / 5.5 / 15.2 | OpenGL 4.3 GPU Compute BC7 Mode-6 compression (`RenderCompressTexturesBC7`) |
+| **60 FPS Wave 1–2 (Top-10 uProf)** | 37.16 | 38.8 / 71.2 | 26.9 ms | 8,188 MB / 5,320 avg (`5,452` peak) | — | 33.3 / 1.3 / 3.2 / 12.7 | `O(N)` `updateMovedList`, branchless `updatePickMask`, `mUUIDHashMap`, `mActiveJoints`, `O(1)` `drawChildren`, BC7 ring buffer |
+| **60 FPS Wave 3 (`uprof_v2`)** | 47.77 | 51.5 / 74.2 | 20.9 ms | 8,188 MB / 4,781 avg (`4,964` peak) | 3.10 s | 29.0 / 1.1 / 1.4 / 11.9 | Inline `analyzeAlpha`, size-keyed `glTexStorage2D` + PBO BC7 staging, `LLPhysicsMotion` deadzone, crowd avatar cadence |
+| **60 FPS Wave 4 (16-Frame Schedule)** | 55.45 | 57.1 / 77.9 | 18.0 ms | 8,188 MB / 4,282 avg (`4,535` peak) | — | 26.8 / 1.1 / 0.7 / 11.3 | World-space-locked 16-frame shadow/probe schedule, motion-aware SSR copy, alternating fetch/create |
+| **Final (`Bella Firestorm`, 70 Avatars)** | **56.47–59.97** | **57.8–60.2 / 78.3–107.4** | **16.68–17.71 ms** | **8,188 MB / 2,755–4,210 avg (`2,959–4,318` peak)** | **3.10 s (`-88%`)** | **26.8 / 1.0 / 0.7 / 11.2** | Per-camera temporal occlusion throttle (**~5.1×–5.5× FPS**, **-3.1 to -4.7 GB VRAM**, **-86% to -99% GL churn**) |
 
 ## Key Optimizations
 

@@ -1281,7 +1281,7 @@ namespace
         char appdata[MAX_PATH] = {};
         if (GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH) > 0)
         {
-            return std::string(appdata) + "\\Firestorm_x64\\logs";
+            return std::string(appdata) + "\\BellaFirestorm_x64\\logs";
         }
         return ".";
     }
@@ -1399,6 +1399,7 @@ namespace
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
+#ifdef ENABLE_QA_DEBUGGER
     static LRESULT CALLBACK qa_hud_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     {
         if (msg == WM_PAINT)
@@ -1429,12 +1430,14 @@ namespace
         }
         return DefWindowProcA(hwnd, msg, wParam, lParam);
     }
+#endif
 
     static void qa_debugger_start()
     {
         if (sQADebuggerRunning.exchange(true)) return;
         AddVectoredExceptionHandler(1, qa_vectored_exception_handler);
 
+#ifdef ENABLE_QA_DEBUGGER
         std::thread([]()
         {
             WNDCLASSA wc{};
@@ -1506,6 +1509,7 @@ namespace
             }
             DestroyWindow(hwnd);
         }).detach();
+#endif
     }
 }
 

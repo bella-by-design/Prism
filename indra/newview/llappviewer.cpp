@@ -812,9 +812,9 @@ LLAppViewer::LLAppViewer()
     // <FS:ND> Init our custom directories, not from SecondLife
     // gDirUtilp->initAppDirs("SecondLife");
 #if ADDRESS_SIZE == 64
-    gDirUtilp->initAppDirs(APP_NAME + "_x64");
+    gDirUtilp->initAppDirs("BellaFirestorm_x64");
 #else
-    gDirUtilp->initAppDirs(APP_NAME);
+    gDirUtilp->initAppDirs("BellaFirestorm");
 #endif
     // </FS:ND>
 

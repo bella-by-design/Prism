@@ -674,6 +674,9 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 
             LLSpatialGroup::drawmap_elem_t& draw_info = rigged ? group->mDrawMap[LLRenderPass::PASS_ALPHA_RIGGED] : group->mDrawMap[LLRenderPass::PASS_ALPHA];
 
+            U32 last_blend_src = 0xFFFFFFFF;
+            U32 last_blend_dst = 0xFFFFFFFF;
+
             for (LLSpatialGroup::drawmap_elem_t::iterator k = draw_info.begin(); k != draw_info.end(); ++k)
             {
                 LLDrawInfo& params = **k;
@@ -799,7 +802,12 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                 bool tex_setup = TexSetup(&params, (mat != nullptr));
 
                 {
-                    gGL.blendFunc((LLRender::eBlendFactor) params.mBlendFuncSrc, (LLRender::eBlendFactor) params.mBlendFuncDst, mAlphaSFactor, mAlphaDFactor);
+                    if (params.mBlendFuncSrc != last_blend_src || params.mBlendFuncDst != last_blend_dst)
+                    {
+                        gGL.blendFunc((LLRender::eBlendFactor) params.mBlendFuncSrc, (LLRender::eBlendFactor) params.mBlendFuncDst, mAlphaSFactor, mAlphaDFactor);
+                        last_blend_src = params.mBlendFuncSrc;
+                        last_blend_dst = params.mBlendFuncDst;
+                    }
 
                     bool reset_minimum_alpha = false;
                     if (!LLPipeline::sImpostorRender &&

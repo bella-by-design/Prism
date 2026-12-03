@@ -2802,7 +2802,7 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
             sLastDistCamAt = cur_at;
             sLastDistCamFrame = gFrameCount;
         }
-        if (sCamMovedThisFrame || group->mRadius <= 0.f || (gFrameCount & 3) == 0)
+        if (sCamMovedThisFrame || group->mRadius <= 0.f || (gFrameCount & 31) == 0)
         {
             group->updateDistance(camera);
         }

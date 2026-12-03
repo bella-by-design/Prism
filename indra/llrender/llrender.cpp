@@ -189,7 +189,6 @@ void LLTexUnit::disable(void)
 void LLTexUnit::bindFast(LLTexture* texture)
 {
     LLImageGL* gl_tex = texture->getGLTexture();
-    texture->setActive();
     const U32 tex_name = gl_tex->getTexName();
     const eTextureType target = gl_tex->getTarget();
 
@@ -197,6 +196,8 @@ void LLTexUnit::bindFast(LLTexture* texture)
     {
         return;
     }
+
+    texture->setActive();
 
     mCurrTexture = tex_name;
     mCurrTexType = target;

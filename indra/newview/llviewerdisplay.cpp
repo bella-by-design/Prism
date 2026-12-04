@@ -268,26 +268,34 @@ void display_update_camera()
 // Write some stats to LL_INFOS()
 namespace
 {
-    bool is_asset_load_burst()
+    // 0 = steady state, 1 = visible world fast-rez (smooth FPS), 2 = teleport overlay hidden (full burst)
+    int get_asset_load_stage()
     {
         static const LLViewerRegion* sLastRegion = nullptr;
         static LLFrameTimer sBurstTimer;
         static bool sTimerInitialized = false;
 
         const LLViewerRegion* cur_region = gAgent.getRegion();
-        if (!sTimerInitialized || cur_region != sLastRegion || gTeleportDisplay || gAgent.getTeleportState() == LLAgent::TELEPORT_ARRIVING)
+        if (gTeleportDisplay || gAgent.getTeleportState() == LLAgent::TELEPORT_ARRIVING)
         {
             sLastRegion = cur_region;
             sBurstTimer.reset();
             sTimerInitialized = true;
-            return true;
+            return 2;
         }
-        if (sBurstTimer.getElapsedTimeF32() < 20.f)
+        if (!sTimerInitialized || cur_region != sLastRegion)
         {
-            return true;
+            sLastRegion = cur_region;
+            sBurstTimer.reset();
+            sTimerInitialized = true;
+            return 1;
+        }
+        if (sBurstTimer.getElapsedTimeF32() < 15.f)
+        {
+            return 1;
         }
         LLTextureFetch* fetcher = LLAppViewer::getTextureFetch();
-        return (fetcher && fetcher->getNumRequests() > 96);
+        return (fetcher && fetcher->getNumRequests() > 96) ? 1 : 0;
     }
 }
 
@@ -605,11 +613,20 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("List");
-                const bool burst = is_asset_load_burst();
-                F32 max_image_decode_time = (burst ? 0.250f : 0.050f) * gFrameIntervalSeconds.value();
-                max_image_decode_time     = burst
-                    ? llclamp(max_image_decode_time, 0.008f, 0.016f)
-                    : llclamp(max_image_decode_time, 0.002f, 0.005f);
+                const int stage = get_asset_load_stage();
+                F32 max_image_decode_time;
+                if (stage == 2)
+                {
+                    max_image_decode_time = llclamp(0.250f * gFrameIntervalSeconds.value(), 0.010f, 0.016f);
+                }
+                else if (stage == 1)
+                {
+                    max_image_decode_time = llclamp(0.120f * gFrameIntervalSeconds.value(), 0.004f, 0.007f);
+                }
+                else
+                {
+                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.002f, 0.005f);
+                }
                 gTextureList.updateImages(max_image_decode_time);
             }
 
@@ -912,10 +929,12 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Update Geom");
-            const bool burst = is_asset_load_burst();
-            const F32 max_geom_update_time = burst
-                ? llclamp(0.200f * gFrameIntervalSeconds.value(), 0.004f, 0.012f)
-                : (0.005f * 10.f * gFrameIntervalSeconds.value()); // 50 ms/second steady-state
+            const int stage = get_asset_load_stage();
+            const F32 max_geom_update_time = (stage == 2)
+                ? llclamp(0.200f * gFrameIntervalSeconds.value(), 0.006f, 0.012f)
+                : ((stage == 1)
+                    ? llclamp(0.100f * gFrameIntervalSeconds.value(), 0.002f, 0.004f)
+                    : (0.005f * 10.f * gFrameIntervalSeconds.value()));
             gPipeline.createObjects(max_geom_update_time);
             gPipeline.processPartitionQ();
             gPipeline.updateGeom(max_geom_update_time);
@@ -1023,11 +1042,20 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("List");
-                const bool burst = is_asset_load_burst();
-                F32 max_image_decode_time = (burst ? 0.250f : 0.050f) * gFrameIntervalSeconds.value();
-                max_image_decode_time = burst
-                    ? llclamp(max_image_decode_time, 0.008f, 0.016f)
-                    : llclamp(max_image_decode_time, 0.002f, 0.005f);
+                const int stage = get_asset_load_stage();
+                F32 max_image_decode_time;
+                if (stage == 2)
+                {
+                    max_image_decode_time = llclamp(0.250f * gFrameIntervalSeconds.value(), 0.010f, 0.016f);
+                }
+                else if (stage == 1)
+                {
+                    max_image_decode_time = llclamp(0.120f * gFrameIntervalSeconds.value(), 0.004f, 0.007f);
+                }
+                else
+                {
+                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.002f, 0.005f);
+                }
                 gTextureList.updateImages(max_image_decode_time);
             }
 

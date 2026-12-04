@@ -361,9 +361,9 @@ const S32 REQUEST_LOW_WATER_MAX = 75;
 // </FS:Ansariel> [UDP Assets]
 
 constexpr S32 REQUEST2_HIGH_WATER_MIN = 32;                 // Limits for GetMesh2 regions
-constexpr S32 REQUEST2_HIGH_WATER_MAX = 100;
+constexpr S32 REQUEST2_HIGH_WATER_MAX = 200;
 constexpr S32 REQUEST2_LOW_WATER_MIN = 16;
-constexpr S32 REQUEST2_LOW_WATER_MAX = 50;
+constexpr S32 REQUEST2_LOW_WATER_MAX = 100;
 
 constexpr U32 LARGE_MESH_FETCH_THRESHOLD = 1U << 21;        // Size at which requests goes to narrow/slow queue
 constexpr long SMALL_MESH_XFER_TIMEOUT = 120L;              // Seconds to complete xfer, small mesh downloads
@@ -392,7 +392,7 @@ constexpr S32 MAX_MESH_VERSION = 999;
 
 //<FS:TS> FIRE-11451: Cap concurrent mesh requests at a sane value
 const U32 MESH_CONCURRENT_REQUEST_LIMIT = 64;  // upper limit
-const U32 MESH2_CONCURRENT_REQUEST_LIMIT = 32;  // upper limit
+const U32 MESH2_CONCURRENT_REQUEST_LIMIT = 64;  // upper limit
 //</FS:TS> FIRE-11451
 
 U32 LLMeshRepository::sBytesReceived = 0;

@@ -61,6 +61,7 @@
 #include "llselectmgr.h"
 #include "llsky.h"
 #include "llspatialpartition.h"
+#include "lltexturefetch.h"
 #include "llstartup.h"
 #include "llstartup.h"
 #include "lltooldraganddrop.h"
@@ -81,6 +82,7 @@
 #include "llviewershadermgr.h"
 #include "llviewertexturelist.h"
 #include "llviewerwindow.h"
+#include "llprismautohide.h"
 #include "llvoavatarself.h"
 #include "llvograss.h"
 #include "llworld.h"
@@ -264,6 +266,31 @@ void display_update_camera()
 }
 
 // Write some stats to LL_INFOS()
+namespace
+{
+    bool is_asset_load_burst()
+    {
+        static const LLViewerRegion* sLastRegion = nullptr;
+        static LLFrameTimer sBurstTimer;
+        static bool sTimerInitialized = false;
+
+        const LLViewerRegion* cur_region = gAgent.getRegion();
+        if (!sTimerInitialized || cur_region != sLastRegion || gTeleportDisplay || gAgent.getTeleportState() == LLAgent::TELEPORT_ARRIVING)
+        {
+            sLastRegion = cur_region;
+            sBurstTimer.reset();
+            sTimerInitialized = true;
+            return true;
+        }
+        if (sBurstTimer.getElapsedTimeF32() < 20.f)
+        {
+            return true;
+        }
+        LLTextureFetch* fetcher = LLAppViewer::getTextureFetch();
+        return (fetcher && fetcher->getNumRequests() > 96);
+    }
+}
+
 void display_stats()
 {
     LL_PROFILE_ZONE_SCOPED;
@@ -578,8 +605,11 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("List");
-                F32 max_image_decode_time = 0.050f * gFrameIntervalSeconds.value();          // 50 ms/second decode time
-                max_image_decode_time     = llclamp(max_image_decode_time, 0.002f, 0.005f);  // min 2ms/frame, max 5ms/frame)
+                const bool burst = is_asset_load_burst();
+                F32 max_image_decode_time = (burst ? 0.250f : 0.050f) * gFrameIntervalSeconds.value();
+                max_image_decode_time     = burst
+                    ? llclamp(max_image_decode_time, 0.008f, 0.016f)
+                    : llclamp(max_image_decode_time, 0.002f, 0.005f);
                 gTextureList.updateImages(max_image_decode_time);
             }
 
@@ -882,7 +912,10 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Update Geom");
-            const F32 max_geom_update_time = 0.005f*10.f*gFrameIntervalSeconds.value(); // 50 ms/second update time
+            const bool burst = is_asset_load_burst();
+            const F32 max_geom_update_time = burst
+                ? llclamp(0.200f * gFrameIntervalSeconds.value(), 0.004f, 0.012f)
+                : (0.005f * 10.f * gFrameIntervalSeconds.value()); // 50 ms/second steady-state
             gPipeline.createObjects(max_geom_update_time);
             gPipeline.processPartitionQ();
             gPipeline.updateGeom(max_geom_update_time);
@@ -990,8 +1023,11 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("List");
-                F32 max_image_decode_time = 0.050f*gFrameIntervalSeconds.value(); // 50 ms/second decode time
-                max_image_decode_time = llclamp(max_image_decode_time, 0.002f, 0.005f ); // min 2ms/frame, max 5ms/frame)
+                const bool burst = is_asset_load_burst();
+                F32 max_image_decode_time = (burst ? 0.250f : 0.050f) * gFrameIntervalSeconds.value();
+                max_image_decode_time = burst
+                    ? llclamp(max_image_decode_time, 0.008f, 0.016f)
+                    : llclamp(max_image_decode_time, 0.002f, 0.005f);
                 gTextureList.updateImages(max_image_decode_time);
             }
 
@@ -1570,6 +1606,14 @@ bool get_hud_matrices(const LLRect& screen_region, glm::mat4 &proj, glm::mat4&mo
                 0.f));
         mat = glm::scale(mat, glm::vec3(scale_x, scale_y, 1.f));
         proj *= mat;
+
+        F32 hud_slide_dx = 0.f;
+        F32 hud_slide_dy = 0.f;
+        PrismAutoHide::getHUDSlideOffset(aspect_ratio, hud_slide_dx, hud_slide_dy);
+        if (hud_slide_dx != 0.f || hud_slide_dy != 0.f)
+        {
+            proj = glm::translate(proj, glm::vec3(hud_slide_dx, hud_slide_dy, 0.f));
+        }
 
         glm::mat4 tmp_model = glm::make_mat4(OGL_TO_CFR_ROTATION);
         mat = glm::identity<glm::mat4>();

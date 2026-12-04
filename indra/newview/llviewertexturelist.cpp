@@ -887,7 +887,8 @@ void LLViewerTextureList::updateImages(F32 max_time)
     //handle results from decode threads
     updateImagesCreateTextures(remaining_time);
 
-    bool didone = false;
+    S32 callbacks_done = 0;
+    constexpr S32 MAX_CALLBACKS_PER_FRAME = 16;
     for (image_list_t::iterator iter = mCallbackList.begin();
         iter != mCallbackList.end(); )
     {
@@ -896,12 +897,18 @@ void LLViewerTextureList::updateImages(F32 max_time)
         if (!image->getUrl().empty())
         {
             // Do stuff to handle callbacks, update priorities, etc.
-            didone = image->doLoadedCallbacks();
+            if (image->doLoadedCallbacks())
+            {
+                ++callbacks_done;
+            }
         }
-        else if (!didone)
+        else if (callbacks_done < MAX_CALLBACKS_PER_FRAME)
         {
             // Do stuff to handle callbacks, update priorities, etc.
-            didone = image->doLoadedCallbacks();
+            if (image->doLoadedCallbacks())
+            {
+                ++callbacks_done;
+            }
         }
     }
 

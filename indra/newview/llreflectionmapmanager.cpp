@@ -786,6 +786,13 @@ void LLReflectionMapManager::doProbeUpdate()
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DISPLAY;
     llassert(mUpdatingProbe != nullptr);
 
+    // Avoid microstutters: never stack background re-renders of already-complete probes
+    // onto even frames (planar mirror frames) or immediately after a slow frame (>20ms).
+    if (mUpdatingProbe->mComplete && (((gFrameCount & 1u) == 0u) || gFrameTimeSeconds > 0.020f))
+    {
+        return;
+    }
+
     updateProbeFace(mUpdatingProbe, mUpdatingFace);
 
     bool debug_updates = gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_PROBE_UPDATES) && mUpdatingProbe->mViewerObject;

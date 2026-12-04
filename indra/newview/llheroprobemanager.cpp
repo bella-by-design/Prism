@@ -300,17 +300,28 @@ void LLHeroProbeManager::renderProbes()
         }
 
         // Pace Ultra (rate == 1) planar mirror updates to every 2nd frame (30+Hz) when stationary
-        // or whenever frame time exceeds 15ms (<66 FPS), so camera movement stays smooth at 60+ FPS.
+        // or when smoothed frame time indicates GPU load (with hysteresis to prevent frame-time oscillation).
         static LLVector3 sLastMirrorCamOrig(0.f, 0.f, 0.f);
         static LLVector3 sLastMirrorCamAt(0.f, 0.f, 0.f);
         static bool sLastMirrorCamInit = false;
+        static F32 sSmoothedFrameDt = 0.016f;
+        static bool sMirrorPacedByLoad = false;
+        sSmoothedFrameDt = sSmoothedFrameDt * 0.9f + llclamp(static_cast<F32>(gFrameTimeSeconds), 0.001f, 0.1f) * 0.1f;
+        if (!sMirrorPacedByLoad && sSmoothedFrameDt > 0.0155f)
+        {
+            sMirrorPacedByLoad = true;
+        }
+        else if (sMirrorPacedByLoad && sSmoothedFrameDt < 0.0125f)
+        {
+            sMirrorPacedByLoad = false;
+        }
         const LLViewerCamera& cur_cam = LLViewerCamera::instance();
         const LLVector3 cam_orig = cur_cam.getOrigin();
         const LLVector3 cam_at = cur_cam.getAtAxis();
         const bool cam_moved = !sLastMirrorCamInit
             || dist_vec_squared(cam_orig, sLastMirrorCamOrig) > 0.0001f
             || dist_vec_squared(cam_at, sLastMirrorCamAt) > 0.00001f;
-        const U32 eff_rate = (rate == 1 && (!cam_moved || gFrameTimeSeconds > 0.015f)) ? 2u : static_cast<U32>(rate);
+        const U32 eff_rate = (rate == 1 && (!cam_moved || sMirrorPacedByLoad)) ? 2u : static_cast<U32>(rate);
 
         const bool should_render = (!mPlanarValid) || ((gFrameCount % eff_rate) == 0);
         if (should_render && !mProbes.empty() && !mProbes[0].isNull())

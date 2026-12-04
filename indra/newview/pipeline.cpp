@@ -11721,27 +11721,33 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             }
         }
         else
-        // Collision-free 16-frame shadow schedule (100% world-space locked via inv_view reprojection):
-        //   Cascade 0: every frame (full rate near shadows)
-        //   Cascade 1: even frames (frame & 1 == 0) stationary, immediate every frame on camera move
-        //   Cascade 2: frame & 7 == 3 stationary, immediate on camera move (never collides with C1 or C3)
-        //   Cascade 3: frame & 15 == 9 stationary, immediate on camera move (never collides with C1 or C2)
-        //   Cube snapshot: 1 cascade covers probe draw distance
-        for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
-            if (!gCubeSnapshot && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
+            // Collision-free staggered shadow schedule (100% world-space locked via inv_view reprojection):
+            //   Cascade 0: every frame (full rate near shadows)
+            //   Cascades 1/2/3: per-cascade distance thresholds + max ONE far cascade updated per frame
+            //   while walking so Cascades 1+2+3 never collide in a single frame and cause microstutters.
+            //   Cube snapshot: 1 cascade covers probe draw distance
+            bool updated_far_cascade_this_frame = false;
+            const F32 cascade_dist_sq[4] = { 0.f, 16.f, 144.f, 900.f }; // 0m, 4m, 12m, 30m
+            for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
+        {
+            if (!gCubeSnapshot && j > 0 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
             {
-                const bool cam_jumped = (dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]) > 0.25f)
-                    || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.02f);
-                const bool skip_cascade = !cam_jumped && (
-                    (j == 1 && (gFrameCount & 3u) != 0u)
-                    || (j == 2 && (gFrameCount & 7u) != 2u)
-                    || (j == 3 && (gFrameCount & 15u) != 6u));
-                if (skip_cascade)
+                const F32 moved_sq = dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]);
+                const bool teleport_jump = (moved_sq > 4096.f); // > 64m instant jump
+                const bool needs_move_refresh = (moved_sq > cascade_dist_sq[j])
+                    || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.15f);
+                const bool scheduled_slot =
+                    (j == 1 && (gFrameCount & 3u) == 0u)
+                    || (j == 2 && (gFrameCount & 7u) == 2u)
+                    || (j == 3 && (gFrameCount & 15u) == 6u);
+                const bool should_update = teleport_jump || (!updated_far_cascade_this_frame && (needs_move_refresh || scheduled_slot));
+                if (!should_update)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
                     continue;
                 }
+                updated_far_cascade_this_frame = true;
             }
             if (!gCubeSnapshot)
             {
@@ -12118,6 +12124,7 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             {
                 mShadowCamera[j+4] = shadow_cam;
             }
+        }
         }
     }
 

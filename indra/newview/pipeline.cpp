@@ -246,6 +246,7 @@ F32 LLPipeline::RenderScreenSpaceReflectionAdaptiveStepMultiplier;
 S32 LLPipeline::RenderScreenSpaceReflectionGlossySamples;
 S32 LLPipeline::RenderBufferVisualization;
 bool LLPipeline::RenderMirrors;
+bool LLPipeline::sPhotoStudioCapture = false;
 S32 LLPipeline::RenderHeroProbeUpdateRate;
 S32 LLPipeline::RenderHeroProbeConservativeUpdateMultiplier;
 bool LLPipeline::RenderAvatarCloth;
@@ -952,8 +953,10 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
             mHeroProbeManager.initReflectionMaps();
             // Match main viewport aspect ratio and cap planar mirror width to 2/3 viewport width
             // (wall mirrors never fill 100% of the screen; 2/3 linear res cuts mirror fill-rate by 2.25x).
+            // During Photo Studio capture, allow full viewport width for maximum mirror sharpness.
             const F32 aspect = (resY > 0) ? llclamp(static_cast<F32>(resX) / static_cast<F32>(resY), 0.5f, 4.f) : 1.f;
-            U32 hero_w = llmin(mHeroProbeManager.mProbeResolution, llmax(256u, (resX * 2u) / 3u)) & ~1u;
+            const U32 max_hero_w = sPhotoStudioCapture ? llmax(256u, resX) : llmax(256u, (resX * 2u) / 3u);
+            U32 hero_w = llmin(mHeroProbeManager.mProbeResolution, max_hero_w) & ~1u;
             U32 hero_h = hero_w;
             if (aspect > 1.f)
             {

@@ -310,7 +310,9 @@ void LLHeroProbeManager::renderProbes()
         const bool cam_moved = !sLastMirrorCamInit
             || dist_vec_squared(cam_orig, sLastMirrorCamOrig) > 0.0001f
             || dist_vec_squared(cam_at, sLastMirrorCamAt) > 0.00001f;
-        const U32 eff_rate = (rate == 1 && (!cam_moved || gFrameTimeSeconds > 0.015f)) ? 2u : static_cast<U32>(rate);
+        const U32 eff_rate = LLPipeline::sPhotoStudioCapture
+            ? 1u
+            : ((rate == 1 && (!cam_moved || gFrameTimeSeconds > 0.015f)) ? 2u : static_cast<U32>(rate));
 
         const bool should_render = (!mPlanarValid) || ((gFrameCount % eff_rate) == 0);
         if (should_render && !mProbes.empty() && !mProbes[0].isNull())

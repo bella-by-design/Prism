@@ -63,6 +63,9 @@
 #include "llviewerstats.h"
 #include "llviewerwindow.h"
 #include "llappviewer.h"
+#include "llcallbacklist.h"
+#include "pipeline.h"
+#include "fscommon.h"
 #include "lluploaddialog.h"
 #include "lltrans.h"
 #include "llfloaterbuycurrency.h"
@@ -1210,6 +1213,174 @@ class LLFileTakeSnapshotToDisk : public view_listener_t
     }
 };
 
+namespace
+{
+    struct FSPhotoStudioState
+    {
+        bool active = false;
+        U32  capture_frame = 0;
+
+        F32  orig_vol_lod = 2.f;
+        F32  orig_av_lod = 1.f;
+        F32  orig_terr_lod = 2.f;
+        F32  orig_tree_lod = 1.f;
+        U32  orig_max_non_impostors = 12u;
+        S32  orig_shadow_detail = 1;
+        bool orig_mirrors = false;
+        S32  orig_hero_rate = 1;
+        bool orig_ssr = false;
+        U32  orig_fsaa_type = 0u;
+        U32  orig_fsaa_samples = 0u;
+        S32  orig_nametag_mode = 1;
+
+        void restore()
+        {
+            if (!active)
+            {
+                return;
+            }
+            active = false;
+            LLPipeline::sPhotoStudioCapture = false;
+            gIdleCallbacks.deleteFunction(&FSPhotoStudioState::onIdleTick, this);
+
+            gSavedSettings.setF32("RenderVolumeLODFactor", orig_vol_lod);
+            gSavedSettings.setF32("RenderAvatarLODFactor", orig_av_lod);
+            gSavedSettings.setF32("RenderTerrainLODFactor", orig_terr_lod);
+            gSavedSettings.setF32("RenderTreeLODFactor", orig_tree_lod);
+            gSavedSettings.setU32("RenderAvatarMaxNonImpostors", orig_max_non_impostors);
+            gSavedSettings.setS32("RenderShadowDetail", orig_shadow_detail);
+            gSavedSettings.setBOOL("RenderMirrors", orig_mirrors);
+            gSavedSettings.setS32("RenderHeroProbeUpdateRate", orig_hero_rate);
+            gSavedSettings.setBOOL("RenderScreenSpaceReflections", orig_ssr);
+            gSavedSettings.setU32("RenderFSAAType", orig_fsaa_type);
+            gSavedSettings.setU32("RenderFSAASamples", orig_fsaa_samples);
+            gSavedSettings.setS32("AvatarNameTagMode", orig_nametag_mode);
+        }
+
+        void start()
+        {
+            if (active || !gViewerWindow || gDisconnected)
+            {
+                return;
+            }
+
+            orig_vol_lod            = gSavedSettings.getF32("RenderVolumeLODFactor");
+            orig_av_lod             = gSavedSettings.getF32("RenderAvatarLODFactor");
+            orig_terr_lod           = gSavedSettings.getF32("RenderTerrainLODFactor");
+            orig_tree_lod           = gSavedSettings.getF32("RenderTreeLODFactor");
+            orig_max_non_impostors  = gSavedSettings.getU32("RenderAvatarMaxNonImpostors");
+            orig_shadow_detail      = gSavedSettings.getS32("RenderShadowDetail");
+            orig_mirrors            = gSavedSettings.getBOOL("RenderMirrors");
+            orig_hero_rate          = gSavedSettings.getS32("RenderHeroProbeUpdateRate");
+            orig_ssr                = gSavedSettings.getBOOL("RenderScreenSpaceReflections");
+            orig_fsaa_type          = gSavedSettings.getU32("RenderFSAAType");
+            orig_fsaa_samples       = gSavedSettings.getU32("RenderFSAASamples");
+            orig_nametag_mode       = gSavedSettings.getS32("AvatarNameTagMode");
+
+            active = true;
+            LLPipeline::sPhotoStudioCapture = true;
+
+            // Boost to max visual quality while respecting user's current Depth of Field setting
+            gSavedSettings.setF32("RenderVolumeLODFactor", llmax(orig_vol_lod, 4.0f));
+            gSavedSettings.setF32("RenderAvatarLODFactor", llmax(orig_av_lod, 4.0f));
+            gSavedSettings.setF32("RenderTerrainLODFactor", llmax(orig_terr_lod, 4.0f));
+            gSavedSettings.setF32("RenderTreeLODFactor", llmax(orig_tree_lod, 4.0f));
+            gSavedSettings.setU32("RenderAvatarMaxNonImpostors", 0u);
+            gSavedSettings.setS32("RenderShadowDetail", 2);
+            gSavedSettings.setBOOL("RenderMirrors", TRUE);
+            gSavedSettings.setS32("RenderHeroProbeUpdateRate", 1);
+            gSavedSettings.setBOOL("RenderScreenSpaceReflections", TRUE);
+            gSavedSettings.setU32("RenderFSAAType", 2u);
+            gSavedSettings.setU32("RenderFSAASamples", 3u);
+            gSavedSettings.setS32("AvatarNameTagMode", 0);
+
+            // Allow 3 rendered frames for LODs, shadows, and full-res planar mirrors to settle
+            capture_frame = gFrameCount + 3u;
+            gIdleCallbacks.addFunction(&FSPhotoStudioState::onIdleTick, this);
+        }
+
+        static void onIdleTick(void* user_data)
+        {
+            auto* self = static_cast<FSPhotoStudioState*>(user_data);
+            if (!self || !self->active)
+            {
+                return;
+            }
+            if (gDisconnected || !gViewerWindow || LLApp::isExiting())
+            {
+                self->restore();
+                return;
+            }
+            if (gFrameCount < self->capture_frame)
+            {
+                return;
+            }
+
+            const S32 max_tex = llmin(7680, llmax(1024, gGLManager.mGLMaxTextureSize));
+            const S32 width   = llmin(gViewerWindow->getWindowWidthRaw() * 2, max_tex);
+            const S32 height  = llmin(gViewerWindow->getWindowHeightRaw() * 2, llmin(4320, max_tex));
+
+            LLPointer<LLImageRaw> raw = new LLImageRaw;
+            const bool captured = gViewerWindow->rawSnapshot(
+                raw,
+                width,
+                height,
+                true,
+                false,
+                false,  // show_ui = false (clean world)
+                false,  // show_hud = false (clean world)
+                false,
+                false,  // keep post-processing
+                false,  // show_balance = false
+                LLSnapshotModel::SNAPSHOT_TYPE_COLOR,
+                S32_MAX);
+
+            // Restore gameplay settings immediately before encoding/saving
+            self->restore();
+
+            if (captured && raw.notNull())
+            {
+                LLPointer<LLImageFormatted> formatted = new LLImagePNG;
+                formatted->enableOverSize();
+                formatted->encode(raw, 0);
+                formatted->disableOverSize();
+
+                const S32 cap_w = raw->getWidth();
+                const S32 cap_h = raw->getHeight();
+                LLSnapshotLivePreview::saveLocal(
+                    formatted,
+                    [cap_w, cap_h]()
+                    {
+                        FSCommon::report_to_nearby_chat(llformat("Photo Studio: Saved %dx%d PNG snapshot.", cap_w, cap_h));
+                    },
+                    []()
+                    {
+                        FSCommon::report_to_nearby_chat("Photo Studio: Failed to save snapshot.");
+                    });
+            }
+            else
+            {
+                FSCommon::report_to_nearby_chat("Photo Studio: Capture failed.");
+            }
+        }
+    };
+
+    FSPhotoStudioState& photoStudioState()
+    {
+        static FSPhotoStudioState sState;
+        return sState;
+    }
+}
+
+class LLFilePhotoStudioSnapshot : public view_listener_t
+{
+    bool handleEvent(const LLSD& userdata)
+    {
+        photoStudioState().start();
+        return true;
+    }
+};
+
 class LLFileQuit : public view_listener_t
 {
     bool handleEvent(const LLSD& userdata)
@@ -1668,6 +1839,7 @@ void init_menu_file()
     view_listener_t::addEnable(new LLFileEnableCloseWindow(), "File.EnableCloseWindow");
     view_listener_t::addEnable(new LLFileEnableCloseAllWindows(), "File.EnableCloseAllWindows");
     view_listener_t::addCommit(new LLFileTakeSnapshotToDisk(), "File.TakeSnapshotToDisk");
+    view_listener_t::addCommit(new LLFilePhotoStudioSnapshot(), "File.PhotoStudioSnapshot");
     view_listener_t::addCommit(new LLFileQuit(), "File.Quit");
 
     view_listener_t::addEnable(new LLFileEnableUpload(), "File.EnableUpload");

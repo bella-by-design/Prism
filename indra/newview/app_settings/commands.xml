@@ -528,6 +528,13 @@
            tooltip_ref="Command_Snapshot_To_Disk_Tooltip"
            execute_function="File.TakeSnapshotToDisk"
            />
+  <command name="photo_studio"
+           available_in_toybox="true"
+           icon="phototools_camera"
+           label_ref="Command_Photo_Studio_Label"
+           tooltip_ref="Command_Photo_Studio_Tooltip"
+           execute_function="File.PhotoStudioSnapshot"
+           />
   <command name="radar"
            available_in_toybox="true"
            icon="radar"

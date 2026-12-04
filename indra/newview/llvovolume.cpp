@@ -1001,6 +1001,23 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
         else
         {
             vsize = face->getTextureVirtualSize();
+            if (isAttachment())
+            {
+                const LLVOAvatar* av = getAvatar();
+                if (av && av->isSelf())
+                {
+                    for (U32 ch = ch_min; ch <= ch_max; ++ch)
+                    {
+                        if (LLViewerTexture* tex = face->getTexture(ch))
+                        {
+                            if (tex->getBoostLevel() < LLGLTexture::BOOST_AVATAR_SELF)
+                            {
+                                tex->setBoostLevel(LLGLTexture::BOOST_AVATAR_SELF);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         mPixelArea = llmax(mPixelArea, face->getPixelArea());

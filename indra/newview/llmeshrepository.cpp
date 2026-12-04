@@ -593,7 +593,13 @@ F32 calculate_score(LLVOVolume* object)
                 LLVector3 diag = box[1] - box[0];
                 radius = diag.magVec();
 
-                if (!avatar->isSelf() && !avatar->hasFirstFullAttachmentData())
+                if (avatar->isSelf())
+                {
+                    // Prioritize local player's mesh body, head, hair, and worn clothing
+                    // ahead of background world geometry without stalling world loads.
+                    radius *= 10.f;
+                }
+                else if (!avatar->hasFirstFullAttachmentData())
                 {
                     // slightly deprioritize avatars that are still receiving data
                     radius *= 0.9f;

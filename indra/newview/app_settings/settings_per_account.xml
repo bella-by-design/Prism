@@ -1398,19 +1398,6 @@
         <key>Value</key>
             <array></array>
         </map>
-     <key>FSInventoryPinnedFolders</key>
-        <map>
-        <key>HideFromEditor</key>
-            <integer>1</integer>
-        <key>Comment</key>
-            <string>User-pinned favorite inventory folder UUIDs shown in the Pinned Folders Bar</string>
-        <key>Persist</key>
-            <integer>1</integer>
-        <key>Type</key>
-            <string>LLSD</string>
-        <key>Value</key>
-            <array></array>
-        </map>
      <key>FSMaxSharedMaturity</key>
         <map>
         <key>Comment</key>

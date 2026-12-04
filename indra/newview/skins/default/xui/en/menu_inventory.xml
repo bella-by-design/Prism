@@ -882,22 +882,6 @@
        function="Inventory.DoToSelected"
        parameter="open_in_new_tab" />
     </menu_item_call>
-    <menu_item_call
-     label="Pin to Favorites Bar"
-     layout="topleft"
-     name="Pin to Favorites Bar">
-      <menu_item_call.on_click
-       function="Inventory.DoToSelected"
-       parameter="pin_folder" />
-    </menu_item_call>
-    <menu_item_call
-     label="Unpin from Favorites Bar"
-     layout="topleft"
-     name="Unpin from Favorites Bar">
-      <menu_item_call.on_click
-       function="Inventory.DoToSelected"
-       parameter="unpin_folder" />
-    </menu_item_call>
   <menu_item_call
    label="Add to Favorites"
    layout="topleft"

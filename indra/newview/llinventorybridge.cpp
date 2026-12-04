@@ -3929,16 +3929,6 @@ void LLFolderBridge::performAction(LLInventoryModel* model, std::string action)
         }
         return;
     }
-    else if ("pin_folder" == action)
-    {
-        LLPanelMainInventory::setFolderPinned(mUUID, true);
-        return;
-    }
-    else if ("unpin_folder" == action)
-    {
-        LLPanelMainInventory::setFolderPinned(mUUID, false);
-        return;
-    }
     else if ("cut" == action)
     {
         cutToClipboard();
@@ -5401,14 +5391,6 @@ void LLFolderBridge::buildContextMenuFolderOptions(U32 flags,   menuentry_vec_t&
     if ((flags & ITEM_IN_MULTI_SELECTION) == 0 && is_agent_inventory)
     {
         items.push_back(std::string("Open in New Tab"));
-        if (LLPanelMainInventory::isFolderPinned(mUUID))
-        {
-            items.push_back(std::string("Unpin from Favorites Bar"));
-        }
-        else
-        {
-            items.push_back(std::string("Pin to Favorites Bar"));
-        }
     }
 
     //skip the rest options in single-folder mode

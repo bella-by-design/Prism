@@ -167,6 +167,16 @@ public:
     // <FS:Ansariel> FIRE-12808: Don't save filters during settings restore
     static bool sSaveFilters;
 
+    // Pinned Folders Bar & Multi-Tab Folder helpers
+    static bool isFolderPinned(const LLUUID& folder_id);
+    static void setFolderPinned(const LLUUID& folder_id, bool pinned);
+    static LLPanelMainInventory* findMainInventoryForPanel(LLInventoryPanel* panel);
+    void openFolderInNewTab(const LLUUID& folder_id);
+    void openPinnedFolder(const LLUUID& folder_id, bool new_tab);
+    void rebuildPinnedFoldersBar();
+    void layoutPinnedFoldersBar();
+    /*virtual*/ void reshape(S32 width, S32 height, bool called_from_parent = true) override;
+
 protected:
     //
     // Misc functions
@@ -353,6 +363,10 @@ private:
     bool                        mForceShowInvLayout;
     bool                        mReshapeInvLayout;
     LLUUID                      mCombInvUUIDNeedsRename;
+
+    LLPanel*                    mPinnedFoldersBar = nullptr;
+    bool                        mPinnedBarApplied = false;
+    boost::signals2::connection mPinnedFoldersConnection;
     // List Commands                                                              //
     ////////////////////////////////////////////////////////////////////////////////
 };

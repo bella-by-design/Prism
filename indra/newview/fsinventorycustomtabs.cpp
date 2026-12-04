@@ -63,6 +63,7 @@ namespace
     constexpr char SHOW_HIDDEN_ICON_NAME[]  = "Arrow_Down";
     constexpr char HIDDEN_MENU_NAME[]   = "fs_inv_hidden_tabs_menu";
     constexpr char TABHIDDEN_KEY[]      = "tabhidden";
+    constexpr char ROOT_FOLDER_KEY[]    = "root_folder";
     constexpr S32  CLOSE_ICON_SIZE      = 16;
     constexpr S32  CLOSE_ICON_MARGIN    = 4;
     constexpr S32  CLOSE_BUTTON_RESERVE = CLOSE_ICON_SIZE + CLOSE_ICON_MARGIN + 2;
@@ -621,7 +622,7 @@ void FSInventoryCustomTabs::installShowHiddenTab()
     mTabs->setTabButtonVisible(mShowHiddenTabPanel, false);
 }
 
-LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name, const std::string& filter, bool select)
+LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name, const std::string& filter, bool select, const LLUUID& root_folder_id)
 {
     if (!mTabs || !mParent)
     {
@@ -650,6 +651,12 @@ LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name
         return nullptr;
     }
 
+    if (root_folder_id.notNull())
+    {
+        panel->changeFolderRoot(root_folder_id);
+        mRootFolders[panel] = root_folder_id;
+    }
+
     panel->setSortOrder(gSavedSettings.getU32(LLInventoryPanel::DEFAULT_SORT_ORDER));
     panel->getFilter().markDefault();
     panel->setSelectCallback(boost::bind(&LLPanelMainInventory::onSelectionChange, mParent, panel, _1, _2));
@@ -657,7 +664,7 @@ LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name
     mPendingRootOpen.insert(panel);
 
     const std::string auto_label = filter.empty() ? getDefaultTabName() : filter;
-    if (!explicit_name.empty() && explicit_name != auto_label)
+    if (root_folder_id.notNull() || (!explicit_name.empty() && explicit_name != auto_label))
     {
         mExplicitlyNamed.insert(panel);
     }
@@ -760,7 +767,9 @@ void FSInventoryCustomTabs::onCloneClicked()
     }
     auto& src_filter = mContextPanel->getFilter();
     const std::string explicit_name = mExplicitlyNamed.count(mContextPanel) ? mContextPanel->getLabel() : std::string();
-    auto* new_panel = addTab(explicit_name, src_filter.getFilterSubStringOrig(), true);
+    auto root_it = mRootFolders.find(mContextPanel);
+    const LLUUID root_folder_id = (root_it != mRootFolders.end()) ? root_it->second : LLUUID::null;
+    auto* new_panel = addTab(explicit_name, src_filter.getFilterSubStringOrig(), true, root_folder_id);
     if (!new_panel)
     {
         return;
@@ -841,6 +850,7 @@ void FSInventoryCustomTabs::onCloseConfirmed(const LLSD& notification, const LLS
     mExplicitlyNamed.erase(to_remove);
     mPendingRootOpen.erase(to_remove);
     mHidden.erase(to_remove);
+    mRootFolders.erase(to_remove);
     mTabs->removeTabPanel(to_remove);
     to_remove->die();
     updateShowHiddenTabVisibility();
@@ -956,6 +966,7 @@ void FSInventoryCustomTabs::clearCustomTabs()
     mExplicitlyNamed.clear();
     mPendingRootOpen.clear();
     mHidden.clear();
+    mRootFolders.clear();
     for (auto* panel : panels_copy)
     {
         mTabs->removeTabPanel(panel);
@@ -1027,8 +1038,19 @@ void FSInventoryCustomTabs::doLoad()
             filter = utf8str_truncate(filter, static_cast<S32>(MAX_FILTER_LENGTH));
         }
 
+        LLUUID root_folder_id;
+        if (entry.has(ROOT_FOLDER_KEY))
+        {
+            root_folder_id.set(entry[ROOT_FOLDER_KEY].asString(), false);
+            if (root_folder_id.notNull() && !gInventory.getCategory(root_folder_id))
+            {
+                // Skip tabs whose root folder no longer exists
+                continue;
+            }
+        }
+
         ++attempted;
-        if (auto* new_panel = addTab(explicit_name, filter, false))
+        if (auto* new_panel = addTab(explicit_name, filter, false, root_folder_id))
         {
             ++added;
             if (entry.has("states") && entry["states"].isMap())
@@ -1147,6 +1169,10 @@ void FSInventoryCustomTabs::save()
             entry["states"] = states_sd;
         }
 
+        if (auto root_it = mRootFolders.find(inv_panel); root_it != mRootFolders.end() && root_it->second.notNull())
+        {
+            entry[ROOT_FOLDER_KEY] = root_it->second.asString();
+        }
         entry[TABHIDDEN_KEY] = static_cast<bool>(mHidden.count(inv_panel));
         array.append(entry);
     }
@@ -1433,4 +1459,50 @@ std::string FSInventoryCustomTabs::sanitizeTabName(std::string name)
     }
 
     return out;
+}
+
+void FSInventoryCustomTabs::openFolderTab(LLPanelMainInventory* parent, const LLUUID& folder_id)
+{
+    if (!parent || folder_id.isNull())
+    {
+        return;
+    }
+
+    auto* self = instanceFor(parent);
+    if (!self || !self->mTabs)
+    {
+        return;
+    }
+
+    // If a custom tab for this folder is already open, reveal and select it
+    for (const auto& entry : self->mRootFolders)
+    {
+        if (entry.second == folder_id && entry.first)
+        {
+            if (self->mHidden.count(entry.first))
+            {
+                self->showTab(entry.first);
+            }
+            self->mTabs->selectTabPanel(entry.first);
+            return;
+        }
+    }
+
+    const LLViewerInventoryCategory* cat = gInventory.getCategory(folder_id);
+    if (!cat)
+    {
+        return;
+    }
+
+    std::string label = sanitizeTabName(cat->getName());
+    if (label.empty())
+    {
+        label = getDefaultTabName();
+    }
+
+    if (auto* new_panel = self->addTab(label, std::string(), true, folder_id))
+    {
+        self->mTabs->selectTabPanel(new_panel);
+        self->save();
+    }
 }

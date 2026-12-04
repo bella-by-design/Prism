@@ -31,6 +31,7 @@
 #include <boost/signals2/connection.hpp>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
 class LLButton;
@@ -84,13 +85,14 @@ public:
     static bool handleMouseDown(LLPanelMainInventory* parent, S32 x, S32 y);
     static bool handleDragAndDrop(LLPanelMainInventory* parent, S32 x, S32 y);
     static void onParentDraw(LLPanelMainInventory* parent);
+    static void openFolderTab(LLPanelMainInventory* parent, const LLUUID& folder_id);
 
 private:
     static FSInventoryCustomTabs* instanceFor(LLPanelMainInventory* parent);
     static const FSInventoryCustomTabs* instanceFor(const LLPanelMainInventory* parent);
     void ensureRootOpenForActivePanel();
 
-    LLInventoryPanel* addTab(const std::string& explicit_name, const std::string& filter, bool select);
+    LLInventoryPanel* addTab(const std::string& explicit_name, const std::string& filter, bool select, const LLUUID& root_folder_id = LLUUID::null);
     void save();
     bool isUnchangedSetting(const LLSD& array) const;
     void clearCustomTabs();
@@ -127,6 +129,7 @@ private:
     std::unordered_set<LLInventoryPanel*> mExplicitlyNamed;
     std::unordered_set<LLInventoryPanel*> mPendingRootOpen;
     std::unordered_set<LLInventoryPanel*> mHidden;
+    std::unordered_map<LLInventoryPanel*, LLUUID> mRootFolders;
     LLInventoryPanel* mContextPanel{ nullptr };
     LLInventoryPanel* mAddTabPanel{ nullptr };
     LLInventoryPanel* mShowHiddenTabPanel{ nullptr };

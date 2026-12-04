@@ -950,9 +950,20 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
         if (RenderMirrors)
         {
             mHeroProbeManager.initReflectionMaps();
-            res = mHeroProbeManager.mProbeResolution;  // We also scale the hero probe RT to the probe res since we don't super sample it.
+            // Match main viewport aspect ratio for single-pass planar mirror rendering (zero aspect stretch, ~44% fewer pixels on 16:9)
+            const F32 aspect = (resY > 0) ? llclamp(static_cast<F32>(resX) / static_cast<F32>(resY), 0.5f, 4.f) : 1.f;
+            U32 hero_w = mHeroProbeManager.mProbeResolution;
+            U32 hero_h = mHeroProbeManager.mProbeResolution;
+            if (aspect > 1.f)
+            {
+                hero_h = llmax(64u, static_cast<U32>(static_cast<F32>(hero_w) / aspect + 0.5f)) & ~1u;
+            }
+            else
+            {
+                hero_w = llmax(64u, static_cast<U32>(static_cast<F32>(hero_h) * aspect + 0.5f)) & ~1u;
+            }
             mRT = &mHeroProbeRT;
-            allocateScreenBufferInternal(res, res);
+            allocateScreenBufferInternal(hero_w, hero_h);
         }
 
         mRT = &mMainRT;
@@ -2694,7 +2705,7 @@ void LLPipeline::updateCull(LLCamera& camera, LLCullResult& result, bool hud_att
 
         camera.setUserClipPlane(plane);
     }
-    else
+    else if (!gPipeline.mHeroProbeManager.isMirrorPass())
     {
         camera.disableUserClipPlane();
     }
@@ -10809,10 +10820,10 @@ void LLPipeline::bindReflectionProbes(LLGLSLShader& shader)
 
     if (RenderMirrors)
     {
-        channel = shader.enableTexture(LLShaderMgr::HERO_PROBE, LLTexUnit::TT_CUBE_MAP_ARRAY);
-        if (channel > -1 && mHeroProbeManager.mTexture.notNull())
+        channel = shader.enableTexture(LLShaderMgr::HERO_PROBE, LLTexUnit::TT_TEXTURE);
+        if (channel > -1 && mHeroProbeManager.getPlanarTextureName() != 0)
         {
-            mHeroProbeManager.mTexture->bind(channel);
+            gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mHeroProbeManager.getPlanarTextureName(), true);
             bound = true;
         }
     }

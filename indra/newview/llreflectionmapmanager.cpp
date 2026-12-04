@@ -1342,6 +1342,9 @@ void LLReflectionMapManager::updateUniforms()
     mProbeData.heroShape  = gPipeline.mHeroProbeManager.mHeroData.heroShape;
     mProbeData.heroMipCount   = gPipeline.mHeroProbeManager.mHeroData.heroMipCount;
     mProbeData.heroProbeCount = gPipeline.mHeroProbeManager.mHeroData.heroProbeCount;
+    mProbeData.heroPlanarRight = gPipeline.mHeroProbeManager.mHeroData.heroPlanarRight;
+    mProbeData.heroPlanarUp    = gPipeline.mHeroProbeManager.mHeroData.heroPlanarUp;
+    mProbeData.heroPlanarAt    = gPipeline.mHeroProbeManager.mHeroData.heroPlanarAt;
 
     //copy mProbeData into uniform buffer object
     if (mUBO == 0)

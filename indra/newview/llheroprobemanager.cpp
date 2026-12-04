@@ -103,27 +103,6 @@ void LLHeroProbeManager::update()
 
     initReflectionMaps();
 
-    static LLCachedControl<bool> render_hdr(gSavedSettings, "RenderHDREnabled", true);
-
-    if (!mRenderTarget.isComplete())
-    {
-        U32 color_fmt = render_hdr ? GL_RGBA16F : GL_RGBA8;
-        mRenderTarget.allocate(mProbeResolution, mProbeResolution, color_fmt, true);
-    }
-
-    if (mMipChain.empty())
-    {
-        U32 res = mProbeResolution;
-        U32 count = (U32)(log2((F32)res) + 0.5f);
-
-        mMipChain.resize(count);
-        for (U32 i = 0; i < count; ++i)
-        {
-            mMipChain[i].allocate(res, res, render_hdr ? GL_RGBA16F : GL_RGBA8);
-            res /= 2;
-        }
-    }
-
     llassert(mProbes[0] == mDefaultProbe);
 
     LLVector4a probe_pos;
@@ -203,23 +182,11 @@ void LLHeroProbeManager::update()
             LLVector3 reject  = offset - project;
             LLVector3 point   = (reject - project) + hero_pos;
 
-            mCurrentClipPlane.setVec(hero_pos, face_normal);
+            // Negated normal for LLCamera::AABBInFrustum CPU culling of behind-mirror geometry
+            mCurrentClipPlane.setVec(hero_pos, -face_normal);
             mMirrorPosition = hero_pos;
-            // mMirrorNormal   = face_normal; // <FS:Beq/> no need to assign back
 
             probe_pos.load3(point.mV);
-
-            // Detect visible faces of a cube based on camera direction and distance
-
-            // Define the cube faces
-            static LLVector3 cubeFaces[6] = {
-                LLVector3(1, 0, 0),
-                LLVector3(-1, 0, 0),
-                LLVector3(0, 1, 0),
-                LLVector3(0, -1, 0),
-                LLVector3(0, 0, 1),
-                LLVector3(0, 0, -1)
-            };
 
             mProbes[0]->mOrigin = probe_pos;
             mProbes[0]->mRadius = mNearestHero->getScale().magVec() * 0.5f;
@@ -228,6 +195,7 @@ void LLHeroProbeManager::update()
         {
             mNearestHero = nullptr;
             mDefaultProbe->mViewerObject = nullptr;
+            mPlanarValid = false;
         }
 
         mHeroProbeStrength = 1;
@@ -236,7 +204,65 @@ void LLHeroProbeManager::update()
     {
         mNearestHero = nullptr;
         mDefaultProbe->mViewerObject = nullptr;
+        mPlanarValid = false;
     }
+}
+
+void LLHeroProbeManager::ensurePlanarTexture(U32 width, U32 height)
+{
+    if (width == 0 || height == 0)
+    {
+        return;
+    }
+
+    static LLCachedControl<bool> render_hdr(gSavedSettings, "RenderHDREnabled", true);
+    const bool hdr = render_hdr();
+
+    if (mPlanarTexture != 0 && mPlanarWidth == width && mPlanarHeight == height && mPlanarHDR == hdr)
+    {
+        return;
+    }
+
+    if (mPlanarTexture != 0)
+    {
+        LLImageGL::deleteTextures(1, &mPlanarTexture);
+        mPlanarTexture = 0;
+    }
+
+    mPlanarWidth = width;
+    mPlanarHeight = height;
+    mPlanarHDR = hdr;
+    mPlanarValid = false;
+
+    const U32 max_dim = llmax(width, height);
+    mMipCount = llmax(1u, static_cast<U32>(log2f(static_cast<F32>(max_dim)) + 0.5f));
+    mMaxProbeLOD = static_cast<F32>(mMipCount) - 1.f;
+
+    LLImageGL::generateTextures(1, &mPlanarTexture);
+    gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mPlanarTexture, true);
+
+    const GLint internal_fmt = hdr ? GL_R11F_G11F_B10F : GL_RGB8;
+    U32 mip = 0;
+    U32 mw = width;
+    U32 mh = height;
+    while (true)
+    {
+        glTexImage2D(GL_TEXTURE_2D, mip, internal_fmt, mw, mh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        if (mw == 1 && mh == 1)
+        {
+            break;
+        }
+        mw = llmax(1u, mw / 2);
+        mh = llmax(1u, mh / 2);
+        ++mip;
+    }
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
 }
 
 void LLHeroProbeManager::renderProbes()
@@ -248,23 +274,16 @@ void LLHeroProbeManager::renderProbes()
     }
 
     static LLCachedControl<S32> sDetail(gSavedSettings, "RenderHeroReflectionProbeDetail", -1);
-    static LLCachedControl<S32> sLevel(gSavedSettings, "RenderHeroReflectionProbeLevel", 3);
     static LLCachedControl<S32> sUpdateRate(gSavedSettings, "RenderHeroProbeUpdateRate", 0);
 
-    F32 near_clip = 0.01f;
+    const F32 near_clip = 0.01f;
     if (mNearestHero != nullptr && !mNearestHero->isDead() &&
         !gTeleportDisplay && !gDisconnected && !LLAppViewer::instance()->logoutRequestSent())
     {
-        LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("hpmu - realtime");
-
-        bool radiance_pass = gPipeline.mReflectionMapManager.isRadiancePass();
-
-        gPipeline.mReflectionMapManager.mRadiancePass = true;
-        mRenderingMirror = true;
+        LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("hpmu - planar");
 
         S32 rate = sUpdateRate;
-
-        // rate must be divisor of 6 (1 = Ultra/6 faces, 2 = High/3 faces, 3 = Medium/2 faces, 6 = Low/1 face)
+        // 1 = Ultra (every frame), 2 = High (every 2nd), 3 = Medium (every 3rd), 6 = Low (every 6th)
         if (rate < 1)
         {
             rate = 1;
@@ -274,226 +293,94 @@ void LLHeroProbeManager::renderProbes()
             rate = 6;
         }
 
-        if (!mProbes.empty() && !mProbes[0].isNull() && !mProbes[0]->mOccluded)
+        const bool should_render = (!mPlanarValid) || ((gFrameCount % static_cast<U32>(rate)) == 0);
+        if (should_render && !mProbes.empty() && !mProbes[0].isNull())
         {
-            const S32 slot = static_cast<S32>(gFrameCount % rate);
-            bool dynamic = mNearestHero->getReflectionProbeIsDynamic() && sDetail() > 0;
-            for (U32 i = 0; i < 6; ++i)
+            LLRenderTarget* screen_rt = &gPipeline.mHeroProbeRT.screen;
+            if (screen_rt->isComplete())
             {
-                if (slot == static_cast<S32>(i % rate))
-                { // update 6/rate faces per frame
-                    updateProbeFace(mProbes[0], i, dynamic, near_clip);
+                const U32 rt_w = screen_rt->getWidth();
+                const U32 rt_h = screen_rt->getHeight();
+                ensurePlanarTexture(rt_w, rt_h);
+
+                if (mPlanarTexture != 0)
+                {
+                    // Construct right-handed reflected planar camera from current main camera:
+                    // flipping ref_left restores det = +1 so GL_CCW winding & backface culling stay intact.
+                    const LLViewerCamera& main_cam = LLViewerCamera::instance();
+                    const LLVector3& N = mMirrorNormal;
+                    auto reflect_vec = [&N](const LLVector3& v) -> LLVector3
+                    {
+                        return v - N * (2.f * (v * N));
+                    };
+
+                    LLVector3 ref_at   = reflect_vec(main_cam.getAtAxis());
+                    LLVector3 ref_left = -reflect_vec(main_cam.getLeftAxis());
+                    LLVector3 ref_up   = reflect_vec(main_cam.getUpAxis());
+                    ref_at.normVec();
+                    ref_left.normVec();
+                    ref_up = ref_at % ref_left;
+                    ref_up.normVec();
+                    ref_left = ref_up % ref_at;
+                    ref_left.normVec();
+
+                    const LLVector3 ref_origin(mProbes[0]->mOrigin);
+                    const F32 main_aspect = main_cam.getAspect();
+                    // 6% FOV pad prevents normal-mapped / slightly bumpy mirrors from hitting planar border
+                    const F32 padded_tan_y = tanf(main_cam.getView() * 0.5f) * 1.06f;
+                    const F32 planar_fov_y = 2.f * atanf(padded_tan_y);
+
+                    const bool dynamic = mNearestHero->getReflectionProbeIsDynamic() && (sDetail() != 0);
+                    const bool radiance_pass = gPipeline.mReflectionMapManager.isRadiancePass();
+                    gPipeline.mReflectionMapManager.mRadiancePass = true;
+                    mRenderingMirror = true;
+
+                    gPipeline.mRT = &gPipeline.mHeroProbeRT;
+                    F32 actual_tan_x = 1.f;
+                    F32 actual_tan_y = 1.f;
+                    const bool rendered = gViewerWindow->planarSnapshot(
+                        ref_origin,
+                        ref_at,
+                        ref_left,
+                        ref_up,
+                        planar_fov_y,
+                        main_aspect,
+                        near_clip,
+                        dynamic,
+                        actual_tan_x,
+                        actual_tan_y,
+                        true,
+                        mCurrentClipPlane);
+                    gPipeline.mRT = &gPipeline.mMainRT;
+
+                    mRenderingMirror = false;
+                    gPipeline.mReflectionMapManager.mRadiancePass = radiance_pass;
+
+                    if (rendered && actual_tan_x > 1e-5f && actual_tan_y > 1e-5f)
+                    {
+                        LL_PROFILE_GPU_ZONE("hero planar copy+mip");
+                        screen_rt->bindTarget();
+                        gGL.getTexUnit(0)->bindManual(LLTexUnit::TT_TEXTURE, mPlanarTexture, true);
+                        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, static_cast<GLsizei>(rt_w), static_cast<GLsizei>(rt_h));
+                        glGenerateMipmap(GL_TEXTURE_2D);
+                        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+                        screen_rt->flush();
+
+                        const LLVector3 ref_right = -ref_left;
+                        const LLVector3 scaled_right = ref_right * (1.f / actual_tan_x);
+                        const LLVector3 scaled_up    = ref_up    * (1.f / actual_tan_y);
+
+                        mPlanarRight.set(scaled_right.mV[VX], scaled_right.mV[VY], scaled_right.mV[VZ], 0.f);
+                        mPlanarUp.set(scaled_up.mV[VX], scaled_up.mV[VY], scaled_up.mV[VZ], 0.f);
+                        mPlanarAt.set(ref_at.mV[VX], ref_at.mV[VY], ref_at.mV[VZ], 1.f);
+                        mPlanarValid = true;
+                    }
                 }
             }
-            if (slot == rate - 1)
-            {
-                generateRadiance(mProbes[0]);
-            }
         }
-
-        mRenderingMirror = false;
-
-        gPipeline.mReflectionMapManager.mRadiancePass = radiance_pass;
 
         mProbes[0]->mViewerObject = mNearestHero;
         mProbes[0]->autoAdjustOrigin();
-    }
-}
-
-// Do the reflection map update render passes.
-// For every 12 calls of this function, one complete reflection probe radiance map and irradiance map is generated
-// First six passes render the scene with direct lighting only into a scratch space cube map at the end of the cube map array and generate
-// a simple mip chain (not convolution filter).
-// At the end of these passes, an irradiance map is generated for this probe and placed into the irradiance cube map array at the index for this probe
-// The next six passes render the scene with both radiance and irradiance into the same scratch space cube map and generate a simple mip chain.
-// At the end of these passes, a radiance map is generated for this probe and placed into the radiance cube map array at the index for this probe.
-// In effect this simulates single-bounce lighting.
-void LLHeroProbeManager::updateProbeFace(LLReflectionMap* probe, U32 face, bool is_dynamic, F32 near_clip)
-{
-    LL_PROFILE_ZONE_SCOPED_CATEGORY_DISPLAY;
-    LL_PROFILE_GPU_ZONE("hero probe update");
-
-    // hacky hot-swap of camera specific render targets
-    gPipeline.mRT = &gPipeline.mHeroProbeRT;
-
-    probe->update(mRenderTarget.getWidth(), face, is_dynamic, near_clip);
-
-    gPipeline.mRT = &gPipeline.mMainRT;
-
-    S32 sourceIdx = mReflectionProbeCount;
-
-    // Unlike the reflectionmap manager, all probes are considered "realtime" for hero probes.
-    sourceIdx += 1;
-
-    gGL.setColorMask(true, true);
-    LLGLDepthTest depth(GL_FALSE, GL_FALSE);
-    LLGLDisable cull(GL_CULL_FACE);
-    LLGLDisable blend(GL_BLEND);
-
-    // downsample to placeholder map
-    {
-        gGL.matrixMode(gGL.MM_MODELVIEW);
-        gGL.pushMatrix();
-        gGL.loadIdentity();
-
-        gGL.matrixMode(gGL.MM_PROJECTION);
-        gGL.pushMatrix();
-        gGL.loadIdentity();
-
-        gGL.flush();
-        U32 res = mProbeResolution * 2;
-
-        static LLStaticHashedString resScale("resScale");
-        static LLStaticHashedString direction("direction");
-        static LLStaticHashedString znear("znear");
-        static LLStaticHashedString zfar("zfar");
-
-        LLRenderTarget *screen_rt = &gPipeline.mHeroProbeRT.screen;
-        LLRenderTarget *depth_rt  = &gPipeline.mHeroProbeRT.deferredScreen;
-
-        // perform a gaussian blur on the super sampled render before downsampling
-        {
-            gGaussianProgram.bind();
-            gGaussianProgram.uniform1f(resScale, 1.f / (mProbeResolution * 2));
-            S32 diffuseChannel = gGaussianProgram.enableTexture(LLShaderMgr::DEFERRED_DIFFUSE, LLTexUnit::TT_TEXTURE);
-
-            // horizontal
-            gGaussianProgram.uniform2f(direction, 1.f, 0.f);
-            gGL.getTexUnit(diffuseChannel)->bind(screen_rt);
-            mRenderTarget.bindTarget();
-            gPipeline.mScreenTriangleVB->setBuffer();
-            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
-            mRenderTarget.flush();
-
-            // vertical
-            gGaussianProgram.uniform2f(direction, 0.f, 1.f);
-            gGL.getTexUnit(diffuseChannel)->bind(&mRenderTarget);
-            screen_rt->bindTarget();
-            gPipeline.mScreenTriangleVB->setBuffer();
-            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
-            screen_rt->flush();
-            gGaussianProgram.unbind();
-        }
-
-        S32 mips = (S32)(log2((F32)mProbeResolution) + 0.5f);
-
-        gReflectionMipProgram.bind();
-        S32 diffuseChannel = gReflectionMipProgram.enableTexture(LLShaderMgr::DEFERRED_DIFFUSE, LLTexUnit::TT_TEXTURE);
-        S32 depthChannel   = gReflectionMipProgram.enableTexture(LLShaderMgr::DEFERRED_DEPTH, LLTexUnit::TT_TEXTURE);
-
-        for (int i = 0; i < mMipChain.size(); ++i)
-        {
-            LL_PROFILE_GPU_ZONE("hero probe mip");
-            mMipChain[i].bindTarget();
-            if (i == 0)
-            {
-                gGL.getTexUnit(diffuseChannel)->bind(screen_rt);
-            }
-            else
-            {
-                gGL.getTexUnit(diffuseChannel)->bind(&(mMipChain[i - 1]));
-            }
-
-            gGL.getTexUnit(depthChannel)->bind(depth_rt, true);
-
-            gReflectionMipProgram.uniform1f(resScale, 1.f / (mProbeResolution * 2));
-            gReflectionMipProgram.uniform1f(znear, probe->getNearClip());
-            gReflectionMipProgram.uniform1f(zfar, MAX_FAR_CLIP);
-
-            gPipeline.mScreenTriangleVB->setBuffer();
-            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
-
-            res /= 2;
-
-            llassert(mMipChain.size() <= size_t(S32_MAX));
-            GLint mip = i - (S32(mMipChain.size()) - mips);
-
-            if (mip >= 0)
-            {
-                LL_PROFILE_GPU_ZONE("hero probe mip copy");
-                mTexture->bind(0);
-
-                glCopyTexSubImage3D(GL_TEXTURE_CUBE_MAP_ARRAY, mip, 0, 0, sourceIdx * 6 + face, 0, 0, res, res);
-
-                mTexture->unbind();
-            }
-            mMipChain[i].flush();
-        }
-
-        gGL.popMatrix();
-        gGL.matrixMode(gGL.MM_MODELVIEW);
-        gGL.popMatrix();
-
-        gGL.getTexUnit(diffuseChannel)->unbind(LLTexUnit::TT_TEXTURE);
-        gReflectionMipProgram.unbind();
-    }
-}
-
-// Separate out radiance generation as a separate stage.
-// This is to better enable independent control over how we generate radiance vs. having it coupled with processing the final face of the probe.
-// Useful when we may not always be rendering a full set of faces of the probe.
-void LLHeroProbeManager::generateRadiance(LLReflectionMap* probe)
-{
-    LL_PROFILE_ZONE_SCOPED_CATEGORY_DISPLAY;
-    S32 sourceIdx = mReflectionProbeCount;
-
-    // Unlike the reflectionmap manager, all probes are considered "realtime" for hero probes.
-    sourceIdx += 1;
-    {
-        mMipChain[0].bindTarget();
-        static LLStaticHashedString sSourceIdx("sourceIdx");
-
-        {
-            // generate radiance map (even if this is not the irradiance map, we need the mip chain for the irradiance map)
-            gHeroRadianceGenProgram.bind();
-            mVertexBuffer->setBuffer();
-
-            S32 channel = gHeroRadianceGenProgram.enableTexture(LLShaderMgr::REFLECTION_PROBES, LLTexUnit::TT_CUBE_MAP_ARRAY);
-            mTexture->bind(channel);
-            gHeroRadianceGenProgram.uniform1i(sSourceIdx, sourceIdx);
-            gHeroRadianceGenProgram.uniform1f(LLShaderMgr::REFLECTION_PROBE_MAX_LOD, mMaxProbeLOD);
-            gHeroRadianceGenProgram.uniform1f(LLShaderMgr::REFLECTION_PROBE_STRENGTH, mHeroProbeStrength);
-
-            U32 res = mMipChain[0].getWidth();
-
-            for (int i = 0; i < mMipChain.size() / 4; ++i)
-            {
-                LL_PROFILE_GPU_ZONE("hero probe radiance gen");
-                static LLStaticHashedString sMipLevel("mipLevel");
-                static LLStaticHashedString sRoughness("roughness");
-                static LLStaticHashedString sWidth("u_width");
-                static LLStaticHashedString sStrength("probe_strength");
-
-                gHeroRadianceGenProgram.uniform1f(sRoughness, (F32) i / (F32) (mMipChain.size() - 1));
-                gHeroRadianceGenProgram.uniform1f(sMipLevel, (GLfloat)i);
-                gHeroRadianceGenProgram.uniform1i(sWidth, mProbeResolution);
-                gHeroRadianceGenProgram.uniform1f(sStrength, 1);
-
-                for (int cf = 0; cf < 6; ++cf)
-                {  // for each cube face
-                    LLCoordFrame frame;
-                    frame.lookAt(LLVector3(0, 0, 0), LLCubeMapArray::sClipToCubeLookVecs[cf], LLCubeMapArray::sClipToCubeUpVecs[cf]);
-
-                    F32 mat[16];
-                    frame.getOpenGLRotation(mat);
-                    gGL.loadMatrix(mat);
-
-                    mVertexBuffer->drawArrays(gGL.TRIANGLE_STRIP, 0, 4);
-
-                    glCopyTexSubImage3D(GL_TEXTURE_CUBE_MAP_ARRAY, i, 0, 0, probe->mCubeIndex * 6 + cf, 0, 0, res, res);
-                }
-
-                if (i != mMipChain.size() - 1)
-                {
-                    res /= 2;
-                    glViewport(0, 0, res, res);
-                }
-            }
-
-            gHeroRadianceGenProgram.unbind();
-        }
-
-        mMipChain[0].flush();
     }
 }
 
@@ -536,8 +423,11 @@ void LLHeroProbeManager::updateUniforms()
         mHeroData.heroSphere.mV[3] = mProbes[0]->mRadius;
     }
 
-    llassert(mMipChain.size() <= size_t(S32_MAX));
-    mHeroData.heroMipCount = S32(mMipChain.size());
+    mHeroData.heroMipCount = static_cast<GLint>(mMipCount);
+    mHeroData.heroPlanarRight = mPlanarRight;
+    mHeroData.heroPlanarUp    = mPlanarUp;
+    mHeroData.heroPlanarAt    = mPlanarAt;
+    mHeroData.heroPlanarAt.mV[VW] = (mPlanarValid && mNearestHero != nullptr && !mNearestHero->isDead()) ? 1.f : 0.f;
 }
 
 void LLHeroProbeManager::renderDebug()
@@ -569,9 +459,8 @@ void LLHeroProbeManager::initReflectionMaps()
 {
     U32 count = LL_MAX_HERO_PROBE_COUNT;
 
-    if ((mTexture.isNull() || mReflectionProbeCount != count || mReset) && LLPipeline::RenderMirrors)
+    if ((mDefaultProbe.isNull() || mReflectionProbeCount != count || mReset) && LLPipeline::RenderMirrors)
     {
-
         if (mReset)
         {
             cleanup();
@@ -580,14 +469,8 @@ void LLHeroProbeManager::initReflectionMaps()
         mReset = false;
         mReflectionProbeCount = count;
         mProbeResolution      = gSavedSettings.getS32("RenderHeroProbeResolution");
-        mMaxProbeLOD = log2f((F32)mProbeResolution) - 1.f; // number of mips - 1
-
-        mTexture = new LLCubeMapArray();
-
-        static LLCachedControl<bool> render_hdr(gSavedSettings, "RenderHDREnabled", true);
-
-        // store mReflectionProbeCount+2 cube maps, final two cube maps are used for render target and radiance map generation source)
-        mTexture->allocate(mProbeResolution, 3, mReflectionProbeCount + 2, true, render_hdr);
+        mMipCount             = llmax(1u, static_cast<U32>(log2f(static_cast<F32>(mProbeResolution)) + 0.5f));
+        mMaxProbeLOD          = static_cast<F32>(mMipCount) - 1.f;
 
         if (mDefaultProbe.isNull())
         {
@@ -598,45 +481,25 @@ void LLHeroProbeManager::initReflectionMaps()
 
         llassert(mProbes[0] == mDefaultProbe);
 
-        // For hero probes, we treat this as the main mirror probe.
-
         mDefaultProbe->mCubeIndex = 0;
-        mDefaultProbe->mCubeArray = mTexture;
+        mDefaultProbe->mCubeArray = nullptr;
         mDefaultProbe->mDistance  = gSavedSettings.getF32("RenderHeroProbeDistance");
         mDefaultProbe->mRadius = 4096.f;
         mDefaultProbe->mProbeIndex = 0;
         touch_default_probe(mDefaultProbe);
-
-        mProbes.push_back(mDefaultProbe);
-    }
-
-    if (mVertexBuffer.isNull())
-    {
-        U32 mask = LLVertexBuffer::MAP_VERTEX;
-        LLPointer<LLVertexBuffer> buff = new LLVertexBuffer(mask);
-        buff->allocateBuffer(4, 0);
-
-        LLStrider<LLVector3> v;
-
-        buff->getVertexStrider(v);
-
-        v[0] = LLVector3(-1, -1, -1);
-        v[1] = LLVector3(1, -1, -1);
-        v[2] = LLVector3(-1, 1, -1);
-        v[3] = LLVector3(1, 1, -1);
-
-        buff->unmapBuffer();
-
-        mVertexBuffer = buff;
     }
 }
 
 void LLHeroProbeManager::cleanup()
 {
-    mVertexBuffer = nullptr;
-    mRenderTarget.release();
-
-    mMipChain.clear();
+    if (mPlanarTexture != 0)
+    {
+        LLImageGL::deleteTextures(1, &mPlanarTexture);
+        mPlanarTexture = 0;
+    }
+    mPlanarWidth = 0;
+    mPlanarHeight = 0;
+    mPlanarValid = false;
 
     mTexture = nullptr;
 
@@ -647,15 +510,9 @@ void LLHeroProbeManager::cleanup()
 
 void LLHeroProbeManager::doOcclusion()
 {
-    LLVector4a eye;
-    eye.load3(LLViewerCamera::instance().getOrigin().mV);
-
-    for (auto& probe : mProbes)
+    if (mDefaultProbe.notNull())
     {
-        if (probe != nullptr)
-        {
-            probe->doOcclusion(eye);
-        }
+        mDefaultProbe->mOccluded = false;
     }
 }
 

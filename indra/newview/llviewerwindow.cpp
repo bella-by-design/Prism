@@ -7004,6 +7004,132 @@ bool LLViewerWindow::cubeSnapshot(const LLVector3& origin, LLCubeMapArray* cubea
     return true;
 }
 
+bool LLViewerWindow::planarSnapshot(
+    const LLVector3& origin,
+    const LLVector3& at_axis,
+    const LLVector3& left_axis,
+    const LLVector3& up_axis,
+    F32 fov_y,
+    F32 aspect,
+    F32 near_clip,
+    bool dynamic_render,
+    F32& out_tan_x,
+    F32& out_tan_y,
+    bool useCustomClipPlane,
+    LLPlane clipPlane)
+{
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_APP;
+    LL_PROFILE_GPU_ZONE("planarSnapshot");
+    llassert(LLPipeline::sRenderDeferred);
+    llassert(!gCubeSnapshot);
+
+    const U32 width = gPipeline.mRT->deferredScreen.getWidth();
+    const U32 height = gPipeline.mRT->deferredScreen.getHeight();
+    if (width == 0 || height == 0)
+    {
+        return false;
+    }
+
+    S32 old_occlusion = LLPipeline::sUseOcclusion;
+    LLPipeline::sUseOcclusion = 0;
+
+    LLViewerCamera* camera = LLViewerCamera::getInstance();
+    LLViewerCamera saved_camera = LLViewerCamera::instance();
+    glm::mat4 saved_proj = get_current_projection();
+    glm::mat4 saved_mod = get_current_modelview();
+
+    camera->setAspect(aspect);
+    camera->setViewNoBroadcast(fov_y);
+    camera->setOrigin(origin);
+    camera->setAxes(at_axis, left_axis, up_axis);
+    camera->setNear(near_clip);
+
+    // Report exact post-clamping projection tangents so tapHeroProbe projects identically to glm::perspective
+    out_tan_y = tanf(camera->getView() * 0.5f);
+    out_tan_x = out_tan_y * camera->getAspect();
+
+    LLPlane previousClipPlane;
+    if (useCustomClipPlane)
+    {
+        previousClipPlane = camera->getUserClipPlane();
+        camera->setUserClipPlane(clipPlane);
+    }
+
+    gPipeline.pushRenderTypeMask();
+
+    glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+
+    U32 dynamic_render_types[] = {
+        LLPipeline::RENDER_TYPE_AVATAR,
+        LLPipeline::RENDER_TYPE_CONTROL_AV,
+        LLPipeline::RENDER_TYPE_PARTICLES
+    };
+    constexpr U32 dynamic_render_type_count = sizeof(dynamic_render_types) / sizeof(U32);
+
+    if (!dynamic_render)
+    {
+        for (U32 i = 0; i < dynamic_render_type_count; ++i)
+        {
+            if (gPipeline.hasRenderType(dynamic_render_types[i]))
+            {
+                gPipeline.toggleRenderType(dynamic_render_types[i]);
+            }
+        }
+    }
+
+    bool prev_draw_ui = gPipeline.hasRenderDebugFeatureMask(LLPipeline::RENDER_DEBUG_FEATURE_UI);
+    if (prev_draw_ui)
+    {
+        LLPipeline::toggleRenderDebugFeature(LLPipeline::RENDER_DEBUG_FEATURE_UI);
+    }
+
+    bool hide_hud = LLPipeline::sShowHUDAttachments;
+    if (hide_hud)
+    {
+        LLPipeline::sShowHUDAttachments = false;
+    }
+
+    LLRect window_rect = getWorldViewRectRaw();
+    mWorldViewRectRaw.set(0, height, width, 0);
+
+    gDisplaySwapBuffers = false;
+    gCubeSnapshot = true;
+    display_cube_face();
+    gCubeSnapshot = false;
+    gDisplaySwapBuffers = true;
+
+    if (!gPipeline.hasRenderDebugFeatureMask(LLPipeline::RENDER_DEBUG_FEATURE_UI))
+    {
+        if (prev_draw_ui)
+        {
+            LLPipeline::toggleRenderDebugFeature(LLPipeline::RENDER_DEBUG_FEATURE_UI);
+        }
+    }
+
+    gPipeline.popRenderTypeMask();
+
+    if (hide_hud)
+    {
+        LLPipeline::sShowHUDAttachments = true;
+    }
+
+    gPipeline.resetDrawOrders();
+    mWorldViewRectRaw = window_rect;
+
+    if (useCustomClipPlane)
+    {
+        camera->setUserClipPlane(previousClipPlane);
+    }
+
+    *camera = saved_camera;
+    set_current_modelview(saved_mod);
+    set_current_projection(saved_proj);
+    setup3DViewport();
+    LLPipeline::sUseOcclusion = old_occlusion;
+
+    return true;
+}
+
 void LLViewerWindow::destroyWindow()
 {
     if (mWindow)

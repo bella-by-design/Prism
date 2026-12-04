@@ -402,6 +402,12 @@ public:
     bool cubeSnapshot(const LLVector3 &origin, LLCubeMapArray *cubearray, S32 index, S32 face, F32 near_clip, bool render_avatars,
                       bool customCullingPlane = false, LLPlane cullingPlane = LLPlane(LLVector3(0, 0, 0), LLVector3(0, 0, 1)));
 
+    // Single-pass planar mirror snapshot using a right-handed reflected camera
+    bool planarSnapshot(const LLVector3& origin, const LLVector3& at_axis, const LLVector3& left_axis, const LLVector3& up_axis,
+                        F32 fov_y, F32 aspect, F32 near_clip, bool dynamic_render,
+                        F32& out_tan_x, F32& out_tan_y,
+                        bool useCustomClipPlane = false, LLPlane clipPlane = LLPlane(LLVector3(0, 0, 0), LLVector3(0, 0, 1)));
+
 
     // special implementation of simpleSnapshot for reflection maps
     bool            reflectionSnapshot(LLImageRaw* raw, S32 image_width, S32 image_height, const int num_render_passes);

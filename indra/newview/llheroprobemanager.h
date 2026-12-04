@@ -45,6 +45,9 @@ struct HeroProbeData
     GLint     heroShape;
     GLint     heroMipCount;
     GLint     heroProbeCount;
+    LLVector4 heroPlanarRight;
+    LLVector4 heroPlanarUp;
+    LLVector4 heroPlanarAt;
 };
 
 class alignas(16) LLHeroProbeManager
@@ -86,6 +89,7 @@ public:
     void unregisterViewerObject(LLVOVolume* drawablep);
 
     bool isMirrorPass() const { return mRenderingMirror; }
+    GLuint getPlanarTextureName() const { return mPlanarTexture; }
 
     LLVector3 mMirrorPosition;
     LLVector3     mMirrorNormal;
@@ -98,37 +102,39 @@ private:
     // update UBO used for rendering (call only once per render pipe flush)
     void updateUniforms();
 
-    // bind UBO used for rendering
+    // allocate or resize the 2D planar reflection texture to match mHeroProbeRT.screen
+    void ensurePlanarTexture(U32 width, U32 height);
 
-    // render target for cube snapshots
-    // used to generate mipmaps without doing a copy-to-texture
-    LLRenderTarget mRenderTarget;
+    // 2D planar mirror reflection texture (with hardware mipmap chain)
+    GLuint mPlanarTexture = 0;
+    U32    mPlanarWidth = 0;
+    U32    mPlanarHeight = 0;
+    bool   mPlanarHDR = true;
+    bool   mPlanarValid = false;
 
-    std::vector<LLRenderTarget> mMipChain;
+    // exact reflected planar camera basis used for the last rendered planar texture
+    LLVector4 mPlanarRight;
+    LLVector4 mPlanarUp;
+    LLVector4 mPlanarAt;
 
-    // storage for reflection probe radiance maps (plus two scratch space cubemaps)
+    // legacy cubemap pointer kept null (unused in planar mode)
     LLPointer<LLCubeMapArray> mTexture;
 
-    // vertex buffer for pushing verts to filter shaders
-    LLPointer<LLVertexBuffer> mVertexBuffer;
-
     LLPlane mCurrentClipPlane;
-
-
-    // update the specified face of the specified probe
-    void updateProbeFace(LLReflectionMap* probe, U32 face, bool is_dynamic, F32 near_clip);
-    void generateRadiance(LLReflectionMap *probe);
 
     // list of active reflection maps
     std::vector<LLPointer<LLReflectionMap>> mProbes;
 
-    LLPointer<LLReflectionMap> mDefaultProbe;  // default reflection probe to fall back to for pixels with no probe influences (should always be at cube index 0)
+    LLPointer<LLReflectionMap> mDefaultProbe;  // default reflection probe (index 0)
 
     // number of reflection probes to use for rendering
-    U32 mReflectionProbeCount;
+    U32 mReflectionProbeCount = 0;
 
     // resolution of reflection probes
     U32 mProbeResolution = 1024;
+
+    // number of mip levels in mPlanarTexture
+    U32 mMipCount = 10;
 
     // maximum LoD of reflection probes (mip levels - 1)
     F32 mMaxProbeLOD = 6.f;

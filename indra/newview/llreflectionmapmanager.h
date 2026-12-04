@@ -98,6 +98,11 @@ public:
         GLint heroShape;
         GLint heroMipCount;
         GLint heroProbeCount;
+
+        // Single-pass planar mirror reflection camera basis (16-byte aligned std140)
+        LLVector4 heroPlanarRight;
+        LLVector4 heroPlanarUp;
+        LLVector4 heroPlanarAt;
     };
 
     // allocate an environment map of the given resolution

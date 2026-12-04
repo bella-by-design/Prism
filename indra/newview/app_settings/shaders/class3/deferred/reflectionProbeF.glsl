@@ -79,6 +79,11 @@ layout (std140) uniform ReflectionProbes
     int heroShape;
     int heroMipCount;
     int heroProbeCount;
+
+    // Single-pass planar mirror reflection camera basis
+    vec4 heroPlanarRight;
+    vec4 heroPlanarUp;
+    vec4 heroPlanarAt;
 };
 
 // Inputs
@@ -693,21 +698,26 @@ vec3 sampleProbeAmbient(vec3 pos, vec3 dir, vec3 amblit)
 #if defined(HERO_PROBES)
 
 uniform vec4 clipPlane;
-uniform samplerCubeArray   heroProbes;
+uniform sampler2D heroProbes;
 
 void tapHeroProbe(inout vec3 glossenv, vec3 pos, vec3 norm, float glossiness)
 {
+    if (cube_snapshot == 1 || heroPlanarAt.w < 0.5)
+    {
+        return;
+    }
+
     float clipDist = dot(pos.xyz, clipPlane.xyz) + clipPlane.w;
-    float w = 0;
-    float dw = 0;
-    float falloffMult = 10;
+    float w = 0.0;
+    float dw = 0.0;
+    float falloffMult = 10.0;
     vec3 refnormpersp = reflect(pos.xyz, norm.xyz);
     if (heroShape < 1)
     {
-        float d = 0;
+        float d = 0.0;
         boxIntersect(pos, norm, heroBox, d, 1.0);
 
-        w = max(d, 0);
+        w = max(d, 0.0);
     }
     else
     {
@@ -717,10 +727,31 @@ void tapHeroProbe(inout vec3 glossenv, vec3 pos, vec3 norm, float glossiness)
     }
 
     clipDist = clipDist * 0.95 + 0.05;
-    clipDist = clamp(clipDist * falloffMult, 0, 1);
-    w = clamp(w * falloffMult * clipDist, 0, 1);
-    w = mix(0, w, clamp(glossiness - 0.75, 0, 1) * 4); // We only generate a quarter of the mips for the hero probes.  Linearly interpolate between normal probes and hero probes based upon glossiness.
-    glossenv = mix(glossenv, textureLod(heroProbes, vec4(env_mat * refnormpersp, 0), (1.0-glossiness)*heroMipCount).xyz, w);
+    clipDist = clamp(clipDist * falloffMult, 0.0, 1.0);
+    w = clamp(w * falloffMult * clipDist, 0.0, 1.0);
+    w = mix(0.0, w, clamp(glossiness - 0.75, 0.0, 1.0) * 4.0);
+    if (w <= 0.001)
+    {
+        return;
+    }
+
+    vec3 worldRefDir = env_mat * refnormpersp;
+    float pz = dot(worldRefDir, heroPlanarAt.xyz);
+    if (pz <= 0.0001)
+    {
+        return;
+    }
+
+    vec2 uv = vec2(dot(worldRefDir, heroPlanarRight.xyz), dot(worldRefDir, heroPlanarUp.xyz)) / pz * 0.5 + 0.5;
+    vec2 edge = min(uv, 1.0 - uv);
+    float borderFade = clamp(min(edge.x, edge.y) * 50.0, 0.0, 1.0);
+    if (borderFade <= 0.0)
+    {
+        return;
+    }
+
+    float lod = (1.0 - glossiness) * float(heroMipCount);
+    glossenv = mix(glossenv, textureLod(heroProbes, uv, lod).xyz, w * borderFade);
 }
 
 #else

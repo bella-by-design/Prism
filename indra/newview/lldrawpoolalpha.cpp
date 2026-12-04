@@ -411,12 +411,16 @@ inline void Draw(LLDrawInfo* draw, U32 mask)
     draw->mVertexBuffer->drawRange(LLRender::TRIANGLES, draw->mStart, draw->mEnd, draw->mCount, draw->mOffset);
 }
 
+static LLViewerTexture* sAlphaLastDiffuse = nullptr;
+static LLGLSLShader* sAlphaLastDiffuseShader = nullptr;
+
 bool LLDrawPoolAlpha::TexSetup(LLDrawInfo* draw, bool use_material)
 {
     bool tex_setup = false;
 
     if (draw->mGLTFMaterial)
     {
+        sAlphaLastDiffuseShader = nullptr;
         if (draw->mTextureMatrix)
         {
             tex_setup = true;
@@ -446,6 +450,7 @@ bool LLDrawPoolAlpha::TexSetup(LLDrawInfo* draw, bool use_material)
         }
         if (draw->mTextureList.size() > 1)
         {
+            sAlphaLastDiffuseShader = nullptr;
             for (U32 i = 0; i < draw->mTextureList.size(); ++i)
             {
                 if (draw->mTextureList[i].notNull())
@@ -458,13 +463,19 @@ bool LLDrawPoolAlpha::TexSetup(LLDrawInfo* draw, bool use_material)
         { //not batching textures or batch has only 1 texture -- might need a texture matrix
             if (draw->mTexture.notNull())
             {
-                if (use_material)
+                LLViewerTexture* tex = draw->mTexture.get();
+                if (tex != sAlphaLastDiffuse || current_shader != sAlphaLastDiffuseShader)
                 {
-                    current_shader->bindTexture(LLShaderMgr::DIFFUSE_MAP, draw->mTexture);
-                }
-                else
-                {
-                    gGL.getTexUnit(0)->bindFast(draw->mTexture);
+                    if (use_material)
+                    {
+                        current_shader->bindTexture(LLShaderMgr::DIFFUSE_MAP, draw->mTexture);
+                    }
+                    else
+                    {
+                        gGL.getTexUnit(0)->bindFast(draw->mTexture);
+                    }
+                    sAlphaLastDiffuse = tex;
+                    sAlphaLastDiffuseShader = current_shader;
                 }
 
                 if (draw->mTextureMatrix)
@@ -478,7 +489,12 @@ bool LLDrawPoolAlpha::TexSetup(LLDrawInfo* draw, bool use_material)
             }
             else
             {
-                gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+                if (sAlphaLastDiffuse != nullptr || current_shader != sAlphaLastDiffuseShader)
+                {
+                    gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+                    sAlphaLastDiffuse = nullptr;
+                    sAlphaLastDiffuseShader = current_shader;
+                }
             }
         }
     }
@@ -507,6 +523,7 @@ void LLDrawPoolAlpha::drawEmissive(LLDrawInfo* draw)
 
 void LLDrawPoolAlpha::renderEmissives(std::vector<LLDrawInfo*>& emissives)
 {
+    sAlphaLastDiffuseShader = nullptr;
     emissive_shader->bind();
     emissive_shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, 1.f);
 
@@ -534,6 +551,7 @@ void LLDrawPoolAlpha::renderPbrEmissives(std::vector<LLDrawInfo*>& emissives)
 
 void LLDrawPoolAlpha::renderRiggedEmissives(std::vector<LLDrawInfo*>& emissives)
 {
+    sAlphaLastDiffuseShader = nullptr;
     LLGLDepthTest depth(GL_TRUE, GL_FALSE); //disable depth writes since "emissive" is additive so sorting doesn't matter
     LLGLSLShader* shader = emissive_shader->mRiggedVariant;
     shader->bind();
@@ -582,6 +600,7 @@ void LLDrawPoolAlpha::renderRiggedPbrEmissives(std::vector<LLDrawInfo*>& emissiv
 void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    sAlphaLastDiffuseShader = nullptr;
     bool initialized_lighting = false;
     bool light_enabled = true;
 

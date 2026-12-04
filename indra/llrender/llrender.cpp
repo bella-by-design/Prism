@@ -201,6 +201,7 @@ void LLTexUnit::bindFast(LLTexture* texture)
 
     mCurrTexture = tex_name;
     mCurrTexType = target;
+    static const bool sUseBindTextureUnit = (glBindTextureUnit != nullptr);
     if (!mCurrTexture)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("MISSING TEXTURE");
@@ -215,7 +216,7 @@ void LLTexUnit::bindFast(LLTexture* texture)
         texture->bindDefaultImage(mIndex);
         glBindTexture(sGLTextureType[target], mCurrTexture);
     }
-    else if (glBindTextureUnit && !gl_tex->mTexOptionsDirty)
+    else if (sUseBindTextureUnit && !gl_tex->mTexOptionsDirty)
     {
         glBindTextureUnit(static_cast<GLuint>(mIndex), mCurrTexture);
     }

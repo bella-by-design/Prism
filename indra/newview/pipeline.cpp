@@ -2781,10 +2781,17 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
         return;
     }
 
-    if (sShadowRender && sCurSunShadowCascade >= 2 && group->mRadius > 0.f)
+    if (sShadowRender && group->mRadius > 0.f)
     {
-        const F32 min_r = (sCurSunShadowCascade == 2) ? 0.75f : 2.0f;
-        if (group->mRadius < min_r)
+        if (sCurSunShadowCascade >= 1)
+        {
+            const F32 min_r = (sCurSunShadowCascade == 1) ? 0.5f : ((sCurSunShadowCascade == 2) ? 1.5f : 3.5f);
+            if (group->mRadius < min_r)
+            {
+                return;
+            }
+        }
+        else if (sCurSunShadowCascade < 0 && group->mRadius < 0.25f)
         {
             return;
         }
@@ -3953,27 +3960,29 @@ void LLPipeline::postSort(LLCamera &camera)
                 for (size_t idx = s; idx < e; ++idx)
                 {
 #if defined(_MSC_VER)
-                    if (idx + 2 < e)
+                    if (idx + 4 < e)
                     {
-                        _mm_prefetch(reinterpret_cast<const char*>(groups[idx + 2]), _MM_HINT_T0);
+                        _mm_prefetch(reinterpret_cast<const char*>(groups[idx + 4]), _MM_HINT_T0);
                     }
 #endif
                     LLSpatialGroup* group = groups[idx];
-                    if (group->isDead()) continue;
+                    if (group->isDead() || group->mDrawMap.empty()) continue;
                     if ((use_occ && group->isOcclusionState(LLSpatialGroup::OCCLUDED)) ||
                         (hide_limit > 0.f && group->mSurfaceArea > hide_limit * llmax(group->mObjectBoxSize, 10.f)))
                     {
                         continue;
                     }
-                    if (group->mDrawMap.empty()) continue;
 
                     bool has_alpha = false;
                     bool has_rigged_alpha = false;
                     for (auto j = group->mDrawMap.begin(), j_end = group->mDrawMap.end(); j != j_end; ++j)
                     {
                         const U32 pass_type = j->first;
-                        has_alpha |= (pass_type == LLRenderPass::PASS_ALPHA);
-                        has_rigged_alpha |= (pass_type == LLRenderPass::PASS_ALPHA_RIGGED);
+                        if (r_alpha)
+                        {
+                            has_alpha |= (pass_type == LLRenderPass::PASS_ALPHA);
+                            has_rigged_alpha |= (pass_type == LLRenderPass::PASS_ALPHA_RIGGED);
+                        }
                         if (pass_type < 64 ? !(rt_mask & (1ULL << pass_type)) : !pipe->hasRenderType(pass_type))
                         {
                             continue;
@@ -11092,7 +11101,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 renderMaskedObjects(LLRenderPass::PASS_ALPHA_MASK, true, true, rigged);
             }
 
-            if (!rigged || sCurSunShadowCascade < 2)
+            if (sCurSunShadowCascade < 2 && !(rigged && sCurSunShadowCascade < 0))
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha blend");
                 LL_PROFILE_GPU_ZONE("shadow alpha blend");
@@ -11676,12 +11685,26 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
         const LLVector3 cur_cam_orig = camera.getOrigin();
         const LLVector3 cur_cam_at = camera.getAtAxis();
 
-        // Collision-free 16-frame shadow & probe schedule (100% world-space locked via inv_view reprojection):
-        //   Cascade 0: every frame (60Hz near shadows)
-        //   Cascade 1: frame % 4 == 0 (15Hz stationary, 60Hz immediately on camera move)
-        //   Cascade 2: frame % 8 == 2 (7.5Hz stationary, immediate on camera move)
-        //   Cascade 3: frame % 16 == 6 (~4Hz far skyline, immediate on camera move)
-        //   Cube snapshot (128px reflection probe): 1 cascade covers probe draw distance
+        // For nearby cube/planar mirror snapshots (<32m from main camera), reuse and reproject
+        // the already-rendered 4-cascade sun shadow maps directly into mirror view space instead
+        // of re-running shadow updateCull + stateSort + depth pass every frame.
+        if (gCubeSnapshot && sCascadeValid[0] && dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[0]) < 4096.f)
+        {
+            for (S32 j = 0; j < 4; ++j)
+            {
+                if (sCascadeValid[j])
+                {
+                    mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
+                }
+            }
+        }
+        else
+        // Collision-free 16-frame shadow schedule (100% world-space locked via inv_view reprojection):
+        //   Cascade 0: every frame (full rate near shadows)
+        //   Cascade 1: even frames (frame & 1 == 0) stationary, immediate every frame on camera move
+        //   Cascade 2: frame & 7 == 3 stationary, immediate on camera move (never collides with C1 or C3)
+        //   Cascade 3: frame & 15 == 9 stationary, immediate on camera move (never collides with C1 or C2)
+        //   Cube snapshot: 1 cascade covers probe draw distance
         for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
             if (!gCubeSnapshot && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
@@ -11689,8 +11712,9 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                 const bool cam_jumped = (dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]) > 0.25f)
                     || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.02f);
                 const bool skip_cascade = !cam_jumped && (
-                    (j == 2 && (gFrameCount & 3u) != 2u)
-                    || (j == 3 && (gFrameCount & 7u) != 5u));
+                    (j == 1 && (gFrameCount & 3u) != 0u)
+                    || (j == 2 && (gFrameCount & 7u) != 2u)
+                    || (j == 3 && (gFrameCount & 15u) != 6u));
                 if (skip_cascade)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
@@ -12198,6 +12222,27 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
             if (!gCubeSnapshot) //skip updating spot shadow maps during cubemap updates
             {
+                // Alternate projector shadow updates (slot 0 on odd frames, slot 1 on even frames)
+                // so heavy Projector 0 never collides with Sun Shadow Cascade 1 (frame & 3 == 0)
+                // and continuous rotating club projectors stay at smooth half-rate instead of double-rendering every frame.
+                // Target swaps or large position jumps update immediately.
+                static bool sSpotValid[2] = { false, false };
+                static const LLDrawable* sLastSpotDrawable[2] = { nullptr, nullptr };
+                static LLVector3 sLastSpotCenter[2];
+
+                const bool spot_jumped = !sSpotValid[i]
+                    || sLastSpotDrawable[i] != drawable
+                    || dist_vec_squared(center, sLastSpotCenter[i]) > 0.25f;
+
+                if (!spot_jumped && ((gFrameCount & 1u) != static_cast<U32>(1 - i)))
+                {
+                    continue;
+                }
+
+                sSpotValid[i] = true;
+                sLastSpotDrawable[i] = drawable;
+                sLastSpotCenter[i] = center;
+
                 LLCamera shadow_cam = camera;
                 shadow_cam.setFar(far_clip);
                 shadow_cam.setOrigin(origin);

@@ -526,6 +526,51 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
         auto* begin = gPipeline.beginRenderMap(type);
         auto* end = gPipeline.endRenderMap(type);
 
+        struct BatchSortKey
+        {
+            uintptr_t tex;
+            uintptr_t vb;
+            uintptr_t mat;
+            U32 offset;
+            LLDrawInfo* info;
+        };
+        static std::vector<BatchSortKey> sBatchKeys;
+        sBatchKeys.clear();
+        for (LLCullResult::drawinfo_iterator it = begin; it != end; )
+        {
+#if defined(_MSC_VER)
+            if (it + 2 < end)
+            {
+                _mm_prefetch(reinterpret_cast<const char*>(*(it + 2)), _MM_HINT_T0);
+            }
+#endif
+            LLDrawInfo* info = *it;
+            LLCullResult::increment_iterator(it, end);
+            if (info && info->mCount)
+            {
+                sBatchKeys.push_back({
+                    reinterpret_cast<uintptr_t>(info->mTexture.get()),
+                    reinterpret_cast<uintptr_t>(info->mVertexBuffer.get()),
+                    reinterpret_cast<uintptr_t>(info->mModelMatrix),
+                    info->mOffset,
+                    info
+                });
+            }
+        }
+        if (sBatchKeys.empty())
+        {
+            return;
+        }
+        if (sBatchKeys.size() > 1)
+        {
+            std::sort(sBatchKeys.begin(), sBatchKeys.end(), [](const BatchSortKey& a, const BatchSortKey& b) {
+                if (a.tex != b.tex) return a.tex < b.tex;
+                if (a.vb != b.vb) return a.vb < b.vb;
+                if (a.mat != b.mat) return a.mat < b.mat;
+                return a.offset < b.offset;
+            });
+        }
+
         constexpr GLsizei MAX_MULTI_DRAW = 64;
         GLsizei counts[MAX_MULTI_DRAW];
         const GLvoid* offsets[MAX_MULTI_DRAW];
@@ -536,24 +581,24 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
         LLViewerTexture* last_tex = nullptr;
         bool last_tex_known = false;
 
-        for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+        const size_t n_keys = sBatchKeys.size();
+        for (size_t idx = 0; idx < n_keys; )
         {
 #if defined(_MSC_VER)
-            if (i + 2 < end)
+            if (idx + 2 < n_keys)
             {
-                _mm_prefetch(reinterpret_cast<const char*>(*(i + 2)), _MM_HINT_T0);
+                const BatchSortKey& pf = sBatchKeys[idx + 2];
+                _mm_prefetch(reinterpret_cast<const char*>(pf.info), _MM_HINT_T0);
+                if (pf.tex)
+                {
+                    _mm_prefetch(reinterpret_cast<const char*>(pf.tex), _MM_HINT_T0);
+                }
             }
 #endif
-            LLDrawInfo* first = *i;
-            LLCullResult::increment_iterator(i, end);
+            const BatchSortKey& k0 = sBatchKeys[idx++];
+            LLDrawInfo* first = k0.info;
 
-            llassert(first);
-            if (!first || !first->mCount)
-            {
-                continue;
-            }
-
-            if ((batch_textures && first->mTextureList.size() > 1) || first->mTextureMatrix != nullptr || !first->mVertexBuffer)
+            if ((batch_textures && first->mTextureList.size() > 1) || first->mTextureMatrix != nullptr || !k0.vb)
             {
                 pushBatch(*first, texture, batch_textures);
                 matrices_synced = false;
@@ -562,9 +607,9 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
                 continue;
             }
 
-            LLVertexBuffer* vb = first->mVertexBuffer.get();
-            const LLMatrix4* model_mat = first->mModelMatrix;
-            LLViewerTexture* tex = first->mTexture.get();
+            LLVertexBuffer* vb = reinterpret_cast<LLVertexBuffer*>(k0.vb);
+            const LLMatrix4* model_mat = reinterpret_cast<const LLMatrix4*>(k0.mat);
+            LLViewerTexture* tex = reinterpret_cast<LLViewerTexture*>(k0.tex);
 
             if (!matrices_synced || model_mat != gGLLastMatrix)
             {
@@ -601,23 +646,19 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
             U32 min_start = first->mStart;
             U32 max_end = first->mEnd;
 
-            while (i != end && batch_n < MAX_MULTI_DRAW)
+            while (idx < n_keys && batch_n < MAX_MULTI_DRAW)
             {
-                LLDrawInfo* next = *i;
-                if (!next || !next->mCount)
-                {
-                    LLCullResult::increment_iterator(i, end);
-                    continue;
-                }
-                if (next->mVertexBuffer.get() != vb
-                    || next->mModelMatrix != model_mat
-                    || next->mTexture.get() != tex
-                    || next->mTextureMatrix != nullptr
-                    || (batch_textures && next->mTextureList.size() > 1))
+                const BatchSortKey& kn = sBatchKeys[idx];
+                if (kn.tex != k0.tex || kn.vb != k0.vb || kn.mat != k0.mat)
                 {
                     break;
                 }
-                LLCullResult::increment_iterator(i, end);
+                LLDrawInfo* next = kn.info;
+                if (next->mTextureMatrix != nullptr || (batch_textures && next->mTextureList.size() > 1))
+                {
+                    break;
+                }
+                ++idx;
                 if (next->mOffset == last_end_idx)
                 {
                     counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);

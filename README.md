@@ -9,6 +9,9 @@
   <img src="https://img.shields.io/badge/Platform-Windows%20x64-0ea5e9?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/OpenGL-4.3%E2%80%934.5%20Core-10b981?style=flat-square" alt="OpenGL 4.3-4.5" />
   <img src="https://img.shields.io/badge/License-LGPL--2.1-f59e0b?style=flat-square" alt="LGPL-2.1" />
+  <a href="https://my.secondlife.com/sincerelybella">
+    <img src="https://img.shields.io/badge/Second%20Life-sincerelybella.resident-0A7285?style=flat-square" alt="Second Life Profile" />
+  </a>
 </p>
 
 **Prism** is a performance-focused Windows x64 fork of the Firestorm Second Life viewer, engineered to eliminate legacy OpenGL and CPU bottlenecks in crowded, high-detail sims.
@@ -102,3 +105,7 @@ Measured on **AMD Ryzen 9 5900X, NVIDIA RTX 4060 8 GB, 64 GB RAM, Windows 11 x64
    cmake --build phoenix-firestorm\build-vc180-64 --target firestorm-bin
    ```
 3. **Documentation & Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md), and [AGENTS.md](AGENTS.md).
+
+---
+
+Created and maintained by **sincerelybella** (`sincerelybella.resident`) — [my.secondlife.com/sincerelybella](https://my.secondlife.com/sincerelybella).

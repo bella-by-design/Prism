@@ -422,8 +422,9 @@ namespace
 {
     std::unordered_map<U32, S32>& get_fbo_drawbuf_cache()
     {
-        static std::unordered_map<U32, S32> cache;
-        return cache;
+        // Heap-allocated so static ~LLPipeline() at exit never touches a destroyed map.
+        static auto* cache = new std::unordered_map<U32, S32>();
+        return *cache;
     }
 }
 

@@ -355,6 +355,7 @@ public:
     static void applyModelMatrix(const LLMatrix4* model_matrix);
     void pushBatches(U32 type, bool texture = true, bool batch_textures = false);
     void pushUntexturedBatches(U32 type);
+    void pushUntexturedBatchesMulti(const U32* types, size_t num_types, bool rigged);
 
     void pushRiggedBatches(U32 type, bool texture = true, bool batch_textures = false);
     void pushUntexturedRiggedBatches(U32 type);

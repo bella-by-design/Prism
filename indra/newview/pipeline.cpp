@@ -3112,46 +3112,43 @@ void LLPipeline::updateGeom(F32 max_dtime)
 
 void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
 {
-    if(drawablep && !drawablep->isDead())
+    if (drawablep && !drawablep->isDead()) [[likely]]
     {
-        if (drawablep->isSpatialBridge())
+        if (!drawablep->isSpatialBridge()) [[likely]]
         {
-            const LLDrawable* root = ((LLSpatialBridge*) drawablep)->mDrawable;
-            llassert(root); // trying to catch a bad assumption
+            sCull->pushDrawable(drawablep);
+            drawablep->setVisible(camera);
+            return;
+        }
 
-            if (root && //  // this test may not be needed, see above
-                    root->getVObj()->isAttachment())
+        const LLDrawable* root = ((LLSpatialBridge*) drawablep)->mDrawable;
+        llassert(root); // trying to catch a bad assumption
+
+        if (root && root->getVObj()->isAttachment())
+        {
+            if (sShadowRender && (gCubeSnapshot || sCurSunShadowCascade >= 2))
             {
-                if (sShadowRender && (gCubeSnapshot || sCurSunShadowCascade >= 2))
+                return;
+            }
+            LLDrawable* rootparent = root->getParent();
+            if (rootparent) // this IS sometimes NULL
+            {
+                LLViewerObject *vobj = rootparent->getVObj();
+                llassert(vobj); // trying to catch a bad assumption
+                if (vobj) // this test may not be needed, see above
                 {
-                    return;
-                }
-                LLDrawable* rootparent = root->getParent();
-                if (rootparent) // this IS sometimes NULL
-                {
-                    LLViewerObject *vobj = rootparent->getVObj();
-                    llassert(vobj); // trying to catch a bad assumption
-                    if (vobj) // this test may not be needed, see above
+                    LLVOAvatar* av = vobj->asAvatar();
+                    if (av &&
+                        ((!sImpostorRender && av->isImpostor()) //ignore impostor flag during impostor pass
+                         //|| av->isInMuteList() // <FS:Ansariel> Partially undo MAINT-5700: Draw imposter for muted avatars
+                         || (LLVOAvatar::AOA_JELLYDOLL == av->getOverallAppearance() && !av->needsImpostorUpdate()) ))
                     {
-                        LLVOAvatar* av = vobj->asAvatar();
-                        if (av &&
-                            ((!sImpostorRender && av->isImpostor()) //ignore impostor flag during impostor pass
-                             //|| av->isInMuteList() // <FS:Ansariel> Partially undo MAINT-5700: Draw imposter for muted avatars
-                             || (LLVOAvatar::AOA_JELLYDOLL == av->getOverallAppearance() && !av->needsImpostorUpdate()) ))
-                        {
-                            return;
-                        }
+                        return;
                     }
                 }
             }
-            sCull->pushBridge((LLSpatialBridge*) drawablep);
         }
-        else
-        {
-
-            sCull->pushDrawable(drawablep);
-        }
-
+        sCull->pushBridge((LLSpatialBridge*) drawablep);
         drawablep->setVisible(camera);
     }
 }
@@ -3528,7 +3525,15 @@ void LLPipeline::stateSort(LLDrawable* drawablep, LLCamera& camera)
         return;
     }
 
-    if (LLSelectMgr::getInstance()->mHideSelectedObjects)
+    static U32 sStateSortHideFrame = 0xFFFFFFFF;
+    static bool sStateSortHideSelected = false;
+    if (sStateSortHideFrame != gFrameCount)
+    {
+        sStateSortHideSelected = LLSelectMgr::getInstance()->mHideSelectedObjects;
+        sStateSortHideFrame = gFrameCount;
+    }
+
+    if (sStateSortHideSelected) [[unlikely]]
     {
 //      if (drawablep->getVObj().notNull() &&
 //          drawablep->getVObj()->isSelected())
@@ -3561,28 +3566,42 @@ void LLPipeline::stateSort(LLDrawable* drawablep, LLCamera& camera)
 
     assertInitialized();
 
-    if (hasRenderType(drawablep->mRenderType))
+    if (!drawablep->isState(LLDrawable::INVISIBLE|LLDrawable::FORCE_INVISIBLE))
     {
-        if (!drawablep->isState(LLDrawable::INVISIBLE|LLDrawable::FORCE_INVISIBLE))
-        {
-            drawablep->setVisible(camera, NULL, false);
-        }
+        drawablep->setVisible(camera, NULL, false);
     }
 
     if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot)
     {
-        //if (drawablep->isVisible()) isVisible() check here is redundant, if it wasn't visible, it wouldn't be here
+        static LLVector3 sLastSSCamOrigin(0.f, 0.f, 0.f);
+        static LLVector3 sLastSSCamAt(0.f, 0.f, 0.f);
+        static U32 sLastSSCamFrame = 0xFFFFFFFF;
+        static bool sSSCamMovedThisFrame = true;
+        if (sLastSSCamFrame != gFrameCount)
         {
-            if (!drawablep->isActive())
+            const LLVector3& cur_orig = camera.getOrigin();
+            const LLVector3& cur_at = camera.getAtAxis();
+            sSSCamMovedThisFrame = (dist_vec_squared(cur_orig, sLastSSCamOrigin) > 0.0001f)
+                                || (dist_vec_squared(cur_at, sLastSSCamAt) > 0.00001f);
+            sLastSSCamOrigin = cur_orig;
+            sLastSSCamAt = cur_at;
+            sLastSSCamFrame = gFrameCount;
+        }
+
+        if (!drawablep->isActive())
+        {
+            if (sSSCamMovedThisFrame
+                || drawablep->mDistanceWRTCamera <= 0.f
+                || (((gFrameCount + (reinterpret_cast<uintptr_t>(drawablep) >> 6)) & 15u) == 0u))
             {
                 bool force_update = false;
                 drawablep->updateDistance(camera, force_update);
             }
-            else if (drawablep->isAvatar())
-            {
-                bool force_update = false;
-                drawablep->updateDistance(camera, force_update); // calls vobj->updateLOD() which calls LLVOAvatar::updateVisibility()
-            }
+        }
+        else if (drawablep->isAvatar())
+        {
+            bool force_update = false;
+            drawablep->updateDistance(camera, force_update); // calls vobj->updateLOD() which calls LLVOAvatar::updateVisibility()
         }
     }
 
@@ -8042,6 +8061,7 @@ void LLPipeline::renderAlphaObjects(bool rigged)
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
 
+    int active_shader = 0; // 0 = none, 1 = standard mask, 2 = GLTF blend
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
         LLDrawInfo* pparams = *i;
@@ -8054,22 +8074,32 @@ void LLPipeline::renderAlphaObjects(bool rigged)
             continue;
         }
 
-        if (rigged)
+        const bool is_gltf = pparams->mGLTFMaterial.notNull();
+        const int want_shader = is_gltf ? 2 : 1;
+        if (active_shader != want_shader)
         {
-            if (pparams->mGLTFMaterial)
+            if (is_gltf)
             {
                 gDeferredShadowGLTFAlphaBlendProgram.bind(rigged);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
-                LLRenderPass::pushRiggedGLTFBatch(*pparams, lastAvatarGLTF, lastMeshIdGLTF, skipLastSkinGLTF);
             }
             else
             {
                 gDeferredShadowAlphaMaskProgram.bind(rigged);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
+            }
+            LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
+            LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
+            LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
+            active_shader = want_shader;
+        }
+
+        if (rigged)
+        {
+            if (is_gltf)
+            {
+                LLRenderPass::pushRiggedGLTFBatch(*pparams, lastAvatarGLTF, lastMeshIdGLTF, skipLastSkinGLTF);
+            }
+            else
+            {
                 if (mSimplePool->uploadMatrixPalette(pparams->mAvatar, pparams->mSkinInfo, lastAvatar, lastMeshId, skipLastSkin))
                 {
                     mSimplePool->pushBatch(*pparams, true, true);
@@ -8078,20 +8108,12 @@ void LLPipeline::renderAlphaObjects(bool rigged)
         }
         else
         {
-            if (pparams->mGLTFMaterial)
+            if (is_gltf)
             {
-                gDeferredShadowGLTFAlphaBlendProgram.bind(rigged);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
                 LLRenderPass::pushGLTFBatch(*pparams);
             }
             else
             {
-                gDeferredShadowAlphaMaskProgram.bind(rigged);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
-                LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
-                LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
                 mSimplePool->pushBatch(*pparams, true, true);
             }
         }
@@ -11025,10 +11047,11 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         LL_PROFILE_GPU_ZONE("shadow simple");
         gGL.getTexUnit(0)->disable();
 
-        for (U32 type : types)
-        {
-            renderObjects(type, false, false, rigged);
-        }
+        gGL.loadMatrix(gGLModelView);
+        gGLLastMatrix = NULL;
+        mSimplePool->pushUntexturedBatchesMulti(types, std::size(types), rigged);
+        gGL.loadMatrix(gGLModelView);
+        gGLLastMatrix = NULL;
 
         renderGLTFObjects(LLRenderPass::PASS_GLTF_PBR, false, rigged);
 
@@ -11667,7 +11690,7 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                     || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.02f);
                 const bool skip_cascade = !cam_jumped && (
                     (j == 2 && (gFrameCount & 3u) != 2u)
-                    || (j == 3 && (gFrameCount & 7u) != 6u));
+                    || (j == 3 && (gFrameCount & 7u) != 5u));
                 if (skip_cascade)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;

@@ -94,21 +94,21 @@ void LLXformMatrix::updateMatrix(bool update_bounds)
 
     if (update_bounds && (mChanged & MOVED))
     {
-        mMin.mV[0] = mMax.mV[0] = mWorldMatrix.mMatrix[3][0];
-        mMin.mV[1] = mMax.mV[1] = mWorldMatrix.mMatrix[3][1];
-        mMin.mV[2] = mMax.mV[2] = mWorldMatrix.mMatrix[3][2];
+        const F32 tx = mWorldMatrix.mMatrix[3][0];
+        const F32 ty = mWorldMatrix.mMatrix[3][1];
+        const F32 tz = mWorldMatrix.mMatrix[3][2];
 
-        F32 f0 = (fabs(mWorldMatrix.mMatrix[0][0])+fabs(mWorldMatrix.mMatrix[1][0])+fabs(mWorldMatrix.mMatrix[2][0])) * 0.5f;
-        F32 f1 = (fabs(mWorldMatrix.mMatrix[0][1])+fabs(mWorldMatrix.mMatrix[1][1])+fabs(mWorldMatrix.mMatrix[2][1])) * 0.5f;
-        F32 f2 = (fabs(mWorldMatrix.mMatrix[0][2])+fabs(mWorldMatrix.mMatrix[1][2])+fabs(mWorldMatrix.mMatrix[2][2])) * 0.5f;
+        const F32 f0 = (fabsf(mWorldMatrix.mMatrix[0][0]) + fabsf(mWorldMatrix.mMatrix[1][0]) + fabsf(mWorldMatrix.mMatrix[2][0])) * 0.5f;
+        const F32 f1 = (fabsf(mWorldMatrix.mMatrix[0][1]) + fabsf(mWorldMatrix.mMatrix[1][1]) + fabsf(mWorldMatrix.mMatrix[2][1])) * 0.5f;
+        const F32 f2 = (fabsf(mWorldMatrix.mMatrix[0][2]) + fabsf(mWorldMatrix.mMatrix[1][2]) + fabsf(mWorldMatrix.mMatrix[2][2])) * 0.5f;
 
-        mMin.mV[0] -= f0;
-        mMin.mV[1] -= f1;
-        mMin.mV[2] -= f2;
+        mMin.mV[0] = tx - f0;
+        mMin.mV[1] = ty - f1;
+        mMin.mV[2] = tz - f2;
 
-        mMax.mV[0] += f0;
-        mMax.mV[1] += f1;
-        mMax.mV[2] += f2;
+        mMax.mV[0] = tx + f0;
+        mMax.mV[1] = ty + f1;
+        mMax.mV[2] = tz + f2;
     }
 }
 

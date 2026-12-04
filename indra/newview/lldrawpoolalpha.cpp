@@ -442,8 +442,7 @@ bool LLDrawPoolAlpha::TexSetup(LLDrawInfo* draw, bool use_material)
         }
         else if (current_shader == simple_shader || current_shader == simple_shader->mRiggedVariant)
         {
-            current_shader->bindTexture(LLShaderMgr::BUMP_MAP, LLViewerFetchedTexture::sFlatNormalImagep);
-            current_shader->bindTexture(LLShaderMgr::SPECULAR_MAP, LLViewerFetchedTexture::sWhiteImagep);
+            // Flat normal / white specular maps are already bound once per shader switch in renderAlpha.
         }
         if (draw->mTextureList.size() > 1)
         {
@@ -676,9 +675,28 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 
             U32 last_blend_src = 0xFFFFFFFF;
             U32 last_blend_dst = 0xFFFFFFFF;
+            LLGLSLShader* last_uniform_shader = nullptr;
+            LLVector4 last_spec_color(-1.f, -1.f, -1.f, -1.f);
+            F32 last_env_intensity = -1.f;
+            F32 last_brightness = -1.f;
+            bool flat_maps_bound = false;
+            bool cull_disabled_mat = false;
+            LLVertexBuffer* last_vb = nullptr;
 
-            for (LLSpatialGroup::drawmap_elem_t::iterator k = draw_info.begin(); k != draw_info.end(); ++k)
+            const auto k_end = draw_info.end();
+            for (LLSpatialGroup::drawmap_elem_t::iterator k = draw_info.begin(); k != k_end; ++k)
             {
+#if defined(_MSC_VER)
+                if (k + 2 < k_end)
+                {
+                    LLDrawInfo* pf = *(k + 2);
+                    _mm_prefetch(reinterpret_cast<const char*>(pf), _MM_HINT_T0);
+                    if (pf)
+                    {
+                        _mm_prefetch(reinterpret_cast<const char*>(pf->mVertexBuffer.get()), _MM_HINT_T0);
+                    }
+                }
+#endif
                 LLDrawInfo& params = **k;
                 if ((bool)params.mAvatar != rigged)
                 {
@@ -687,12 +705,21 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("ra - push batch");
 
-                LLRenderPass::applyModelMatrix(params);
+                if (params.mModelMatrix != gGLLastMatrix)
+                {
+                    LLRenderPass::applyModelMatrix(params);
+                }
 
                 LLMaterial* mat = NULL;
                 LLGLTFMaterial *gltf_mat = params.mGLTFMaterial;
 
-                LLGLDisable cull_face(gltf_mat && gltf_mat->mDoubleSided ? GL_CULL_FACE : 0);
+                const bool want_disable_cull = (gltf_mat && gltf_mat->mDoubleSided);
+                if (!disable_cull && want_disable_cull != cull_disabled_mat)
+                {
+                    if (want_disable_cull) glDisable(GL_CULL_FACE);
+                    else glEnable(GL_CULL_FACE);
+                    cull_disabled_mat = want_disable_cull;
+                }
 
                 if (gltf_mat && gltf_mat->mAlphaMode == LLGLTFMaterial::ALPHA_MODE_BLEND)
                 {
@@ -706,6 +733,9 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                     if (current_shader != target_shader)
                     {
                         gPipeline.bindDeferredShaderFast(*target_shader);
+                        last_uniform_shader = nullptr;
+                        flat_maps_bound = false;
+                        last_vb = nullptr;
                     }
 
                     params.mGLTFMaterial->bind(params.mTexture);
@@ -763,6 +793,9 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                     {// If we need shaders, and we're not ALREADY using the proper shader, then bind it
                     // (this way we won't rebind shaders unnecessarily).
                         gPipeline.bindDeferredShaderFast(*target_shader);
+                        last_uniform_shader = nullptr;
+                        flat_maps_bound = false;
+                        last_vb = nullptr;
 
                         if (params.mFullbright)
                         { // make sure the bind the exposure map for fullbright shaders so they can cancel out exposure
@@ -788,15 +821,54 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 
                     if (current_shader)
                     {
-                        current_shader->uniform4f(LLShaderMgr::SPECULAR_COLOR, spec_color.mV[VRED], spec_color.mV[VGREEN], spec_color.mV[VBLUE], spec_color.mV[VALPHA]);
-                        current_shader->uniform1f(LLShaderMgr::ENVIRONMENT_INTENSITY, env_intensity);
-                        current_shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, brightness);
+                        if (current_shader != last_uniform_shader)
+                        {
+                            current_shader->uniform4f(LLShaderMgr::SPECULAR_COLOR, spec_color.mV[VRED], spec_color.mV[VGREEN], spec_color.mV[VBLUE], spec_color.mV[VALPHA]);
+                            current_shader->uniform1f(LLShaderMgr::ENVIRONMENT_INTENSITY, env_intensity);
+                            current_shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, brightness);
+                            last_uniform_shader = current_shader;
+                            last_spec_color = spec_color;
+                            last_env_intensity = env_intensity;
+                            last_brightness = brightness;
+                        }
+                        else
+                        {
+                            if (spec_color != last_spec_color)
+                            {
+                                current_shader->uniform4f(LLShaderMgr::SPECULAR_COLOR, spec_color.mV[VRED], spec_color.mV[VGREEN], spec_color.mV[VBLUE], spec_color.mV[VALPHA]);
+                                last_spec_color = spec_color;
+                            }
+                            if (env_intensity != last_env_intensity)
+                            {
+                                current_shader->uniform1f(LLShaderMgr::ENVIRONMENT_INTENSITY, env_intensity);
+                                last_env_intensity = env_intensity;
+                            }
+                            if (brightness != last_brightness)
+                            {
+                                current_shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, brightness);
+                                last_brightness = brightness;
+                            }
+                        }
                     }
                 }
 
                 if (params.mAvatar && !uploadMatrixPalette(params.mAvatar, params.mSkinInfo, lastAvatar, lastMeshId, lastAvatarShader, skipLastSkin))
                 {
                     continue;
+                }
+
+                if (!mat && !gltf_mat && (current_shader == simple_shader || current_shader == simple_shader->mRiggedVariant))
+                {
+                    if (!flat_maps_bound)
+                    {
+                        current_shader->bindTexture(LLShaderMgr::BUMP_MAP, LLViewerFetchedTexture::sFlatNormalImagep);
+                        current_shader->bindTexture(LLShaderMgr::SPECULAR_MAP, LLViewerFetchedTexture::sWhiteImagep);
+                        flat_maps_bound = true;
+                    }
+                }
+                else if (mat)
+                {
+                    flat_maps_bound = false;
                 }
 
                 bool tex_setup = TexSetup(&params, (mat != nullptr));
@@ -818,8 +890,13 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                         reset_minimum_alpha = true;
                     }
 
-                    params.mVertexBuffer->setBuffer();
-                    params.mVertexBuffer->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
+                    LLVertexBuffer* vb = params.mVertexBuffer.get();
+                    if (vb != last_vb)
+                    {
+                        vb->setBuffer();
+                        last_vb = vb;
+                    }
+                    vb->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
                     stop_glerror();
 
                     if (reset_minimum_alpha)
@@ -863,6 +940,11 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                     gGL.loadIdentity();
                     gGL.matrixMode(LLRender::MM_MODELVIEW);
                 }
+            }
+            if (cull_disabled_mat)
+            {
+                glEnable(GL_CULL_FACE);
+                cull_disabled_mat = false;
             }
 
             // render emissive faces into alpha channel for bloom effects

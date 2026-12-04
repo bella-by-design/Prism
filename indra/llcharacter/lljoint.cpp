@@ -197,19 +197,25 @@ void LLJoint::setSupport(const std::string& support_name)
 //-----------------------------------------------------------------------------
 void LLJoint::touch(U32 flags)
 {
-    if ((flags | mDirtyFlags) != mDirtyFlags)
+    if ((flags & ~mDirtyFlags) != 0)
     {
         sNumTouches++;
         mDirtyFlags |= flags;
-        U32 child_flags = flags;
-        if (flags & ROTATION_DIRTY)
-        {
-            child_flags |= POSITION_DIRTY;
-        }
+        const U32 child_flags = (flags & ROTATION_DIRTY) ? (flags | POSITION_DIRTY) : flags;
 
         for (LLJoint* joint : mChildren)
         {
-            joint->touch(child_flags);
+            if ((child_flags & ~joint->mDirtyFlags) != 0)
+            {
+                if (joint->mChildren.empty())
+                {
+                    joint->mDirtyFlags |= child_flags;
+                }
+                else
+                {
+                    joint->touch(child_flags);
+                }
+            }
         }
     }
 }

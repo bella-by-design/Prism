@@ -760,6 +760,269 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
     }
 }
 
+    // Merge all untextured shadow/depth passes sharing the same shader into a single
+    // VB/matrix-sorted coalesced + MDI submission to eliminate cross-type draw breaks.
+    void LLRenderPass::pushUntexturedBatchesMulti(const U32* types, size_t num_types, bool rigged)
+    {
+        LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+        struct UntexKey
+        {
+            uintptr_t vb;
+            uintptr_t mat;
+            U32 offset;
+            LLDrawInfo* info;
+        };
+        static std::vector<UntexKey> sStaticKeys;
+        static std::vector<LLDrawInfo*> sRiggedMerged;
+
+        if (!rigged)
+        {
+            sStaticKeys.clear();
+            for (size_t t = 0; t < num_types; ++t)
+            {
+                auto* begin = gPipeline.beginRenderMap(types[t]);
+                auto* end = gPipeline.endRenderMap(types[t]);
+                for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+                {
+#if defined(_MSC_VER)
+                    if (i + 2 < end)
+                    {
+                        _mm_prefetch(reinterpret_cast<const char*>(*(i + 2)), _MM_HINT_T0);
+                    }
+#endif
+                    LLDrawInfo* info = *i;
+                    LLCullResult::increment_iterator(i, end);
+                    if (info && info->mCount && info->mVertexBuffer)
+                    {
+                        sStaticKeys.push_back({
+                            reinterpret_cast<uintptr_t>(info->mVertexBuffer.get()),
+                            reinterpret_cast<uintptr_t>(info->mModelMatrix),
+                            info->mOffset,
+                            info
+                        });
+                    }
+                }
+            }
+
+            if (sStaticKeys.empty())
+            {
+                return;
+            }
+
+            if (sStaticKeys.size() > 1)
+            {
+                std::sort(sStaticKeys.begin(), sStaticKeys.end(), [](const UntexKey& a, const UntexKey& b) {
+                    if (a.vb != b.vb) return a.vb < b.vb;
+                    if (a.mat != b.mat) return a.mat < b.mat;
+                    return a.offset < b.offset;
+                });
+            }
+
+            constexpr GLsizei MAX_MULTI_DRAW = 64;
+            GLsizei counts[MAX_MULTI_DRAW];
+            const GLvoid* offsets[MAX_MULTI_DRAW];
+            bool matrices_synced = false;
+            LLVertexBuffer* last_vb = nullptr;
+            size_t idx_stride = 2;
+            GLenum idx_type = GL_UNSIGNED_SHORT;
+
+            const size_t n = sStaticKeys.size();
+            for (size_t idx = 0; idx < n; )
+            {
+#if defined(_MSC_VER)
+                if (idx + 2 < n)
+                {
+                    _mm_prefetch(reinterpret_cast<const char*>(sStaticKeys[idx + 2].info), _MM_HINT_T0);
+                }
+#endif
+                const UntexKey& k0 = sStaticKeys[idx++];
+                LLDrawInfo* first = k0.info;
+                LLVertexBuffer* vb = reinterpret_cast<LLVertexBuffer*>(k0.vb);
+                const LLMatrix4* model_mat = reinterpret_cast<const LLMatrix4*>(k0.mat);
+
+                if (!matrices_synced || model_mat != gGLLastMatrix)
+                {
+                    applyModelMatrix(model_mat);
+                    gGL.syncMatrices();
+                    matrices_synced = true;
+                }
+                if (vb != last_vb)
+                {
+                    vb->setBuffer();
+                    const U32 num_indices = vb->getNumIndices();
+                    idx_stride = (num_indices > 0 && vb->getIndicesSize() == num_indices * 4) ? 4 : 2;
+                    idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                    last_vb = vb;
+                }
+
+                GLsizei batch_n = 1;
+                counts[0] = static_cast<GLsizei>(first->mCount);
+                offsets[0] = reinterpret_cast<const GLvoid*>(first->mOffset * idx_stride);
+                U32 last_end_idx = first->mOffset + first->mCount;
+                U32 min_start = first->mStart;
+                U32 max_end = first->mEnd;
+
+                while (idx < n && batch_n < MAX_MULTI_DRAW)
+                {
+                    const UntexKey& kn = sStaticKeys[idx];
+                    if (kn.vb != k0.vb || kn.mat != k0.mat)
+                    {
+                        break;
+                    }
+                    ++idx;
+                    LLDrawInfo* next = kn.info;
+                    if (next->mOffset == last_end_idx)
+                    {
+                        counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                        last_end_idx += next->mCount;
+                        if (next->mStart < min_start) min_start = next->mStart;
+                        if (next->mEnd > max_end) max_end = next->mEnd;
+                    }
+                    else
+                    {
+                        counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                        offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                        last_end_idx = next->mOffset + next->mCount;
+                        ++batch_n;
+                    }
+                }
+
+                if (batch_n == 1)
+                {
+                    glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+                }
+                else
+                {
+                    submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+                }
+            }
+            return;
+        }
+
+        sRiggedMerged.clear();
+        for (size_t t = 0; t < num_types; ++t)
+        {
+            const U32 pass_type = types[t] + 1;
+            auto* begin = gPipeline.beginRenderMap(pass_type);
+            auto* end = gPipeline.endRenderMap(pass_type);
+            for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+            {
+                LLDrawInfo* info = *i;
+                LLCullResult::increment_iterator(i, end);
+                if (info && info->mCount && info->mVertexBuffer)
+                {
+                    sRiggedMerged.push_back(info);
+                }
+            }
+        }
+
+        if (sRiggedMerged.empty())
+        {
+            return;
+        }
+
+        if (sRiggedMerged.size() > 1)
+        {
+            std::sort(sRiggedMerged.begin(), sRiggedMerged.end(), [](const LLDrawInfo* a, const LLDrawInfo* b) {
+                if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+                if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+                if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+                if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+                return a->mOffset < b->mOffset;
+            });
+        }
+
+        constexpr GLsizei MAX_MULTI_DRAW = 64;
+        GLsizei counts[MAX_MULTI_DRAW];
+        const GLvoid* offsets[MAX_MULTI_DRAW];
+        bool matrices_synced = false;
+        LLVertexBuffer* last_vb = nullptr;
+        size_t idx_stride = 2;
+        GLenum idx_type = GL_UNSIGNED_SHORT;
+        const LLVOAvatar* lastAvatar = nullptr;
+        U64 lastMeshId = 0;
+        bool skipLastSkin = false;
+
+        const size_t n = sRiggedMerged.size();
+        for (size_t idx = 0; idx < n; )
+        {
+#if defined(_MSC_VER)
+            if (idx + 2 < n)
+            {
+                LLDrawInfo* pf = sRiggedMerged[idx + 2];
+                _mm_prefetch(reinterpret_cast<const char*>(pf), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(pf->mVertexBuffer.get()), _MM_HINT_T0);
+            }
+#endif
+            LLDrawInfo* first = sRiggedMerged[idx++];
+            if (!uploadMatrixPalette(first->mAvatar, first->mSkinInfo, lastAvatar, lastMeshId, skipLastSkin))
+            {
+                continue;
+            }
+
+            LLVertexBuffer* vb = first->mVertexBuffer.get();
+            const LLMatrix4* model_mat = first->mModelMatrix;
+
+            if (!matrices_synced || model_mat != gGLLastMatrix)
+            {
+                applyModelMatrix(model_mat);
+                gGL.syncMatrices();
+                matrices_synced = true;
+            }
+            if (vb != last_vb)
+            {
+                vb->setBuffer();
+                const U32 num_indices = vb->getNumIndices();
+                idx_stride = (num_indices > 0 && vb->getIndicesSize() == num_indices * 4) ? 4 : 2;
+                idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+                last_vb = vb;
+            }
+
+            GLsizei batch_n = 1;
+            counts[0] = static_cast<GLsizei>(first->mCount);
+            offsets[0] = reinterpret_cast<const GLvoid*>(first->mOffset * idx_stride);
+            U32 last_end_idx = first->mOffset + first->mCount;
+            U32 min_start = first->mStart;
+            U32 max_end = first->mEnd;
+
+            while (idx < n && batch_n < MAX_MULTI_DRAW)
+            {
+                LLDrawInfo* next = sRiggedMerged[idx];
+                if (next->mVertexBuffer.get() != vb
+                    || next->mModelMatrix != model_mat
+                    || next->mAvatar != first->mAvatar
+                    || next->mSkinInfo != first->mSkinInfo)
+                {
+                    break;
+                }
+                ++idx;
+                if (next->mOffset == last_end_idx)
+                {
+                    counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                    last_end_idx += next->mCount;
+                    if (next->mStart < min_start) min_start = next->mStart;
+                    if (next->mEnd > max_end) max_end = next->mEnd;
+                }
+                else
+                {
+                    counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                    offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                    last_end_idx = next->mOffset + next->mCount;
+                    ++batch_n;
+                }
+            }
+
+            if (batch_n == 1)
+            {
+                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            }
+            else
+            {
+                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+            }
+        }
+    }
+
 void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
@@ -777,6 +1040,8 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
         const GLvoid* offsets[MAX_MULTI_DRAW];
         bool matrices_synced = false;
         LLVertexBuffer* last_vb = nullptr;
+        LLViewerTexture* last_tex = nullptr;
+        bool last_tex_known = false;
         size_t idx_stride = 2;
         GLenum idx_type = GL_UNSIGNED_SHORT;
 
@@ -785,7 +1050,12 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
 #if defined(_MSC_VER)
             if (i + 2 < end)
             {
-                _mm_prefetch(reinterpret_cast<const char*>(*(i + 2)), _MM_HINT_T0);
+                LLDrawInfo* pf = *(i + 2);
+                _mm_prefetch(reinterpret_cast<const char*>(pf), _MM_HINT_T0);
+                if (pf && pf->mTexture.notNull())
+                {
+                    _mm_prefetch(reinterpret_cast<const char*>(pf->mTexture.get()), _MM_HINT_T0);
+                }
             }
 #endif
             LLDrawInfo* first = *i;
@@ -804,6 +1074,7 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
                 pushBatch(*first, texture, batch_textures);
                 matrices_synced = false;
                 last_vb = nullptr;
+                last_tex_known = false;
                 continue;
             }
 
@@ -814,13 +1085,18 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
             }
 
             LLViewerTexture* tex = first->mTexture.get();
-            if (tex)
+            if (!last_tex_known || tex != last_tex)
             {
-                gGL.getTexUnit(0)->bindFast(tex);
-            }
-            else
-            {
-                gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+                if (tex)
+                {
+                    gGL.getTexUnit(0)->bindFast(tex);
+                }
+                else
+                {
+                    gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+                }
+                last_tex = tex;
+                last_tex_known = true;
             }
 
             LLVertexBuffer* vb = first->mVertexBuffer.get();
@@ -1009,16 +1285,177 @@ void LLRenderPass::pushUntexturedRiggedBatches(U32 type)
 void LLRenderPass::pushMaskBatches(U32 type, bool texture, bool batch_textures)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    F32 lastCutoff = -1.f;
+    bool matrices_synced = false;
+    LLVertexBuffer* last_vb = nullptr;
+    LLViewerTexture* last_tex = nullptr;
+    bool last_tex_known = false;
+    size_t idx_stride = 2;
+    GLenum idx_type = GL_UNSIGNED_SHORT;
+
+    constexpr GLsizei MAX_MULTI_DRAW = 64;
+    GLsizei counts[MAX_MULTI_DRAW];
+    const GLvoid* offsets[MAX_MULTI_DRAW];
+
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    struct MaskSortKey
+    {
+        F32 cutoff;
+        U32 offset;
+        uintptr_t tex;
+        uintptr_t vb;
+        uintptr_t mat;
+        LLDrawInfo* info;
+    };
+    static std::vector<MaskSortKey> sMaskKeys;
+    sMaskKeys.clear();
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
-        LLDrawInfo* pparams = *i;
-        LLCullResult::increment_iterator(i, end);
-        if (pparams)
+#if defined(_MSC_VER)
+        if (i + 2 < end)
         {
-            LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(pparams->mAlphaMaskCutoff);
-            pushBatch(*pparams, texture, batch_textures);
+            _mm_prefetch(reinterpret_cast<const char*>(*(i + 2)), _MM_HINT_T0);
+        }
+#endif
+        LLDrawInfo* info = *i;
+        LLCullResult::increment_iterator(i, end);
+        if (info && info->mCount)
+        {
+            sMaskKeys.push_back({
+                info->mAlphaMaskCutoff,
+                info->mOffset,
+                reinterpret_cast<uintptr_t>(info->mTexture.get()),
+                reinterpret_cast<uintptr_t>(info->mVertexBuffer.get()),
+                reinterpret_cast<uintptr_t>(info->mModelMatrix),
+                info
+            });
+        }
+    }
+    if (sMaskKeys.empty())
+    {
+        return;
+    }
+    if (sMaskKeys.size() > 1)
+    {
+        std::sort(sMaskKeys.begin(), sMaskKeys.end(), [](const MaskSortKey& a, const MaskSortKey& b) {
+            if (a.cutoff != b.cutoff) return a.cutoff < b.cutoff;
+            if (a.tex != b.tex) return a.tex < b.tex;
+            if (a.vb != b.vb) return a.vb < b.vb;
+            if (a.mat != b.mat) return a.mat < b.mat;
+            return a.offset < b.offset;
+        });
+    }
+    const size_t n_mask = sMaskKeys.size();
+    for (size_t idx = 0; idx < n_mask; )
+    {
+#if defined(_MSC_VER)
+        if (idx + 2 < n_mask)
+        {
+            const MaskSortKey& pf = sMaskKeys[idx + 2];
+            _mm_prefetch(reinterpret_cast<const char*>(pf.info), _MM_HINT_T0);
+            if (pf.tex)
+            {
+                _mm_prefetch(reinterpret_cast<const char*>(pf.tex), _MM_HINT_T0);
+            }
+        }
+#endif
+        const MaskSortKey& k0 = sMaskKeys[idx++];
+        LLDrawInfo* first = k0.info;
+        if (k0.cutoff != lastCutoff)
+        {
+            LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(k0.cutoff);
+            lastCutoff = k0.cutoff;
+        }
+        if ((batch_textures && first->mTextureList.size() > 1) || first->mTextureMatrix != nullptr || !k0.vb)
+        {
+            pushBatch(*first, texture, batch_textures);
+            matrices_synced = false;
+            last_vb = nullptr;
+            last_tex_known = false;
+            continue;
+        }
+
+        const LLMatrix4* model_mat = reinterpret_cast<const LLMatrix4*>(k0.mat);
+        if (model_mat != gGLLastMatrix)
+        {
+            applyModelMatrix(model_mat);
+            matrices_synced = false;
+        }
+
+        LLViewerTexture* tex = reinterpret_cast<LLViewerTexture*>(k0.tex);
+        if (!last_tex_known || tex != last_tex)
+        {
+            if (tex)
+            {
+                gGL.getTexUnit(0)->bindFast(tex);
+            }
+            else
+            {
+                gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+            }
+            last_tex = tex;
+            last_tex_known = true;
+        }
+
+        LLVertexBuffer* vb = reinterpret_cast<LLVertexBuffer*>(k0.vb);
+        if (vb != last_vb)
+        {
+            vb->setBuffer();
+            const U32 num_indices = vb->getNumIndices();
+            idx_stride = (num_indices > 0 && vb->getIndicesSize() == num_indices * 4) ? 4 : 2;
+            idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            last_vb = vb;
+        }
+        if (!matrices_synced)
+        {
+            gGL.syncMatrices();
+            matrices_synced = true;
+        }
+
+        counts[0] = static_cast<GLsizei>(first->mCount);
+        offsets[0] = reinterpret_cast<const GLvoid*>(first->mOffset * idx_stride);
+        U32 min_start = first->mStart;
+        U32 max_end = first->mEnd;
+        U32 last_end_idx = first->mOffset + first->mCount;
+        GLsizei batch_n = 1;
+
+        while (idx < n_mask && batch_n < MAX_MULTI_DRAW)
+        {
+            const MaskSortKey& kn = sMaskKeys[idx];
+            if (kn.cutoff != k0.cutoff || kn.tex != k0.tex || kn.vb != k0.vb || kn.mat != k0.mat)
+            {
+                break;
+            }
+            LLDrawInfo* next = kn.info;
+            if (next->mTextureMatrix != nullptr || (batch_textures && next->mTextureList.size() > 1))
+            {
+                break;
+            }
+            ++idx;
+            if (next->mStart < min_start) min_start = next->mStart;
+            if (next->mEnd > max_end) max_end = next->mEnd;
+            if (next->mOffset == last_end_idx)
+            {
+                counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                last_end_idx += next->mCount;
+            }
+            else
+            {
+                counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                last_end_idx = next->mOffset + next->mCount;
+                ++batch_n;
+            }
+        }
+
+        if (batch_n == 1)
+        {
+            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+        }
+        else
+        {
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
         }
     }
 }
@@ -1032,6 +1469,8 @@ void LLRenderPass::pushRiggedMaskBatches(U32 type, bool texture, bool batch_text
     F32 lastCutoff = -1.f;
     bool matrices_synced = false;
     LLVertexBuffer* last_vb = nullptr;
+    LLViewerTexture* last_tex = nullptr;
+    bool last_tex_known = false;
     size_t idx_stride = 2;
     GLenum idx_type = GL_UNSIGNED_SHORT;
 
@@ -1041,6 +1480,18 @@ void LLRenderPass::pushRiggedMaskBatches(U32 type, bool texture, bool batch_text
 
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+            if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+            if (a->mAlphaMaskCutoff != b->mAlphaMaskCutoff) return a->mAlphaMaskCutoff < b->mAlphaMaskCutoff;
+            if (a->mTexture.get() != b->mTexture.get()) return a->mTexture.get() < b->mTexture.get();
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
         LLDrawInfo* first = *i;
@@ -1065,6 +1516,7 @@ void LLRenderPass::pushRiggedMaskBatches(U32 type, bool texture, bool batch_text
             pushBatch(*first, texture, batch_textures);
             matrices_synced = false;
             last_vb = nullptr;
+            last_tex_known = false;
             continue;
         }
 
@@ -1075,13 +1527,18 @@ void LLRenderPass::pushRiggedMaskBatches(U32 type, bool texture, bool batch_text
         }
 
         LLViewerTexture* tex = first->mTexture.get();
-        if (tex)
+        if (!last_tex_known || tex != last_tex)
         {
-            gGL.getTexUnit(0)->bindFast(tex);
-        }
-        else
-        {
-            gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+            if (tex)
+            {
+                gGL.getTexUnit(0)->bindFast(tex);
+            }
+            else
+            {
+                gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
+            }
+            last_tex = tex;
+            last_tex_known = true;
         }
 
         LLVertexBuffer* vb = first->mVertexBuffer.get();
@@ -1518,7 +1975,26 @@ void LLRenderPass::pushUntexturedGLTFBatches(U32 type)
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            const bool da = (a->mGLTFMaterial.notNull() && a->mGLTFMaterial->mDoubleSided);
+            const bool db = (b->mGLTFMaterial.notNull() && b->mGLTFMaterial->mDoubleSided);
+            if (da != db) return da < db;
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
+
+    constexpr GLsizei MAX_MULTI_DRAW = 64;
+    GLsizei counts[MAX_MULTI_DRAW];
+    const GLvoid* offsets[MAX_MULTI_DRAW];
     bool cull_disabled = false;
+    bool matrices_synced = false;
+    LLVertexBuffer* last_vb = nullptr;
+    size_t idx_stride = 2;
+    GLenum idx_type = GL_UNSIGNED_SHORT;
 
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
@@ -1530,31 +2006,88 @@ void LLRenderPass::pushUntexturedGLTFBatches(U32 type)
             if (pf)
             {
                 _mm_prefetch(reinterpret_cast<const char*>(pf->mVertexBuffer.get()), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(pf->mTexture.get()), _MM_HINT_T0);
             }
         }
 #endif
-        LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("pushGLTFBatch");
-        LLDrawInfo& params = **i;
+        LLDrawInfo* first = *i;
         LLCullResult::increment_iterator(i, end);
+        if (!first || !first->mCount || !first->mVertexBuffer)
+        {
+            continue;
+        }
 
-        const bool want_disable_cull = (params.mGLTFMaterial.notNull() && params.mGLTFMaterial->mDoubleSided);
+        const bool want_disable_cull = (first->mGLTFMaterial.notNull() && first->mGLTFMaterial->mDoubleSided);
         if (want_disable_cull != cull_disabled)
         {
-            if (want_disable_cull)
-            {
-                glDisable(GL_CULL_FACE);
-            }
-            else
-            {
-                glEnable(GL_CULL_FACE);
-            }
+            if (want_disable_cull) glDisable(GL_CULL_FACE);
+            else glEnable(GL_CULL_FACE);
             cull_disabled = want_disable_cull;
         }
 
-        applyModelMatrix(params);
-        params.mVertexBuffer->setBuffer();
-        params.mVertexBuffer->drawRange(LLRender::TRIANGLES, params.mStart, params.mEnd, params.mCount, params.mOffset);
+        LLVertexBuffer* vb = first->mVertexBuffer.get();
+        const LLMatrix4* model_mat = first->mModelMatrix;
+        if (!matrices_synced || model_mat != gGLLastMatrix)
+        {
+            applyModelMatrix(model_mat);
+            gGL.syncMatrices();
+            matrices_synced = true;
+        }
+        if (vb != last_vb)
+        {
+            vb->setBuffer();
+            const U32 num_indices = vb->getNumIndices();
+            idx_stride = (num_indices > 0 && vb->getIndicesSize() == num_indices * 4) ? 4 : 2;
+            idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            last_vb = vb;
+        }
+
+        GLsizei batch_n = 1;
+        counts[0] = static_cast<GLsizei>(first->mCount);
+        offsets[0] = reinterpret_cast<const GLvoid*>(first->mOffset * idx_stride);
+        U32 last_end_idx = first->mOffset + first->mCount;
+        U32 min_start = first->mStart;
+        U32 max_end = first->mEnd;
+
+        while (i != end && batch_n < MAX_MULTI_DRAW)
+        {
+            LLDrawInfo* next = *i;
+            if (!next || !next->mCount)
+            {
+                LLCullResult::increment_iterator(i, end);
+                continue;
+            }
+            const bool next_ds = (next->mGLTFMaterial.notNull() && next->mGLTFMaterial->mDoubleSided);
+            if (next_ds != want_disable_cull
+                || next->mVertexBuffer.get() != vb
+                || next->mModelMatrix != model_mat)
+            {
+                break;
+            }
+            LLCullResult::increment_iterator(i, end);
+            if (next->mOffset == last_end_idx)
+            {
+                counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                last_end_idx += next->mCount;
+                if (next->mStart < min_start) min_start = next->mStart;
+                if (next->mEnd > max_end) max_end = next->mEnd;
+            }
+            else
+            {
+                counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                last_end_idx = next->mOffset + next->mCount;
+                ++batch_n;
+            }
+        }
+
+        if (batch_n == 1)
+        {
+            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+        }
+        else
+        {
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+        }
     }
 
     if (cull_disabled)
@@ -1623,6 +2156,18 @@ void LLRenderPass::pushRiggedGLTFBatches(U32 type)
 
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+            if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+            if (a->mGLTFMaterial.get() != b->mGLTFMaterial.get()) return a->mGLTFMaterial.get() < b->mGLTFMaterial.get();
+            if (a->mTexture.get() != b->mTexture.get()) return a->mTexture.get() < b->mTexture.get();
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("pushRiggedGLTFBatch");
@@ -1737,13 +2282,121 @@ void LLRenderPass::pushUntexturedRiggedGLTFBatches(U32 type)
 
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+    if (end - begin > 1)
+    {
+        std::sort(begin, end, [](const LLDrawInfo* a, const LLDrawInfo* b) {
+            if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
+            if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
+            const bool da = (a->mGLTFMaterial.notNull() && a->mGLTFMaterial->mDoubleSided);
+            const bool db = (b->mGLTFMaterial.notNull() && b->mGLTFMaterial->mDoubleSided);
+            if (da != db) return da < db;
+            if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
+            if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
+            return a->mOffset < b->mOffset;
+        });
+    }
+
+    constexpr GLsizei MAX_MULTI_DRAW = 64;
+    GLsizei counts[MAX_MULTI_DRAW];
+    const GLvoid* offsets[MAX_MULTI_DRAW];
+    bool cull_disabled = false;
+    bool matrices_synced = false;
+    LLVertexBuffer* last_vb = nullptr;
+    size_t idx_stride = 2;
+    GLenum idx_type = GL_UNSIGNED_SHORT;
+
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
-        LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("pushRiggedGLTFBatch");
-        LLDrawInfo& params = **i;
+        LLDrawInfo* first = *i;
         LLCullResult::increment_iterator(i, end);
+        if (!first || !first->mCount || !first->mVertexBuffer)
+        {
+            continue;
+        }
+        if (!uploadMatrixPalette(first->mAvatar, first->mSkinInfo, lastAvatar, lastMeshId, skipLastSkin))
+        {
+            continue;
+        }
 
-        pushUntexturedRiggedGLTFBatch(params, lastAvatar, lastMeshId, skipLastSkin);
+        const bool want_disable_cull = (first->mGLTFMaterial.notNull() && first->mGLTFMaterial->mDoubleSided);
+        if (want_disable_cull != cull_disabled)
+        {
+            if (want_disable_cull) glDisable(GL_CULL_FACE);
+            else glEnable(GL_CULL_FACE);
+            cull_disabled = want_disable_cull;
+        }
+
+        LLVertexBuffer* vb = first->mVertexBuffer.get();
+        const LLMatrix4* model_mat = first->mModelMatrix;
+        if (!matrices_synced || model_mat != gGLLastMatrix)
+        {
+            applyModelMatrix(model_mat);
+            gGL.syncMatrices();
+            matrices_synced = true;
+        }
+        if (vb != last_vb)
+        {
+            vb->setBuffer();
+            const U32 num_indices = vb->getNumIndices();
+            idx_stride = (num_indices > 0 && vb->getIndicesSize() == num_indices * 4) ? 4 : 2;
+            idx_type = (idx_stride == 4) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+            last_vb = vb;
+        }
+
+        GLsizei batch_n = 1;
+        counts[0] = static_cast<GLsizei>(first->mCount);
+        offsets[0] = reinterpret_cast<const GLvoid*>(first->mOffset * idx_stride);
+        U32 last_end_idx = first->mOffset + first->mCount;
+        U32 min_start = first->mStart;
+        U32 max_end = first->mEnd;
+
+        while (i != end && batch_n < MAX_MULTI_DRAW)
+        {
+            LLDrawInfo* next = *i;
+            if (!next || !next->mCount)
+            {
+                LLCullResult::increment_iterator(i, end);
+                continue;
+            }
+            const bool next_ds = (next->mGLTFMaterial.notNull() && next->mGLTFMaterial->mDoubleSided);
+            if (next->mAvatar != first->mAvatar
+                || next->mSkinInfo != first->mSkinInfo
+                || next_ds != want_disable_cull
+                || next->mVertexBuffer.get() != vb
+                || next->mModelMatrix != model_mat)
+            {
+                break;
+            }
+            LLCullResult::increment_iterator(i, end);
+            if (next->mOffset == last_end_idx)
+            {
+                counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);
+                last_end_idx += next->mCount;
+                if (next->mStart < min_start) min_start = next->mStart;
+                if (next->mEnd > max_end) max_end = next->mEnd;
+            }
+            else
+            {
+                counts[batch_n] = static_cast<GLsizei>(next->mCount);
+                offsets[batch_n] = reinterpret_cast<const GLvoid*>(next->mOffset * idx_stride);
+                last_end_idx = next->mOffset + next->mCount;
+                ++batch_n;
+            }
+        }
+
+        if (batch_n == 1)
+        {
+            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+        }
+        else
+        {
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+        }
+    }
+
+    if (cull_disabled)
+    {
+        glEnable(GL_CULL_FACE);
     }
 }
 

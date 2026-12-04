@@ -1774,7 +1774,6 @@ void LLVertexBuffer::setBuffer()
 
     LLRenderTarget::ensureBackbufferBound();
 
-    const bool use_attrib_binding = (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer);
     const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
     const bool mask_compatible = (sConfiguredAttributeMask == data_mask)
         || (((sConfiguredAttributeMask & data_mask) == data_mask)
@@ -1863,7 +1862,8 @@ void LLVertexBuffer::setupVertexBuffer()
         return;
     }
 
-    if (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer)
+    static const bool sUseAttribBinding = (glVertexAttribFormat && glVertexAttribIFormat && glVertexAttribBinding && glBindVertexBuffer);
+    if (sUseAttribBinding)
     {
         static bool sAttribFormatInitialized = false;
         static GLsizei sBindingStrides[TYPE_MAX];
@@ -1898,25 +1898,76 @@ void LLVertexBuffer::setupVertexBuffer()
         {
             mask |= MAP_COLOR;
         }
-        while (mask)
+        static const bool sUseMultiBind = (glBindVertexBuffers != nullptr);
+        if (sUseMultiBind && mask)
         {
-            unsigned long loc = 0;
+            unsigned long first_loc = 0;
+            unsigned long last_loc = 0;
 #ifdef _MSC_VER
-            _BitScanForward(&loc, mask);
+            _BitScanForward(&first_loc, mask);
+            _BitScanReverse(&last_loc, mask);
 #else
-            loc = static_cast<unsigned long>(__builtin_ctz(mask));
+            first_loc = static_cast<unsigned long>(__builtin_ctz(mask));
+            last_loc = static_cast<unsigned long>(31 - __builtin_clz(mask));
 #endif
-            mask &= (mask - 1u);
-            GLintptr off = static_cast<GLintptr>(mOffsets[loc]);
-            if (loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
+            const GLsizei count = static_cast<GLsizei>(last_loc - first_loc + 1);
+            if (count == 1)
             {
-                off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
+                GLintptr off = static_cast<GLintptr>(mOffsets[first_loc]);
+                if (first_loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
+                {
+                    off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
+                }
+                else if (first_loc == TYPE_TEXTURE_INDEX)
+                {
+                    off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
+                }
+                glBindVertexBuffer(first_loc, mGLBuffer, off, sBindingStrides[first_loc]);
             }
-            else if (loc == TYPE_TEXTURE_INDEX)
+            else
             {
-                off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
+                GLuint buffers[TYPE_MAX];
+                GLintptr offsets[TYPE_MAX];
+                for (unsigned long loc = first_loc; loc <= last_loc; ++loc)
+                {
+                    const unsigned long slot = loc - first_loc;
+                    buffers[slot] = mGLBuffer;
+                    GLintptr off = static_cast<GLintptr>(mOffsets[loc]);
+                    if (loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
+                    {
+                        off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
+                    }
+                    else if (loc == TYPE_TEXTURE_INDEX)
+                    {
+                        off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
+                    }
+                    offsets[slot] = off;
+                }
+                glBindVertexBuffers(first_loc, count, buffers, offsets, sBindingStrides + first_loc);
             }
-            glBindVertexBuffer(loc, mGLBuffer, off, sBindingStrides[loc]);
+        }
+        else
+        {
+            while (mask)
+            {
+                unsigned long loc = 0;
+#ifdef _MSC_VER
+                _BitScanForward(&loc, mask);
+#else
+                loc = static_cast<unsigned long>(__builtin_ctz(mask));
+#endif
+                mask &= (mask - 1u);
+                GLintptr off = static_cast<GLintptr>(mOffsets[loc]);
+                if (loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
+                {
+                    off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
+                }
+                else if (loc == TYPE_TEXTURE_INDEX)
+                {
+                    off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
+                }
+                glBindVertexBuffer(loc, mGLBuffer, off, sBindingStrides[loc]);
+            }
         }
 
         sConfiguredAttributeLayoutID = mAttributeLayoutID;

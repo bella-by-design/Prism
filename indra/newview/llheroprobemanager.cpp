@@ -257,6 +257,7 @@ void LLHeroProbeManager::ensurePlanarTexture(U32 width, U32 height)
         ++mip;
     }
 
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 4);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -293,9 +294,25 @@ void LLHeroProbeManager::renderProbes()
             rate = 6;
         }
 
-        const bool should_render = (!mPlanarValid) || ((gFrameCount % static_cast<U32>(rate)) == 0);
+        // When camera is actively moving, Ultra (rate == 1) updates every frame for zero reflection lag.
+        // When camera is stationary, pace Ultra to every 2nd frame (30-45Hz mirror animation) to halve GPU mirror cost.
+        static LLVector3 sLastMirrorCamOrig(0.f, 0.f, 0.f);
+        static LLVector3 sLastMirrorCamAt(0.f, 0.f, 0.f);
+        static bool sLastMirrorCamInit = false;
+        const LLViewerCamera& cur_cam = LLViewerCamera::instance();
+        const LLVector3 cam_orig = cur_cam.getOrigin();
+        const LLVector3 cam_at = cur_cam.getAtAxis();
+        const bool cam_moved = !sLastMirrorCamInit
+            || dist_vec_squared(cam_orig, sLastMirrorCamOrig) > 0.0001f
+            || dist_vec_squared(cam_at, sLastMirrorCamAt) > 0.00001f;
+        const U32 eff_rate = (rate == 1 && !cam_moved) ? 2u : static_cast<U32>(rate);
+
+        const bool should_render = (!mPlanarValid) || ((gFrameCount % eff_rate) == 0);
         if (should_render && !mProbes.empty() && !mProbes[0].isNull())
         {
+            sLastMirrorCamOrig = cam_orig;
+            sLastMirrorCamAt = cam_at;
+            sLastMirrorCamInit = true;
             LLRenderTarget* screen_rt = &gPipeline.mHeroProbeRT.screen;
             if (screen_rt->isComplete())
             {

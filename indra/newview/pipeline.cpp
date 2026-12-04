@@ -950,10 +950,10 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
         if (RenderMirrors)
         {
             mHeroProbeManager.initReflectionMaps();
-            // Match main viewport aspect ratio for single-pass planar mirror rendering (zero aspect stretch, ~44% fewer pixels on 16:9)
+            // Match main viewport aspect ratio and never supersample higher than the actual viewport width
             const F32 aspect = (resY > 0) ? llclamp(static_cast<F32>(resX) / static_cast<F32>(resY), 0.5f, 4.f) : 1.f;
-            U32 hero_w = mHeroProbeManager.mProbeResolution;
-            U32 hero_h = mHeroProbeManager.mProbeResolution;
+            U32 hero_w = llmin(mHeroProbeManager.mProbeResolution, llmax(256u, resX));
+            U32 hero_h = hero_w;
             if (aspect > 1.f)
             {
                 hero_h = llmax(64u, static_cast<U32>(static_cast<F32>(hero_w) / aspect + 0.5f)) & ~1u;
@@ -10149,6 +10149,8 @@ void LLPipeline::renderDeferredLighting()
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("renderDeferredLighting - local lights");
                 LL_PROFILE_GPU_ZONE("local lights");
                 bindDeferredShader(gDeferredLightProgram);
+                const S32 classic_mode = (psky->canAutoAdjust()) ? 1 : 0;
+                gDeferredLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, classic_mode);
 
                 if (mCubeVB.isNull())
                 {
@@ -10156,16 +10158,19 @@ void LLPipeline::renderDeferredLighting()
                 }
 
                 mCubeVB->setBuffer();
+                gGL.syncMatrices();
 
                 LLGLDepthTest depth(GL_TRUE, GL_FALSE);
-                // mNearbyLights already includes distance calculation and excludes muted avatars.
-                // It is calculated from mLights
-                // mNearbyLights also provides fade value to gracefully fade-out out of range lights
+                // mNearbyLights is already sorted by priority/distance.
+                // Cap mirror/probe reflections to the 64 most significant lights so 2048px mirrors
+                // don't burn 485+ box passes + 32 fullscreen passes on distant/minor lights.
+                const S32 max_lights = gCubeSnapshot ? llmin((S32)local_light_count, 64) : (S32)local_light_count;
+                const LLVector3 cam_orig = camera->getOrigin();
+                const F32 cam_far = camera->getFar();
                 S32 count = 0;
                 for (light_set_t::iterator iter = mNearbyLights.begin(); iter != mNearbyLights.end(); ++iter)
                 {
-                    count++;
-                    if (count > local_light_count)
+                    if (count >= max_lights)
                     { //stop collecting lights once we hit the limit
                         break;
                     }
@@ -10196,6 +10201,22 @@ void LLPipeline::renderDeferredLighting()
                         continue;
                     }
                     // </FS:Beq>
+                    const F32 dx = cam_orig.mV[0] - c[0];
+                    const F32 dy = cam_orig.mV[1] - c[1];
+                    const F32 dz = cam_orig.mV[2] - c[2];
+                    const F32 dist_sq = dx * dx + dy * dy + dz * dz;
+                    const F32 max_reach = cam_far + s;
+                    if (dist_sq > max_reach * max_reach)
+                    {
+                        continue;
+                    }
+                    // Cull tiny far-away non-spotlight point lights whose bounding sphere is < 1/40th of distance
+                    const bool is_spot = volume->isLightSpotlight();
+                    if (!is_spot && dist_sq > s * s * (gCubeSnapshot ? 400.f : 1600.f))
+                    {
+                        continue;
+                    }
+
                     // send light color to shader in linear space
                     LLColor3 col = volume->getLightLinearColor() * light_scale;
 
@@ -10203,12 +10224,6 @@ void LLPipeline::renderDeferredLighting()
                     {
                         continue;
                     }
-                    // <FS:Beq> relocated above colour calc for early exit on small lights
-                    // if (s <= 0.001f)
-                    // {
-                    //     continue;
-                    // }
-                    // </FS:Beq>
                     LLVector4a sa;
                     sa.splat(s);
                     if (camera->AABBInFrustumNoFarClip(center, sa) == 0)
@@ -10216,13 +10231,12 @@ void LLPipeline::renderDeferredLighting()
                         continue;
                     }
 
+                    count++;
                     sVisibleLightCount++;
 
-                    if (camera->getOrigin().mV[0] > c[0] + s + 0.2f || camera->getOrigin().mV[0] < c[0] - s - 0.2f ||
-                        camera->getOrigin().mV[1] > c[1] + s + 0.2f || camera->getOrigin().mV[1] < c[1] - s - 0.2f ||
-                        camera->getOrigin().mV[2] > c[2] + s + 0.2f || camera->getOrigin().mV[2] < c[2] - s - 0.2f)
+                    if (fabsf(dx) > s + 0.2f || fabsf(dy) > s + 0.2f || fabsf(dz) > s + 0.2f)
                     {  // draw box if camera is outside box
-                        if (volume->isLightSpotlight())
+                        if (is_spot)
                         {
                             drawablep->getVOVolume()->updateSpotLightPriority();
                             spot_lights.push_back(drawablep);
@@ -10233,26 +10247,29 @@ void LLPipeline::renderDeferredLighting()
                         gDeferredLightProgram.uniform1f(LLShaderMgr::LIGHT_SIZE, s);
                         gDeferredLightProgram.uniform3fv(LLShaderMgr::DIFFUSE_COLOR, 1, col.mV);
                         gDeferredLightProgram.uniform1f(LLShaderMgr::LIGHT_FALLOFF, volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF));
-                        gDeferredLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, (psky->canAutoAdjust()) ? 1 : 0);
-
-                        gGL.syncMatrices();
 
                         mCubeVB->drawRange(LLRender::TRIANGLE_FAN, 0, 7, 8, get_box_fan_indices(camera, center));
                     }
                     else
                     {
-                        if (volume->isLightSpotlight())
+                        if (is_spot)
                         {
                             drawablep->getVOVolume()->updateSpotLightPriority();
                             fullscreen_spot_lights.push_back(drawablep);
                             continue;
                         }
 
-                        glm::vec3 tc(center);
-                        tc = mul_mat4_vec3(mat, tc);
+                        // mNearbyLights is priority-sorted; cap enclosing fullscreen passes to avoid
+                        // 20-30x full-screen PBR overdraw in light-saturated venues.
+                        const size_t max_fs_lights = gCubeSnapshot ? 16u : 64u;
+                        if (fullscreen_lights.size() < max_fs_lights)
+                        {
+                            glm::vec3 tc(center);
+                            tc = mul_mat4_vec3(mat, tc);
 
-                        fullscreen_lights.push_back(LLVector4(tc.x, tc.y, tc.z, s));
-                        light_colors.push_back(LLVector4(col.mV[0], col.mV[1], col.mV[2], volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF)));
+                            fullscreen_lights.push_back(LLVector4(tc.x, tc.y, tc.z, s));
+                            light_colors.push_back(LLVector4(col.mV[0], col.mV[1], col.mV[2], volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF)));
+                        }
                     }
                 }
 
@@ -10268,8 +10285,11 @@ void LLPipeline::renderDeferredLighting()
                 LL_PROFILE_GPU_ZONE("projectors");
                 LLGLDepthTest depth(GL_TRUE, GL_FALSE);
                 bindDeferredShader(gDeferredSpotLightProgram);
+                const S32 classic_mode = (psky->canAutoAdjust()) ? 1 : 0;
+                gDeferredSpotLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, classic_mode);
 
                 mCubeVB->setBuffer();
+                gGL.syncMatrices();
 
                 gDeferredSpotLightProgram.enableTexture(LLShaderMgr::DEFERRED_PROJECTION);
 
@@ -10295,9 +10315,6 @@ void LLPipeline::renderDeferredLighting()
                     gDeferredSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_SIZE, s);
                     gDeferredSpotLightProgram.uniform3fv(LLShaderMgr::DIFFUSE_COLOR, 1, col.mV);
                     gDeferredSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_FALLOFF, volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF));
-                    gDeferredSpotLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, (psky->canAutoAdjust()) ? 1 : 0);
-
-                    gGL.syncMatrices();
 
                     mCubeVB->drawRange(LLRender::TRIANGLE_FAN, 0, 7, 8, get_box_fan_indices(camera, center));
                 }
@@ -10344,41 +10361,45 @@ void LLPipeline::renderDeferredLighting()
                     }
                 }
 
-                bindDeferredShader(gDeferredMultiSpotLightProgram);
-
-                gDeferredMultiSpotLightProgram.enableTexture(LLShaderMgr::DEFERRED_PROJECTION);
-
-                mScreenTriangleVB->setBuffer();
-
-                for (LLDrawable::drawable_list_t::iterator iter = fullscreen_spot_lights.begin(); iter != fullscreen_spot_lights.end(); ++iter)
+                if (!fullscreen_spot_lights.empty())
                 {
-                    LLDrawable* drawablep = *iter;
-                    LLVOVolume* volume = drawablep->getVOVolume();
-                    LLVector3   center = drawablep->getPositionAgent();
-                    F32         light_size_final = volume->getLightRadius() * 1.5f;
-                    F32         light_falloff_final = volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF);
+                    bindDeferredShader(gDeferredMultiSpotLightProgram);
+                    const S32 classic_mode = (psky->canAutoAdjust()) ? 1 : 0;
+                    gDeferredMultiSpotLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, classic_mode);
 
-                    sVisibleLightCount++;
+                    gDeferredMultiSpotLightProgram.enableTexture(LLShaderMgr::DEFERRED_PROJECTION);
 
-                    glm::vec3 tc(center);
-                    tc = mul_mat4_vec3(mat, tc);
+                    mScreenTriangleVB->setBuffer();
 
-                    setupSpotLight(gDeferredMultiSpotLightProgram, drawablep);
+                    for (LLDrawable::drawable_list_t::iterator iter = fullscreen_spot_lights.begin(); iter != fullscreen_spot_lights.end(); ++iter)
+                    {
+                        LLDrawable* drawablep = *iter;
+                        LLVOVolume* volume = drawablep->getVOVolume();
+                        LLVector3   center = drawablep->getPositionAgent();
+                        F32         light_size_final = volume->getLightRadius() * 1.5f;
+                        F32         light_falloff_final = volume->getLightFalloff(DEFERRED_LIGHT_FALLOFF);
 
-                    // send light color to shader in linear space
-                    LLColor3 col = volume->getLightLinearColor() * light_scale;
+                        sVisibleLightCount++;
 
-                    gDeferredMultiSpotLightProgram.uniform3fv(LLShaderMgr::LIGHT_CENTER, 1, glm::value_ptr(tc));
-                    gDeferredMultiSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_SIZE, light_size_final);
-                    gDeferredMultiSpotLightProgram.uniform3fv(LLShaderMgr::DIFFUSE_COLOR, 1, col.mV);
-                    gDeferredMultiSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_FALLOFF, light_falloff_final);
-                    gDeferredMultiSpotLightProgram.uniform1i(LLShaderMgr::CLASSIC_MODE, (psky->canAutoAdjust()) ? 1 : 0);
+                        glm::vec3 tc(center);
+                        tc = mul_mat4_vec3(mat, tc);
 
-                    mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+                        setupSpotLight(gDeferredMultiSpotLightProgram, drawablep);
+
+                        // send light color to shader in linear space
+                        LLColor3 col = volume->getLightLinearColor() * light_scale;
+
+                        gDeferredMultiSpotLightProgram.uniform3fv(LLShaderMgr::LIGHT_CENTER, 1, glm::value_ptr(tc));
+                        gDeferredMultiSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_SIZE, light_size_final);
+                        gDeferredMultiSpotLightProgram.uniform3fv(LLShaderMgr::DIFFUSE_COLOR, 1, col.mV);
+                        gDeferredMultiSpotLightProgram.uniform1f(LLShaderMgr::LIGHT_FALLOFF, light_falloff_final);
+
+                        mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+                    }
+
+                    gDeferredMultiSpotLightProgram.disableTexture(LLShaderMgr::DEFERRED_PROJECTION);
+                    unbindDeferredShader(gDeferredMultiSpotLightProgram);
                 }
-
-                gDeferredMultiSpotLightProgram.disableTexture(LLShaderMgr::DEFERRED_PROJECTION);
-                unbindDeferredShader(gDeferredMultiSpotLightProgram);
             }
         }
 

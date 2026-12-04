@@ -950,9 +950,10 @@ bool LLPipeline::allocateScreenBufferInternal(U32 resX, U32 resY)
         if (RenderMirrors)
         {
             mHeroProbeManager.initReflectionMaps();
-            // Match main viewport aspect ratio and never supersample higher than the actual viewport width
+            // Match main viewport aspect ratio and cap planar mirror width to 2/3 viewport width
+            // (wall mirrors never fill 100% of the screen; 2/3 linear res cuts mirror fill-rate by 2.25x).
             const F32 aspect = (resY > 0) ? llclamp(static_cast<F32>(resX) / static_cast<F32>(resY), 0.5f, 4.f) : 1.f;
-            U32 hero_w = llmin(mHeroProbeManager.mProbeResolution, llmax(256u, resX));
+            U32 hero_w = llmin(mHeroProbeManager.mProbeResolution, llmax(256u, (resX * 2u) / 3u)) & ~1u;
             U32 hero_h = hero_w;
             if (aspect > 1.f)
             {

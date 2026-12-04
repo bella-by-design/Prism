@@ -68,22 +68,17 @@ float epsilon = 0.1;
 
 float getLinearDepth(vec2 tc)
 {
-    float depth = texture(sceneDepth, tc).r;
-
-    vec4 pos = getPositionWithDepth(tc, depth);
-
-    return -pos.z;
+    float ndc_z = texture(sceneDepth, tc).r * 2.0 - 1.0;
+    float z = inv_proj[2][2] * ndc_z + inv_proj[3][2];
+    float w = inv_proj[2][3] * ndc_z + inv_proj[3][3];
+    return -(z / w);
 }
 
 bool traceScreenRay(vec3 position, vec3 reflection, out vec4 hitColor, out float hitDepth, float depth, sampler2D textureFrame)
 {
-    // transform position and reflection into same coordinate frame as the sceneMap and sceneDepth
-    reflection += position;
-    position = (inv_modelview_delta * vec4(position, 1)).xyz;
-    reflection = (inv_modelview_delta * vec4(reflection, 1)).xyz;
-    reflection -= position;
-
-    depth = -position.z;
+    // position is already transformed into sceneMap/sceneDepth camera space by caller;
+    // transform only the direction vector with the upper 3x3 of inv_modelview_delta.
+    reflection = mat3(inv_modelview_delta) * reflection;
 
     vec3 step = rayStep * reflection;
     vec3 marchingPosition = position + step;
@@ -98,6 +93,11 @@ bool traceScreenRay(vec3 position, vec3 reflection, out vec4 hitColor, out float
     {
         for (; i < iterationCount && !hit; i++)
         {
+            if (marchingPosition.z >= -0.05)
+            {
+                hit = false;
+                break;
+            }
             screenPosition = generateProjectedPosition(marchingPosition);
             if (screenPosition.x > 1 || screenPosition.x < 0 ||
                 screenPosition.y > 1 || screenPosition.y < 0)
@@ -326,65 +326,76 @@ collectedColor = vec4(1, 0, 1, 1);
     return 0.0;
 #endif
     collectedColor = vec4(0);
+    if (glossiness <= 0.65 || -viewPos.z >= 128.0)
+    {
+        return 0.0;
+    }
+
     int hits = 0;
 
-    float depth = -viewPos.z;
+    vec3 viewPosPrev = (inv_modelview_delta * vec4(viewPos, 1.0)).xyz;
+    float depth = -viewPosPrev.z;
 
     vec3 rayDirection = normalize(reflect(viewPos, normalize(n)));
 
-    vec2 uv2 = tc * screen_res;
-    float c = (uv2.x + uv2.y) * 0.125;
-    float jitter = mod( c, 1.0);
-
     vec2 screenpos = 1 - abs(tc * 2 - 1);
-    float vignette = clamp((abs(screenpos.x) * abs(screenpos.y)) * 16,0, 1);
+    float vignette = clamp((abs(screenpos.x) * abs(screenpos.y)) * 16, 0, 1);
     vignette *= clamp((dot(normalize(viewPos), n) * 0.5 + 0.5) * 5.5 - 0.8, 0, 1);
 
     float zFar = 128.0;
-    vignette *= clamp(1.0+(viewPos.z/zFar), 0.0, 1.0);
+    vignette *= clamp(1.0 + (viewPos.z / zFar), 0.0, 1.0);
 
     vignette *= clamp(glossiness * 3 - 1.7, 0, 1);
 
+    if (vignette <= 0.0)
+    {
+        return 0.0;
+    }
+
     vec4 hitpoint;
 
-    glossiness = 1 - glossiness;
+    // Convert glossiness to roughness in [0, 0.35)
+    glossiness = 1.0 - glossiness;
 
-    totalSamples = int(max(glossySampleCount, glossySampleCount * glossiness * vignette));
+    // Mirror-smooth surfaces need only 1 ray (all jittered rays are identical);
+    // rougher glossy surfaces scale sample count proportionally instead of forcing max samples.
+    totalSamples = (glossiness < 0.04)
+        ? 1
+        : clamp(int(ceil(glossySampleCount * glossiness * vignette)), 1, int(glossySampleCount));
 
-    totalSamples = max(totalSamples, 1);
     if (glossiness < 0.35)
     {
-        if (vignette > 0)
+        for (int i = 0; i < totalSamples; i++)
         {
-            for (int i = 0; i < totalSamples; i++)
+            vec3 rayDir = rayDirection;
+            if (glossiness >= 0.04)
             {
                 vec3 firstBasis = normalize(cross(getPoissonSample(i), rayDirection));
                 vec3 secondBasis = normalize(cross(rayDirection, firstBasis));
                 vec2 coeffs = vec2(random(tc + vec2(0, i)) + random(tc + vec2(i, 0)));
-                vec3 reflectionDirectionRandomized = rayDirection + ((firstBasis * coeffs.x + secondBasis * coeffs.y) * glossiness);
-
-                //float hitDepth;
-
-                bool hit = traceScreenRay(viewPos, normalize(reflectionDirectionRandomized), hitpoint, depth, depth, source);
-
-                hitpoint.a = 0;
-
-                if (hit)
-                {
-                    ++hits;
-                    collectedColor += hitpoint;
-                    collectedColor.a += 1;
-                }
+                rayDir = normalize(rayDirection + ((firstBasis * coeffs.x + secondBasis * coeffs.y) * glossiness));
             }
 
-            if (hits > 0)
+            float hitDepth = depth;
+            bool hit = traceScreenRay(viewPosPrev, rayDir, hitpoint, hitDepth, depth, source);
+
+            hitpoint.a = 0;
+
+            if (hit)
             {
-                collectedColor /= hits;
+                ++hits;
+                collectedColor += hitpoint;
+                collectedColor.a += 1;
             }
-            else
-            {
-                collectedColor = vec4(0);
-            }
+        }
+
+        if (hits > 0)
+        {
+            collectedColor /= hits;
+        }
+        else
+        {
+            collectedColor = vec4(0);
         }
     }
     float hitAlpha = hits;

@@ -124,7 +124,12 @@ void LLHeroProbeManager::update()
                 float distance = (LLViewerCamera::instance().getOrigin() - vo->getPositionAgent()).magVec();
                 float center_distance = cameraDirection * (vo->getPositionAgent() - camera_pos);
 
-                if (distance > LLViewerCamera::instance().getFar())
+                const F32 max_hero_dist = llmin(LLViewerCamera::instance().getFar(),
+                    llmax(4.f, mDefaultProbe->mDistance) + vo->getScale().magVec() * 0.5f);
+                if (distance > max_hero_dist)
+                    continue;
+
+                if (LLPipeline::sUseOcclusion > 1 && !vo->mDrawable->isRecentlyVisible())
                     continue;
 
                 LLVector4a center;
@@ -294,8 +299,8 @@ void LLHeroProbeManager::renderProbes()
             rate = 6;
         }
 
-        // When camera is actively moving, Ultra (rate == 1) updates every frame for zero reflection lag.
-        // When camera is stationary, pace Ultra to every 2nd frame (30-45Hz mirror animation) to halve GPU mirror cost.
+        // Pace Ultra (rate == 1) planar mirror updates to every 2nd frame (30+Hz) when stationary
+        // or whenever frame time exceeds 15ms (<66 FPS), so camera movement stays smooth at 60+ FPS.
         static LLVector3 sLastMirrorCamOrig(0.f, 0.f, 0.f);
         static LLVector3 sLastMirrorCamAt(0.f, 0.f, 0.f);
         static bool sLastMirrorCamInit = false;
@@ -305,7 +310,7 @@ void LLHeroProbeManager::renderProbes()
         const bool cam_moved = !sLastMirrorCamInit
             || dist_vec_squared(cam_orig, sLastMirrorCamOrig) > 0.0001f
             || dist_vec_squared(cam_at, sLastMirrorCamAt) > 0.00001f;
-        const U32 eff_rate = (rate == 1 && !cam_moved) ? 2u : static_cast<U32>(rate);
+        const U32 eff_rate = (rate == 1 && (!cam_moved || gFrameTimeSeconds > 0.015f)) ? 2u : static_cast<U32>(rate);
 
         const bool should_render = (!mPlanarValid) || ((gFrameCount % eff_rate) == 0);
         if (should_render && !mProbes.empty() && !mProbes[0].isNull())

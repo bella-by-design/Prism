@@ -896,7 +896,7 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     }
 
 #if defined(SSR)
-    if (cube_snapshot != 1)
+    if (cube_snapshot != 1 && (transparent || glossiness > 0.65))
     {
         vec4 ssr = vec4(0);
 
@@ -915,8 +915,14 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     }
 #endif
 
-    tapHeroProbe(glossenv, pos, norm, glossiness);
-    tapHeroProbe(legacyenv, pos, norm, 1.0);
+    if (glossiness > 0.0)
+    {
+        tapHeroProbe(glossenv, pos, norm, glossiness);
+    }
+    if (envIntensity > 0.0)
+    {
+        tapHeroProbe(legacyenv, pos, norm, 1.0);
+    }
 
     glossenv = clamp(glossenv, vec3(0), vec3(10));
 }

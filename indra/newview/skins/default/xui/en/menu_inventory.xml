@@ -875,14 +875,6 @@
        parameter="ungroup_folder_items" />
     </menu_item_call>
     <menu_item_call
-     label="Auto-Tidy Folder"
-     layout="topleft"
-     name="Auto-Tidy Folder">
-      <menu_item_call.on_click
-       function="Inventory.DoToSelected"
-       parameter="auto_tidy_folder" />
-    </menu_item_call>
-    <menu_item_call
      label="Open in New Tab"
      layout="topleft"
      name="Open in New Tab">

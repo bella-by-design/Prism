@@ -524,9 +524,20 @@ void FSInventoryCustomTabs::ensureRootOpenForActivePanel()
     {
         return;
     }
-    if (auto* folder = dynamic_cast<LLFolderViewFolder*>(active->getItemByID(gInventory.getRootFolderID())))
+    auto root_it = mRootFolders.find(active);
+    const LLUUID target_root = (root_it != mRootFolders.end() && root_it->second.notNull())
+        ? root_it->second
+        : gInventory.getRootFolderID();
+
+    if (auto* folder = dynamic_cast<LLFolderViewFolder*>(active->getItemByID(target_root)))
     {
         folder->setOpen(true);
+        active->getFilter().setModified(LLInventoryFilter::FILTER_RESTART);
+        mPendingRootOpen.erase(it);
+    }
+    else if (root_it != mRootFolders.end() && active->getRootFolder())
+    {
+        active->getRootFolder()->setOpen(true);
         active->getFilter().setModified(LLInventoryFilter::FILTER_RESTART);
         mPendingRootOpen.erase(it);
     }
@@ -644,6 +655,10 @@ LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name
     params.show_item_link_overlays(true);
     params.preinitialize_views(false);
     params.follows.flags(FOLLOWS_ALL);
+    if (root_folder_id.notNull())
+    {
+        params.start_folder.id(root_folder_id);
+    }
 
     auto* panel = LLUICtrlFactory::create<LLInventoryPanel>(params);
     if (!panel)
@@ -653,7 +668,6 @@ LLInventoryPanel* FSInventoryCustomTabs::addTab(const std::string& explicit_name
 
     if (root_folder_id.notNull())
     {
-        panel->changeFolderRoot(root_folder_id);
         mRootFolders[panel] = root_folder_id;
     }
 

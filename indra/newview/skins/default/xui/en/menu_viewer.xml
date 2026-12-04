@@ -1668,13 +1668,6 @@
 			 label="Photo and Video"
 			 tear_off="true">
 				<menu_item_call
-				label="Photo Studio Snapshot"
-				name="photo_studio_snapshot_item_call"
-				shortcut="alt|shift|P">
-					<menu_item_call.on_click
-					function="File.PhotoStudioSnapshot" />
-				</menu_item_call>
-				<menu_item_call
 				label="Phototools"
 				name="phototools_item_call"
 				shortcut="alt|P">

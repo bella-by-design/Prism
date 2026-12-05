@@ -298,6 +298,15 @@
           image_unselected="Profile_Group_Visibility_On"
           tab_stop="false"
           visible="false"  />
+      <button
+          follows="left|bottom"
+          left="292"
+          top="48"
+          height="23"
+          width="85"
+          label="Donate"
+          tool_tip="Support Prism development (opens Pay Resident after login)"
+          name="donate_btn" />
     </layout_panel>
     <layout_panel
         tab_stop="false"

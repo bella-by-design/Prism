@@ -304,10 +304,23 @@
           left="292"
           top="52"
           height="16"
-          width="130"
-          label="Donate on login"
-          tool_tip="Support Prism development (opens Pay Resident after login)"
+          width="70"
+          label="Donate"
+          tool_tip="Optional: opens the standard Second Life Pay Resident window after you log in so you can choose an amount or cancel. No L$ are ever taken automatically."
           name="donate_check" />
+      <text
+          follows="left|bottom"
+          font="SansSerifSmall"
+          text_color="EmphasisColor"
+          left="364"
+          top="52"
+          height="16"
+          width="20"
+          halign="center"
+          tool_tip="Optional: opens the standard Second Life Pay Resident window after you log in so you can choose an amount or cancel. No L$ are ever taken automatically."
+          name="donate_help_text">
+        (?)
+      </text>
     </layout_panel>
     <layout_panel
         tab_stop="false"

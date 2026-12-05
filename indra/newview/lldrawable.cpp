@@ -1645,6 +1645,14 @@ void LLSpatialBridge::updateDistance(LLCamera& camera_in, bool force_update)
             }
         }
 
+        // Pace non-forced spatial bridge distance updates to 1/4 frames (staggered by pointer)
+        // when the bridge is not actively moving and not in an impostor pass.
+        if (!force_update && !LLPipeline::sImpostorRender && !mDrawable->isState(LLDrawable::ACTIVE) &&
+            (((gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(this) >> 4)) & 3u) != 0u))
+        {
+            return;
+        }
+
         LLCamera camera = transformCamera(camera_in);
 
         mDrawable->updateDistance(camera, force_update);

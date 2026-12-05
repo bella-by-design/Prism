@@ -73,7 +73,7 @@ void main()
     vec2 tc_uv = tc * inv_screen_res;
     vec2 dlt_uv = dlt * (2.0 * inv_screen_res);
 
-    for (int i = 1; i < 4; i++)
+    for (int i = 1; i < 3; i++)
     {
         vec2 off = kern[i].z * dlt_uv;
         vec2 samptc_p = tc_uv + off;

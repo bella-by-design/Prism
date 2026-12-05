@@ -5915,10 +5915,7 @@ bool LLVOAvatar::updateCharacter(LLAgent &agent)
     // update animations
     if (!visible && !isSelf()) // NOTE: never do a "hidden update" for self avatar as it interrupts controller processing
     {
-        if (((gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(this) >> 4)) & 3u) == 0u)
-        {
-            updateMotions(LLCharacter::HIDDEN_UPDATE);
-        }
+        updateMotions(LLCharacter::HIDDEN_UPDATE);
     }
     else if (mSpecialRenderMode == 1) // Animation Preview
     {
@@ -5926,25 +5923,8 @@ bool LLVOAvatar::updateCharacter(LLAgent &agent)
     }
     else
     {
-        bool run_motions = true;
-        if (!isSelf() && mDrawable.notNull())
-        {
-            const F32 dist = mDrawable->mDistanceWRTCamera;
-            const U32 phase = gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(this) >> 4);
-            if (dist > 28.f)
-            {
-                run_motions = ((phase & 3u) == 0u);
-            }
-            else if (dist > 14.f)
-            {
-                run_motions = ((phase & 1u) == 0u);
-            }
-        }
-        if (run_motions)
-        {
-            // Might be better to do HIDDEN_UPDATE if cloud
-            updateMotions(LLCharacter::NORMAL_UPDATE);
-        }
+        // Might be better to do HIDDEN_UPDATE if cloud
+        updateMotions(LLCharacter::NORMAL_UPDATE);
     }
 
     // Special handling for sitting on ground.

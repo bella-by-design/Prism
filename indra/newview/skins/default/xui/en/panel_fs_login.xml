@@ -222,7 +222,7 @@
         follows="left|bottom"
         name="links_login_panel"
         layout="topleft"
-        width="430"
+        width="455"
         height="80">
       <text
           follows="left|bottom"
@@ -302,24 +302,22 @@
           follows="left|bottom"
           font="SansSerifSmall"
           left="292"
-          top="52"
+          top="45"
           height="16"
-          width="70"
+          width="155"
           label="Donate"
           tool_tip="Optional: opens the standard Second Life Pay Resident window after you log in so you can choose an amount or cancel. No L$ are ever taken automatically."
           name="donate_check" />
       <text
           follows="left|bottom"
           font="SansSerifSmall"
-          text_color="EmphasisColor"
-          left="364"
-          top="52"
+          text_color="LtGray_50"
+          left="294"
+          top="62"
           height="16"
-          width="20"
-          halign="center"
-          tool_tip="Optional: opens the standard Second Life Pay Resident window after you log in so you can choose an amount or cancel. No L$ are ever taken automatically."
+          width="160"
           name="donate_help_text">
-        (?)
+        Opens Pay window after login
       </text>
     </layout_panel>
     <layout_panel

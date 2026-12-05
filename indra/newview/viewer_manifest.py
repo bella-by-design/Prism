@@ -360,12 +360,10 @@ class ViewerManifest(LLManifest,FSViewerManifest):
     def app_name(self):
         global CHANNEL_VENDOR_BASE
         channel_type=self.channel_type()
-        #<FS:TS> LL uses "Viewer" in the name of their release package. We use "Release".
-        #if channel_type == 'release':
-        #    app_suffix='Viewer'
-        #else:
-        #    app_suffix=self.channel_variant()
         app_suffix=self.channel_variant()
+
+        if app_suffix == "Prism":
+            return "Prism"
 
         #<FS:ND> tag "OS" after CHANNEL_VENDOR_BASE and before any suffix
         if self.fs_is_opensim():
@@ -388,6 +386,8 @@ class ViewerManifest(LLManifest,FSViewerManifest):
     # <FS:Ansariel> FIRE-30446: Set FriendlyAppName for protocol registrations
     def friendly_app_name(self):
         global CHANNEL_VENDOR_BASE
+        if self.channel_variant() == "Prism":
+            return "Prism"
         return CHANNEL_VENDOR_BASE
     # </FS:Ansariel>
 

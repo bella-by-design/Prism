@@ -3785,6 +3785,11 @@ bool LLAppViewer::initConfiguration()
     // Set the name of the window
     //
     gWindowTitle = LLVersionInfo::getInstance()->getChannelAndVersion();    // <FS:CR>
+    if (gWindowTitle.rfind("Firestorm", 0) == 0)
+    {
+        gWindowTitle.erase(0, 9);
+        LLStringUtil::trimHead(gWindowTitle);
+    }
 #if LL_DEBUG
     gWindowTitle += std::string(" [DEBUG]");
 #endif

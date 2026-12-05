@@ -157,7 +157,8 @@ public:
     // call bindTarget once, do all your rendering, call flush once
     // If an LLRenderTarget was bound when bindTarget was called, binds that RenderTarget for rendering (maintains RT stack)
     // asserts  that this target is currently bound
-    void flush();
+    // Pass unbind=false when immediately binding another LLRenderTarget on the next call.
+    void flush(bool unbind = true);
 
     // Ensure FBO 0 (default backbuffer), viewport, and GL_BACK read/draw buffers are bound
     // when no offscreen LLRenderTarget is active.

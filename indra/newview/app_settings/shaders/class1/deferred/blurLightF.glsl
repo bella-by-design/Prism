@@ -46,7 +46,7 @@ void main()
     vec2 tc = vary_fragcoord.xy;
     vec4 ccol = texture(lightMap, tc).rgba;
     vec3 pos = getPosition(tc).xyz;
-    if (-pos.z > 64.0)
+    if (-pos.z > 36.0)
     {
         frag_color = max(ccol, vec4(0));
         return;

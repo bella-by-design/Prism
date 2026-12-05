@@ -8582,7 +8582,7 @@ void LLPipeline::generateGlow(LLRenderTarget* src)
             mScreenTriangleVB->setBuffer();
             mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
-            mGlow[2].flush();
+            mGlow[2].flush(false);
         }
 
         gGlowExtractProgram.unbind();
@@ -10019,7 +10019,7 @@ void LLPipeline::renderDeferredLighting()
 
                 unbindDeferredShader(sun_shader);
             }
-            deferred_light_target->flush();
+            deferred_light_target->flush(false);
         }
 
         if (RenderDeferredSSAO && !gCubeSnapshot)
@@ -10062,7 +10062,7 @@ void LLPipeline::renderDeferredLighting()
                 mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
             }
 
-            screen_target->flush();
+            screen_target->flush(false);
             unbindDeferredShader(gDeferredBlurLightProgram);
 
             bindDeferredShader(gDeferredBlurLightProgram, screen_target);
@@ -10077,7 +10077,7 @@ void LLPipeline::renderDeferredLighting()
                 mScreenTriangleVB->setBuffer();
                 mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
             }
-            deferred_light_target->flush();
+            deferred_light_target->flush(false);
             unbindDeferredShader(gDeferredBlurLightProgram);
         }
 

@@ -1,8 +1,8 @@
-; Prism Multi-Threaded Inno Setup 6.3+ Installer Script
+﻿; Prism Multi-Threaded Inno Setup 6.3+ Installer Script
 ; Per-user zero-UAC install with silent auto-update support.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "1.0.2"
 #endif
 #ifndef AppFullVersion
   #define AppFullVersion "0.1.0.83384"

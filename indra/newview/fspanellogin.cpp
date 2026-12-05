@@ -301,7 +301,6 @@ FSPanelLogin::FSPanelLogin(const LLRect &rect,
 
     childSetAction("remove_user_btn", onClickRemove, this);
     childSetAction("connect_btn", onClickConnect, this);
-    childSetAction("donate_btn", onClickDonate, this);
 
     getChild<LLPanel>("login")->setDefaultBtn(findChild<LLButton>("connect_btn"));
     getChild<LLPanel>("start_location_panel")->setDefaultBtn(findChild<LLButton>("connect_btn"));
@@ -1036,6 +1035,13 @@ void FSPanelLogin::onClickDonate(void* data)
 
 void FSPanelLogin::onClickConnect(void *)
 {
+    if (sInstance)
+    {
+        if (LLCheckBoxCtrl* chk = sInstance->findChild<LLCheckBoxCtrl>("donate_check"))
+        {
+            sFSPendingDonation = chk->getValue().asBoolean();
+        }
+    }
 #if LL_VELOPACK
     // In theory, you should never be able to get here.
     // If there's a required update, try as you might you're not supposed to actually close the downloading update dialog.

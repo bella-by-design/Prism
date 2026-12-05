@@ -298,15 +298,16 @@
           image_unselected="Profile_Group_Visibility_On"
           tab_stop="false"
           visible="false"  />
-      <button
+      <check_box
           follows="left|bottom"
+          font="SansSerifSmall"
           left="292"
-          top="48"
-          height="23"
-          width="85"
-          label="Donate"
+          top="52"
+          height="16"
+          width="130"
+          label="Donate on login"
           tool_tip="Support Prism development (opens Pay Resident after login)"
-          name="donate_btn" />
+          name="donate_check" />
     </layout_panel>
     <layout_panel
         tab_stop="false"

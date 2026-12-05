@@ -2,6 +2,13 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.0.3] - 2026-12-05
+
+### Fixed
+- **Sun & Moon Skin Light Flickering**: Updated Cascade 1 (`~6–24m`) sun/moon shadows to run every frame without small-object culling (`pipeline.cpp`), keeping stagger strictly on far Cascades 2 & 3 (`> 25m`).
+- **Grazing Shadow Blending**: Restored stock `shadowUtil.glsl` directional light clamp (`sShaderCacheSalt` bumped to `bella-firestorm-r8`).
+- **Avatar Attachment & Motion Stability**: Reverted `LLSpatialBridge::updateDistance()` and non-self `LLVOAvatar::updateMotions()` frame pacing to guarantee flicker-free avatar rendering.
+
 ## [1.0.2] - 2026-12-05
 
 ### Added

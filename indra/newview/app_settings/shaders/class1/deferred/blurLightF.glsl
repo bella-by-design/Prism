@@ -46,7 +46,7 @@ void main()
     vec2 tc = vary_fragcoord.xy;
     vec4 ccol = texture(lightMap, tc).rgba;
     vec3 pos = getPosition(tc).xyz;
-    if (-pos.z > 36.0)
+    if (-pos.z > 64.0)
     {
         frag_color = max(ccol, vec4(0));
         return;
@@ -73,7 +73,7 @@ void main()
     vec2 tc_uv = tc * inv_screen_res;
     vec2 dlt_uv = dlt * (2.0 * inv_screen_res);
 
-    for (int i = 1; i < 3; i++)
+    for (int i = 1; i < 4; i++)
     {
         vec2 off = kern[i].z * dlt_uv;
         vec2 samptc_p = tc_uv + off;

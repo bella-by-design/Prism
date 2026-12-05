@@ -6,20 +6,23 @@
   <title>Prism — Second Life Viewer</title>
   <style>
     :root {
-      --bg-0: #070b14;
-      --bg-1: #0d1424;
-      --glass: rgba(15, 23, 42, 0.62);
-      --glass-border: rgba(148, 163, 184, 0.16);
-      --glass-hover: rgba(30, 41, 59, 0.72);
-      --text-0: #f1f5f9;
-      --text-1: #94a3b8;
-      --text-2: #64748b;
-      --teal: #2dd4bf;
-      --cyan: #38bdf8;
-      --violet: #a78bfa;
-      --ok: #34d399;
-      --warn: #fbbf24;
-      --err: #f87171;
+      --bg-top: #0D1923;
+      --bg-bot: #081017;
+      --card-bg: rgba(13, 25, 35, 0.88);
+      --card-stroke: #1B3240;
+      --pill-bg: #102935;
+      --pill-bg-alt: #103642;
+      --teal: #0A7285;
+      --teal-bright: #0F94AB;
+      --teal-border: #1E7B8F;
+      --ice: #C7E8F0;
+      --ice-mid: #B1DFEB;
+      --text-0: #FFFFFF;
+      --text-1: #A6C4D2;
+      --text-2: #6B8E9F;
+      --ok: #34D399;
+      --warn: #FBBF24;
+      --err: #F87171;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -28,18 +31,14 @@
       height: 100%;
       width: 100%;
       overflow-x: hidden;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       color: var(--text-0);
-      background: var(--bg-0);
+      background: linear-gradient(135deg, var(--bg-top) 0%, var(--bg-bot) 100%);
       -webkit-font-smoothing: antialiased;
     }
 
     body {
-      background-image:
-        radial-gradient(60% 55% at 15% 10%, rgba(45, 212, 191, 0.16), transparent 65%),
-        radial-gradient(50% 50% at 85% 15%, rgba(167, 139, 250, 0.16), transparent 65%),
-        radial-gradient(60% 50% at 50% 95%, rgba(56, 189, 248, 0.12), transparent 70%),
-        linear-gradient(180deg, #070b14 0%, #0b1120 100%);
+      position: relative;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -47,12 +46,119 @@
       padding: 20px 28px;
     }
 
-    .shell {
+    /* Full-bleed Geometric Facet Backdrop matching prism_banner.svg */
+    .facet-bg {
+      position: fixed;
+      inset: 0;
       width: 100%;
-      max-width: 1040px;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 980px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 14px;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+    }
+
+    /* Hero Banner Card (matches prism_banner.svg) */
+    .hero-card {
+      position: relative;
+      overflow: hidden;
+      background: linear-gradient(135deg, #0D1923 0%, #081017 100%);
+      border: 1.5px solid var(--card-stroke);
+      border-radius: 16px;
+      padding: 24px 28px;
+      display: flex;
+      align-items: center;
+      gap: 24px;
+    }
+
+    .hero-facets {
+      position: absolute;
+      top: 0;
+      right: 0;
+      height: 100%;
+      width: 340px;
+      pointer-events: none;
+    }
+
+    .prism-logo {
+      width: 88px;
+      height: 88px;
+      flex-shrink: 0;
+    }
+
+    .hero-copy {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .wordmark-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .wordmark {
+      font-size: 40px;
+      font-weight: 800;
+      letter-spacing: -1px;
+      line-height: 1;
+      color: var(--text-0);
+    }
+
+    .platform-badge {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: var(--ice);
+      background: var(--pill-bg-alt);
+      border: 1px solid var(--teal-border);
+      border-radius: 6px;
+      padding: 4px 10px;
+    }
+
+    .tagline {
+      font-size: 14px;
+      color: var(--text-1);
+    }
+
+    .hero-pills {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 2px;
+    }
+
+    .feature-pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--ice);
+      background: var(--pill-bg);
+      border: 1px solid var(--teal-border);
+      border-radius: 7px;
+      padding: 5px 12px;
+    }
+
+    .feature-pill.primary {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: var(--text-0);
+      font-weight: 700;
     }
 
     /* Top Status Strip */
@@ -63,12 +169,10 @@
     }
 
     .tile {
-      background: var(--glass);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1.5px solid var(--card-stroke);
       border-radius: 14px;
       padding: 13px 16px;
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -77,16 +181,16 @@
     }
 
     .tile-label {
-      font-size: 11px;
+      font-size: 10.5px;
       text-transform: uppercase;
       letter-spacing: 0.09em;
       color: var(--text-2);
-      font-weight: 600;
+      font-weight: 700;
     }
 
     .tile-value {
-      font-size: 15px;
-      font-weight: 600;
+      font-size: 14.5px;
+      font-weight: 700;
       color: var(--text-0);
       display: flex;
       align-items: center;
@@ -103,16 +207,14 @@
     }
 
     .pill {
-      font-size: 11px;
-      font-weight: 600;
+      font-size: 10.5px;
+      font-weight: 700;
       padding: 2px 8px;
-      border-radius: 999px;
+      border-radius: 6px;
       letter-spacing: 0.02em;
     }
-    .pill-ok   { background: rgba(52, 211, 153, 0.15); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.35); }
-    .pill-upd  { background: rgba(56, 189, 248, 0.16); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.4); text-decoration: none; }
-    .pill-warn { background: rgba(251, 191, 36, 0.15); color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.35); }
-    .pill-err  { background: rgba(248, 113, 113, 0.15); color: var(--err); border: 1px solid rgba(248, 113, 113, 0.35); }
+    .pill-ok  { background: rgba(52, 211, 153, 0.14); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.4); }
+    .pill-upd { background: var(--teal); color: var(--text-0); border: 1px solid var(--teal-bright); text-decoration: none; }
 
     .dot {
       width: 8px;
@@ -120,45 +222,11 @@
       border-radius: 50%;
       display: inline-block;
       background: var(--ok);
-      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.65);
       flex-shrink: 0;
     }
-    .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(251, 191, 36, 0.7); }
-    .dot.err  { background: var(--err);  box-shadow: 0 0 8px rgba(248, 113, 113, 0.7); }
-
-    /* Center Hero */
-    .hero {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 18px;
-      padding: 14px 10px 6px;
-      text-align: left;
-    }
-
-    .emblem {
-      width: 64px;
-      height: 64px;
-      flex-shrink: 0;
-      filter: drop-shadow(0 0 18px rgba(45, 212, 191, 0.35));
-    }
-
-    .brand-title {
-      font-size: 38px;
-      font-weight: 800;
-      letter-spacing: 0.14em;
-      line-height: 1;
-      background: linear-gradient(120deg, #f8fafc 15%, #2dd4bf 55%, #a78bfa 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-
-    .brand-sub {
-      margin-top: 6px;
-      font-size: 13px;
-      color: var(--text-1);
-      letter-spacing: 0.04em;
-    }
+    .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(251, 191, 36, 0.65); }
+    .dot.err  { background: var(--err);  box-shadow: 0 0 8px rgba(248, 113, 113, 0.65); }
 
     /* Main Content Cards */
     .cards {
@@ -168,12 +236,10 @@
     }
 
     .card {
-      background: var(--glass);
-      border: 1px solid var(--glass-border);
+      background: var(--card-bg);
+      border: 1.5px solid var(--card-stroke);
       border-radius: 16px;
-      padding: 18px 20px;
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
+      padding: 16px 20px;
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -183,20 +249,20 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      padding-bottom: 10px;
+      border-bottom: 1px solid var(--card-stroke);
+      padding-bottom: 9px;
     }
 
     .card-title {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: var(--teal);
+      color: var(--ice);
     }
 
     .card-meta {
-      font-size: 12px;
+      font-size: 11.5px;
       color: var(--text-2);
     }
 
@@ -208,7 +274,7 @@
       font-size: 13px;
       color: var(--text-1);
       line-height: 1.45;
-      max-height: 155px;
+      max-height: 150px;
       overflow-y: auto;
       padding-right: 4px;
     }
@@ -226,52 +292,51 @@
       width: 5px;
       height: 5px;
       border-radius: 50%;
-      background: var(--cyan);
+      background: var(--teal-bright);
     }
 
     .notes-footer {
       margin-top: auto;
-      padding-top: 6px;
+      padding-top: 4px;
     }
 
     .text-link {
-      color: var(--cyan);
+      color: var(--ice);
       text-decoration: none;
       font-size: 12.5px;
       font-weight: 600;
     }
-    .text-link:hover { text-decoration: underline; }
+    .text-link:hover { color: var(--text-0); text-decoration: underline; }
 
     /* Quick Links Grid */
     .links-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 10px;
-      margin-top: 2px;
     }
 
     .link-btn {
       display: flex;
       flex-direction: column;
       gap: 3px;
-      padding: 12px 13px;
-      border-radius: 12px;
-      background: rgba(30, 41, 59, 0.45);
-      border: 1px solid rgba(148, 163, 184, 0.14);
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: var(--pill-bg);
+      border: 1px solid var(--card-stroke);
       text-decoration: none;
       color: var(--text-0);
       transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
     }
 
     .link-btn:hover {
-      background: var(--glass-hover);
-      border-color: rgba(45, 212, 191, 0.45);
+      background: var(--pill-bg-alt);
+      border-color: var(--teal-border);
       transform: translateY(-1px);
     }
 
     .link-btn strong {
       font-size: 13px;
-      font-weight: 600;
+      font-weight: 700;
       color: var(--text-0);
     }
 
@@ -282,23 +347,80 @@
 
     @media (max-width: 780px) {
       .status-strip, .cards { grid-template-columns: 1fr; }
-      .brand-title { font-size: 30px; }
+      .hero-card { flex-direction: column; text-align: center; }
+      .wordmark-row, .hero-pills { justify-content: center; }
     }
   </style>
 </head>
 <body>
+  <!-- Subtle Full-Screen Facets -->
+  <svg class="facet-bg" viewBox="0 0 1440 900" preserveAspectRatio="xMaxYMid slice" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <polygon points="1080,0 1440,0 1440,900 940,900" fill="#0A7285" fill-opacity="0.06"/>
+    <polygon points="1220,0 1440,0 1440,560 1110,420" fill="#0F94AB" fill-opacity="0.07"/>
+    <polygon points="1110,420 1440,560 1440,900 1040,900" fill="#C7E8F0" fill-opacity="0.03"/>
+    <line x1="1080" y1="0" x2="940" y2="900" stroke="#1E7B8F" stroke-width="1" stroke-opacity="0.22"/>
+    <line x1="1220" y1="0" x2="1110" y2="420" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.10"/>
+    <line x1="1110" y1="420" x2="1440" y2="560" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.10"/>
+  </svg>
+
   <main class="shell">
-    <!-- Top Status Strip -->
+    <!-- Prism Hero Banner Card (matches doc/prism_banner.svg & doc/prism_logo.svg) -->
+    <section class="hero-card">
+      <svg class="hero-facets" viewBox="0 0 340 240" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <polygon points="130,0 340,0 340,240 60,240" fill="#0A7285" fill-opacity="0.12"/>
+        <polygon points="210,0 340,0 340,165 155,120" fill="#0F94AB" fill-opacity="0.14"/>
+        <polygon points="155,120 340,165 340,240 115,240" fill="#C7E8F0" fill-opacity="0.06"/>
+        <polygon points="265,0 340,0 340,95" fill="#C7E8F0" fill-opacity="0.09"/>
+        <line x1="130" y1="0" x2="60" y2="240" stroke="#1E7B8F" stroke-width="1" stroke-opacity="0.30"/>
+        <line x1="210" y1="0" x2="155" y2="120" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.18"/>
+        <line x1="155" y1="120" x2="340" y2="165" stroke="#C7E8F0" stroke-width="1" stroke-opacity="0.18"/>
+      </svg>
+
+      <!-- Exact Prism Sprite Logo (doc/prism_logo.svg) -->
+      <svg class="prism-logo" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg" aria-label="Prism Logo">
+        <defs>
+          <clipPath id="prism-hex">
+            <path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/>
+          </clipPath>
+        </defs>
+        <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+        <g clip-path="url(#prism-hex)">
+          <rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/>
+          <polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/>
+          <polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/>
+          <polygon points="51.8,84 51.8,172 88,148" fill="#FFFFFF"/>
+          <polygon points="204.2,84 204.2,172 168,108" fill="#FFFFFF"/>
+          <path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFFFFF"/>
+        </g>
+        <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+        <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+      </svg>
+
+      <div class="hero-copy">
+        <div class="wordmark-row">
+          <div class="wordmark">Prism</div>
+          <span class="platform-badge mono">WINDOWS x64</span>
+        </div>
+        <div class="tagline">High-FPS, OpenGL 4.3+ performance fork of the Firestorm Second Life viewer</div>
+        <div class="hero-pills">
+          <span class="feature-pill primary">60+ FPS Ultra + Mirrors</span>
+          <span class="feature-pill">Single-Pass Planar Mirrors</span>
+          <span class="feature-pill">Two-Stage Burst Loader</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Status Strip -->
     <section class="status-strip">
       <div class="tile">
         <div class="tile-label">Your Version</div>
-        <div class="tile-value" id="your-version">Prism 0.1.0</div>
+        <div class="tile-value mono" id="your-version">Prism 0.1.0</div>
         <div class="tile-sub" id="your-os">Windows x64</div>
       </div>
 
       <div class="tile">
         <div class="tile-label">Latest Release</div>
-        <div class="tile-value">
+        <div class="tile-value mono">
           <span id="latest-version">Checking...</span>
           <span id="version-badge"></span>
         </div>
@@ -311,27 +433,7 @@
           <span class="dot" id="grid-dot"></span>
           <span id="grid-status">Checking...</span>
         </div>
-        <div class="tile-sub" id="sl-time">SL Time: --:--</div>
-      </div>
-    </section>
-
-    <!-- Center Prism Hero -->
-    <section class="hero">
-      <svg class="emblem" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-        <defs>
-          <linearGradient id="p1" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#2dd4bf" />
-            <stop offset="55%" stop-color="#38bdf8" />
-            <stop offset="100%" stop-color="#a78bfa" />
-          </linearGradient>
-        </defs>
-        <polygon points="32,4 58,20 58,44 32,60 6,44 6,20" fill="rgba(15,23,42,0.75)" stroke="url(#p1)" stroke-width="2.5" />
-        <polygon points="32,12 50,46 14,46" fill="rgba(45,212,191,0.12)" stroke="url(#p1)" stroke-width="2" />
-        <line x1="32" y1="12" x2="32" y2="46" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7" />
-      </svg>
-      <div>
-        <div class="brand-title">PRISM</div>
-        <div class="brand-sub">High-Performance Second Life Viewer</div>
+        <div class="tile-sub mono" id="sl-time">SL Time: --:--</div>
       </div>
     </section>
 
@@ -340,7 +442,7 @@
       <div class="card">
         <div class="card-header">
           <div class="card-title">Latest Release Notes</div>
-          <div class="card-meta" id="notes-tag">v0.1.0</div>
+          <div class="card-meta mono" id="notes-tag">v0.1.0</div>
         </div>
         <ul class="notes-list" id="notes-list">
           <li>Single-pass planar mirrors with distance/occlusion culling and adaptive pacing.</li>
@@ -356,7 +458,7 @@
       <div class="card">
         <div class="card-header">
           <div class="card-title">Quick Links</div>
-          <div class="card-meta">Prism &amp; SL</div>
+          <div class="card-meta mono">PRISM &amp; SL</div>
         </div>
         <div class="links-grid">
           <a class="link-btn" href="https://github.com/bella-by-design/Prism/releases" target="_blank" rel="noopener">
@@ -397,7 +499,6 @@
         document.getElementById("your-os").textContent = rawOs;
       }
 
-      // Live SL Time (America/Los_Angeles)
       function updateSLTime() {
         try {
           const now = new Date();
@@ -412,7 +513,6 @@
       updateSLTime();
       setInterval(updateSLTime, 15000);
 
-      // Compare semantic versions (a vs b -> -1, 0, 1)
       function cmpVer(a, b) {
         const pa = a.replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
         const pb = b.replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
@@ -423,7 +523,6 @@
         return 0;
       }
 
-      // Live GitHub Releases Check
       fetch("https://api.github.com/repos/bella-by-design/Prism/releases?per_page=1")
         .then(r => r.ok ? r.json() : null)
         .then(list => {
@@ -475,7 +574,6 @@
           document.getElementById("latest-version").textContent = "v0.1.0";
         });
 
-      // Live Second Life Grid Status
       fetch("https://status.secondlifegrid.net/api/v2/summary.json")
         .then(r => r.ok ? r.json() : null)
         .then(data => {

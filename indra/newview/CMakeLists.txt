@@ -907,6 +907,7 @@ set(viewer_SOURCE_FILES
     pieseparator.cpp
     pieslice.cpp
     pipeline.cpp
+    prismupdater.cpp
     qtoolalign.cpp
     quickprefs.cpp
     rlvactions.cpp
@@ -1783,6 +1784,7 @@ set(viewer_HEADER_FILES
     pieseparator.h
     pieslice.h
     pipeline.h
+    prismupdater.h
     rlvactions.h
     rlvcommon.h
     rlvdefines.h

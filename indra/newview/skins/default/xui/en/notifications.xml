@@ -15909,4 +15909,21 @@ Set the camera bookmark "[NAME]" to the current camera view? Its old view is rep
      yestext="Replace"/>
   </notification>
   <!-- </FS:Trish> -->
+  <notification
+   name="PrismUpdateAvailable"
+   type="notify">
+Prism [VERSION] is available. Would you like to download and install it now?
+    <usetemplate
+     name="okcancelbuttons"
+     yestext="Update Now"
+     notext="Later"/>
+  </notification>
+  <notification
+   name="PrismUpdateFailed"
+   type="notify">
+Prism update failed: [REASON]
+    <usetemplate
+     name="okbutton"
+     yestext="OK"/>
+  </notification>
 </notifications>

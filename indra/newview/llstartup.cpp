@@ -94,6 +94,7 @@
 
 #include "llappviewer.h"
 #include "llstartup.h"
+#include "prismupdater.h"
 
 #if LL_VELOPACK && LL_WINDOWS
 #include "llvelopack.h"
@@ -1368,6 +1369,13 @@ bool idle_startup()
         }
 
         gViewerWindow->getWindow()->setCursor(UI_CURSOR_ARROW);
+
+        static bool sUpdateChecked = false;
+        if (!sUpdateChecked)
+        {
+            sUpdateChecked = true;
+            PrismUpdater::checkForUpdatesAsync();
+        }
 
         // Login screen needs menus for preferences, but we can enter
         // this startup phase more than once.

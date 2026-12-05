@@ -28306,5 +28306,137 @@ Change of this parameter will affect the layout of buttons in notification toast
         <key>Value</key>
         <integer>10</integer>
     </map>
+    <key>PrismAutoHideEnabled</key>
+    <map>
+        <key>Comment</key>
+        <string>Enable taskbar-style auto-hide for LSL HUD attachments and/or viewer UI</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>0</integer>
+    </map>
+    <key>PrismAutoHideHUDs</key>
+    <map>
+        <key>Comment</key>
+        <string>Include LSL HUD attachments in auto-hide</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismAutoHideUI</key>
+    <map>
+        <key>Comment</key>
+        <string>Include viewer UI, toolbars, and floaters in auto-hide</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismAutoHideTriggerZone</key>
+    <map>
+        <key>Comment</key>
+        <string>Screen corner or edge that reveals auto-hidden HUD/UI (0=Top-Left, 1=Top-Right, 2=Bottom-Left, 3=Bottom-Right, 4=Top Edge, 5=Bottom Edge, 6=Left Edge, 7=Right Edge)</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>S32</string>
+        <key>Value</key>
+        <integer>3</integer>
+    </map>
+    <key>PrismAutoHideZoneSize</key>
+    <map>
+        <key>Comment</key>
+        <string>Size in pixels of the hot-corner square or hot-edge strip</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>S32</string>
+        <key>Value</key>
+        <integer>32</integer>
+    </map>
+    <key>PrismAutoHideRevealDelay</key>
+    <map>
+        <key>Comment</key>
+        <string>Hover delay in seconds before revealing hidden HUD/UI</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>F32</string>
+        <key>Value</key>
+        <real>0.15</real>
+    </map>
+    <key>PrismAutoHideHideDelay</key>
+    <map>
+        <key>Comment</key>
+        <string>Grace delay in seconds before hiding HUD/UI after cursor returns to the 3D world</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>F32</string>
+        <key>Value</key>
+        <real>3.0</real>
+    </map>
+    <key>PrismAutoHideStayOpenOnHover</key>
+    <map>
+        <key>Comment</key>
+        <string>Keep HUD/UI visible while hovering any UI control, hovering a HUD attachment, dragging, or typing</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismAutoHideAnimate</key>
+    <map>
+        <key>Comment</key>
+        <string>Smoothly animate UI fade and HUD slide when auto-hiding or revealing</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>0</integer>
+    </map>
+    <key>PrismAutoHideShowIndicator</key>
+    <map>
+        <key>Comment</key>
+        <string>Draw a subtle translucent visual hint at the active corner or edge while HUD/UI is hidden</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>0</integer>
+    </map>
+    <key>PrismAutoHideKeepChatVisible</key>
+    <map>
+        <key>Comment</key>
+        <string>Keep the chat bar and open Nearby Chat / IM windows visible when viewer UI auto-hides</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>0</integer>
+    </map>
+    <key>PrismAutoUpdateEnabled</key>
+    <map>
+        <key>Comment</key>
+        <string>Automatically check GitHub Releases for newer Prism updates at startup</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
   </map>
 </llsd>

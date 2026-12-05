@@ -48,14 +48,11 @@ float getDepthAo(vec2 pos_screen)
 
 vec3 getPositionAo(vec2 pos_screen)
 {
-    float ndc_z = texture(depthMap, pos_screen).r * 2.0 - 1.0;
-    vec2 sc = pos_screen * 2.0 - 1.0;
-    float w = inv_proj[2][3] * ndc_z + inv_proj[3][3];
-    vec3 pos = vec3(
-        inv_proj[0][0] * sc.x + inv_proj[2][0] * ndc_z + inv_proj[3][0],
-        inv_proj[1][1] * sc.y + inv_proj[2][1] * ndc_z + inv_proj[3][1],
-        inv_proj[2][2] * ndc_z + inv_proj[3][2]);
-    return pos / w;
+    float depth = getDepthAo(pos_screen);
+    vec2 sc = getScreenCoordinateAo(pos_screen);
+    vec4 ndc = vec4(sc.x, sc.y, 2.0*depth-1.0, 1.0);
+    vec4 pos = inv_proj * ndc;
+    return pos.xyz / pos.w;
 }
 
 const vec2 AO_KERN[8] = vec2[8](

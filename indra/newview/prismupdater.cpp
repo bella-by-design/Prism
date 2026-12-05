@@ -29,7 +29,7 @@
 
 namespace
 {
-    constexpr const char* kLatestReleaseApiUrl = "https://api.github.com/repos/bella-by-design/Prism/releases/latest";
+    constexpr const char* kLatestReleaseApiUrl = "https://api.github.com/repos/bella-by-design/Prism/releases?per_page=1";
 
     bool hasQaSkipFlag()
     {
@@ -151,7 +151,8 @@ void PrismUpdater::checkForUpdatesCoro()
         return;
     }
 
-    const std::string tag = result["tag_name"].asString();
+    LLSD release = result.isArray() && result.size() > 0 ? result[0] : result;
+    const std::string tag = release["tag_name"].asString();
     S32 r_maj = 0, r_min = 0, r_pat = 0;
     if (!parseSemVer(tag, r_maj, r_min, r_pat) || !isNewerVersion(r_maj, r_min, r_pat))
     {
@@ -163,7 +164,7 @@ void PrismUpdater::checkForUpdatesCoro()
     std::string setup_url;
     std::string checksums_url;
 
-    const LLSD& assets = result["assets"];
+    const LLSD& assets = release["assets"];
     if (assets.isArray())
     {
         for (LLSD::array_const_iterator it = assets.beginArray(); it != assets.endArray(); ++it)

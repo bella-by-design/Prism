@@ -58,22 +58,20 @@ vec3 getPositionAo(vec2 pos_screen)
     return pos / w;
 }
 
-const vec2 AO_KERN[8] = vec2[8](
-    vec2(-1.0, 0.0) * (0.125 * 0.125),
-    vec2(1.0, 0.0) * (0.250 * 0.250),
-    vec2(0.0, 1.0) * (0.375 * 0.375),
-    vec2(0.0, -1.0) * (0.500 * 0.500),
-    vec2(0.7071, 0.7071) * (0.625 * 0.625),
-    vec2(-0.7071, -0.7071) * (0.750 * 0.750),
-    vec2(-0.7071, 0.7071) * (0.875 * 0.875),
-    vec2(0.7071, -0.7071) * (1.000 * 1.000)
+const vec2 AO_KERN[6] = vec2[6](
+    vec2(-1.0, 0.0) * (0.166 * 0.166),
+    vec2(1.0, 0.0) * (0.333 * 0.333),
+    vec2(0.0, 1.0) * (0.500 * 0.500),
+    vec2(0.0, -1.0) * (0.666 * 0.666),
+    vec2(0.7071, 0.7071) * (0.833 * 0.833),
+    vec2(-0.7071, -0.7071) * (1.000 * 1.000)
 );
 
 //calculate decreases in ambient lighting when crowded out (SSAO)
 float calcAmbientOcclusion(vec4 pos, vec3 norm, vec2 pos_screen)
 {
     vec3 pos_world = pos.xyz;
-    if (-pos_world.z > 36.0)
+    if (-pos_world.z > 28.0)
     {
         return 1.0;
     }
@@ -87,7 +85,7 @@ float calcAmbientOcclusion(vec4 pos, vec3 norm, vec2 pos_screen)
     vec2 scale_uv = scale / screen_res;
 
     // it was found that keeping # of samples a constant was the fastest, probably due to compiler optimizations (unrolling?)
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 6; i++)
     {
         vec2 samppos_screen = pos_screen + scale_uv * reflect(AO_KERN[i], noise_reflect);
         vec3 samppos_world = getPositionAo(samppos_screen);

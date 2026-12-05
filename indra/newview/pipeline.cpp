@@ -8733,7 +8733,7 @@ void LLPipeline::applyFXAA(LLRenderTarget* src, LLRenderTarget* dst)
             shader->disableTexture(LLShaderMgr::DEFERRED_DIFFUSE, src->getUsage());
             shader->unbind();
 
-            mFXAAMap.flush();
+            mFXAAMap.flush(false);
 
             dst->bindTarget();
 
@@ -8835,7 +8835,7 @@ void LLPipeline::generateSMAABuffers(LLRenderTarget* src)
             mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
             edge_shader.unbind();
-            dest.flush();
+            dest.flush(false);
 
             gGL.getTexUnit(channel)->unbindFast(LLTexUnit::TT_TEXTURE);
         }
@@ -10480,7 +10480,7 @@ void LLPipeline::doAtmospherics()
             LLRenderTarget& depth_src = gPipeline.mRT->deferredScreen;
             LLRenderTarget& dst = gPipeline.mWaterDis;
 
-            mRT->screen.flush();
+            mRT->screen.flush(false);
             dst.bindTarget();
             gCopyDepthProgram.bind();
 
@@ -10494,7 +10494,7 @@ void LLPipeline::doAtmospherics()
             gPipeline.mScreenTriangleVB->setBuffer();
             gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
-            dst.flush();
+            dst.flush(false);
             mRT->screen.bindTarget();
         }
 
@@ -10544,7 +10544,7 @@ void LLPipeline::doWaterHaze()
             LLRenderTarget& depth_src = gPipeline.mRT->deferredScreen;
             LLRenderTarget& dst = gPipeline.mWaterDis;
 
-            mRT->screen.flush();
+            mRT->screen.flush(false);
             dst.bindTarget();
             gCopyDepthProgram.bind();
 
@@ -10558,7 +10558,7 @@ void LLPipeline::doWaterHaze()
             gPipeline.mScreenTriangleVB->setBuffer();
             gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
-            dst.flush();
+            dst.flush(false);
             mRT->screen.bindTarget();
         }
 

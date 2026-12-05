@@ -69,6 +69,15 @@ if (Test-Path $readmePath) {
     Write-Host "  [ok] README.md"
 }
 
+# 5b. build-vc180-64/newview/packages-info.txt (About Prism -> Licenses tab header)
+$pkgInfoPath = Join-Path $repo "build-vc180-64\newview\packages-info.txt"
+if (Test-Path $pkgInfoPath) {
+    $pkgInfo = Get-Content $pkgInfoPath -Raw
+    $pkgInfo = [regex]::Replace($pkgInfo, 'Prism \d+\.\d+\.\d+(?:\.\d+)?', "Prism $v")
+    Set-Content -Path $pkgInfoPath -Value $pkgInfo -NoNewline -Encoding UTF8
+    Write-Host "  [ok] build-vc180-64/newview/packages-info.txt"
+}
+
 # 6. Recompile PrismBootstrapper.exe so embedded installer_ui.html has the new version
 if (-not $SkipBootstrapperBuild) {
     $bs = Join-Path $repo "indra\newview\installers\windows\bootstrapper"

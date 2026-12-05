@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Prism — Second Life Viewer</title>
+  <style>
+    :root {
+      --bg-0: #070b14;
+      --bg-1: #0d1424;
+      --glass: rgba(15, 23, 42, 0.62);
+      --glass-border: rgba(148, 163, 184, 0.16);
+      --glass-hover: rgba(30, 41, 59, 0.72);
+      --text-0: #f1f5f9;
+      --text-1: #94a3b8;
+      --text-2: #64748b;
+      --teal: #2dd4bf;
+      --cyan: #38bdf8;
+      --violet: #a78bfa;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      overflow-x: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      color: var(--text-0);
+      background: var(--bg-0);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      background-image:
+        radial-gradient(60% 55% at 15% 10%, rgba(45, 212, 191, 0.16), transparent 65%),
+        radial-gradient(50% 50% at 85% 15%, rgba(167, 139, 250, 0.16), transparent 65%),
+        radial-gradient(60% 50% at 50% 95%, rgba(56, 189, 248, 0.12), transparent 70%),
+        linear-gradient(180deg, #070b14 0%, #0b1120 100%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 28px;
+    }
+
+    .shell {
+      width: 100%;
+      max-width: 1040px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Top Status Strip */
+    .status-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+
+    .tile {
+      background: var(--glass);
+      border: 1px solid var(--glass-border);
+      border-radius: 14px;
+      padding: 13px 16px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-height: 76px;
+      justify-content: center;
+    }
+
+    .tile-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--text-2);
+      font-weight: 600;
+    }
+
+    .tile-value {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-0);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tile-sub {
+      font-size: 12px;
+      color: var(--text-1);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+    }
+    .pill-ok   { background: rgba(52, 211, 153, 0.15); color: var(--ok); border: 1px solid rgba(52, 211, 153, 0.35); }
+    .pill-upd  { background: rgba(56, 189, 248, 0.16); color: var(--cyan); border: 1px solid rgba(56, 189, 248, 0.4); text-decoration: none; }
+    .pill-warn { background: rgba(251, 191, 36, 0.15); color: var(--warn); border: 1px solid rgba(251, 191, 36, 0.35); }
+    .pill-err  { background: rgba(248, 113, 113, 0.15); color: var(--err); border: 1px solid rgba(248, 113, 113, 0.35); }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+      background: var(--ok);
+      box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+      flex-shrink: 0;
+    }
+    .dot.warn { background: var(--warn); box-shadow: 0 0 8px rgba(251, 191, 36, 0.7); }
+    .dot.err  { background: var(--err);  box-shadow: 0 0 8px rgba(248, 113, 113, 0.7); }
+
+    /* Center Hero */
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      padding: 14px 10px 6px;
+      text-align: left;
+    }
+
+    .emblem {
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+      filter: drop-shadow(0 0 18px rgba(45, 212, 191, 0.35));
+    }
+
+    .brand-title {
+      font-size: 38px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      line-height: 1;
+      background: linear-gradient(120deg, #f8fafc 15%, #2dd4bf 55%, #a78bfa 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .brand-sub {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--text-1);
+      letter-spacing: 0.04em;
+    }
+
+    /* Main Content Cards */
+    .cards {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--glass);
+      border: 1px solid var(--glass-border);
+      border-radius: 16px;
+      padding: 18px 20px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      padding-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--teal);
+    }
+
+    .card-meta {
+      font-size: 12px;
+      color: var(--text-2);
+    }
+
+    .notes-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 13px;
+      color: var(--text-1);
+      line-height: 1.45;
+      max-height: 155px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .notes-list li {
+      position: relative;
+      padding-left: 14px;
+    }
+
+    .notes-list li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 7px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: var(--cyan);
+    }
+
+    .notes-footer {
+      margin-top: auto;
+      padding-top: 6px;
+    }
+
+    .text-link {
+      color: var(--cyan);
+      text-decoration: none;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .text-link:hover { text-decoration: underline; }
+
+    /* Quick Links Grid */
+    .links-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 2px;
+    }
+
+    .link-btn {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 12px 13px;
+      border-radius: 12px;
+      background: rgba(30, 41, 59, 0.45);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      text-decoration: none;
+      color: var(--text-0);
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+    }
+
+    .link-btn:hover {
+      background: var(--glass-hover);
+      border-color: rgba(45, 212, 191, 0.45);
+      transform: translateY(-1px);
+    }
+
+    .link-btn strong {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-0);
+    }
+
+    .link-btn span {
+      font-size: 11.5px;
+      color: var(--text-1);
+    }
+
+    @media (max-width: 780px) {
+      .status-strip, .cards { grid-template-columns: 1fr; }
+      .brand-title { font-size: 30px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <!-- Top Status Strip -->
+    <section class="status-strip">
+      <div class="tile">
+        <div class="tile-label">Your Version</div>
+        <div class="tile-value" id="your-version">Prism 0.1.0</div>
+        <div class="tile-sub" id="your-os">Windows x64</div>
+      </div>
+
+      <div class="tile">
+        <div class="tile-label">Latest Release</div>
+        <div class="tile-value">
+          <span id="latest-version">Checking...</span>
+          <span id="version-badge"></span>
+        </div>
+        <div class="tile-sub" id="latest-date">bella-by-design/Prism</div>
+      </div>
+
+      <div class="tile">
+        <div class="tile-label">Second Life Grid Status</div>
+        <div class="tile-value">
+          <span class="dot" id="grid-dot"></span>
+          <span id="grid-status">Checking...</span>
+        </div>
+        <div class="tile-sub" id="sl-time">SL Time: --:--</div>
+      </div>
+    </section>
+
+    <!-- Center Prism Hero -->
+    <section class="hero">
+      <svg class="emblem" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <defs>
+          <linearGradient id="p1" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#2dd4bf" />
+            <stop offset="55%" stop-color="#38bdf8" />
+            <stop offset="100%" stop-color="#a78bfa" />
+          </linearGradient>
+        </defs>
+        <polygon points="32,4 58,20 58,44 32,60 6,44 6,20" fill="rgba(15,23,42,0.75)" stroke="url(#p1)" stroke-width="2.5" />
+        <polygon points="32,12 50,46 14,46" fill="rgba(45,212,191,0.12)" stroke="url(#p1)" stroke-width="2" />
+        <line x1="32" y1="12" x2="32" y2="46" stroke="#38bdf8" stroke-width="1.5" stroke-opacity="0.7" />
+      </svg>
+      <div>
+        <div class="brand-title">PRISM</div>
+        <div class="brand-sub">High-Performance Second Life Viewer</div>
+      </div>
+    </section>
+
+    <!-- Main Cards -->
+    <section class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Latest Release Notes</div>
+          <div class="card-meta" id="notes-tag">v0.1.0</div>
+        </div>
+        <ul class="notes-list" id="notes-list">
+          <li>Single-pass planar mirrors with distance/occlusion culling and adaptive pacing.</li>
+          <li>Optimized SSR raymarching, reflection probe gating, and deferred local light culling.</li>
+          <li>Two-stage login/teleport burst loader and folder-rooted Open in New Tab.</li>
+          <li>Staggered far shadow cascades to eliminate walking microstutters.</li>
+        </ul>
+        <div class="notes-footer">
+          <a class="text-link" id="release-link" href="https://github.com/bella-by-design/Prism/releases" target="_blank" rel="noopener">View full changelog on GitHub &rarr;</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Quick Links</div>
+          <div class="card-meta">Prism &amp; SL</div>
+        </div>
+        <div class="links-grid">
+          <a class="link-btn" href="https://github.com/bella-by-design/Prism/releases" target="_blank" rel="noopener">
+            <strong>Releases</strong>
+            <span>Downloads &amp; updates</span>
+          </a>
+          <a class="link-btn" href="https://github.com/bella-by-design/Prism/issues" target="_blank" rel="noopener">
+            <strong>Report a Bug</strong>
+            <span>GitHub Issues</span>
+          </a>
+          <a class="link-btn" href="https://github.com/bella-by-design/Prism/blob/master/PRIVACY.md" target="_blank" rel="noopener">
+            <strong>Privacy Policy</strong>
+            <span>TPVP compliance</span>
+          </a>
+          <a class="link-btn" href="https://marketplace.secondlife.com/" target="_blank" rel="noopener">
+            <strong>SL Marketplace</strong>
+            <span>Shop Second Life</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const qs = new URLSearchParams(window.location.search);
+      const rawVer = qs.get("version") || "";
+      const rawOs = qs.get("os") || "";
+      const rawChannel = qs.get("channel") || "Prism";
+
+      const cleanVer = rawVer.replace(/^v/i, "").trim();
+      const shortVer = cleanVer ? cleanVer.split(".").slice(0, 3).join(".") : "";
+
+      if (cleanVer) {
+        document.getElementById("your-version").textContent = rawChannel + " " + cleanVer;
+      }
+      if (rawOs) {
+        document.getElementById("your-os").textContent = rawOs;
+      }
+
+      // Live SL Time (America/Los_Angeles)
+      function updateSLTime() {
+        try {
+          const now = new Date();
+          const slt = now.toLocaleTimeString("en-US", {
+            timeZone: "America/Los_Angeles",
+            hour: "numeric",
+            minute: "2-digit"
+          });
+          document.getElementById("sl-time").textContent = "SL Time: " + slt;
+        } catch (_) {}
+      }
+      updateSLTime();
+      setInterval(updateSLTime, 15000);
+
+      // Compare semantic versions (a vs b -> -1, 0, 1)
+      function cmpVer(a, b) {
+        const pa = a.replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
+        const pb = b.replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
+        for (let i = 0; i < 3; i++) {
+          if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+          if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+        }
+        return 0;
+      }
+
+      // Live GitHub Releases Check
+      fetch("https://api.github.com/repos/bella-by-design/Prism/releases?per_page=1")
+        .then(r => r.ok ? r.json() : null)
+        .then(list => {
+          if (!Array.isArray(list) || list.length === 0) {
+            document.getElementById("latest-version").textContent = "v0.1.0";
+            return;
+          }
+          const rel = list[0];
+          const tag = rel.tag_name || "v0.1.0";
+          const latestClean = tag.replace(/^v/i, "");
+          document.getElementById("latest-version").textContent = tag;
+          document.getElementById("notes-tag").textContent = tag;
+          if (rel.html_url) {
+            document.getElementById("release-link").href = rel.html_url;
+          }
+          if (rel.published_at) {
+            const d = new Date(rel.published_at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+            document.getElementById("latest-date").textContent = "Released " + d;
+          }
+
+          const badge = document.getElementById("version-badge");
+          if (shortVer) {
+            if (cmpVer(shortVer, latestClean) < 0) {
+              badge.innerHTML = '<a class="pill pill-upd" href="' + (rel.html_url || "#") + '" target="_blank" rel="noopener">Update available</a>';
+            } else {
+              badge.innerHTML = '<span class="pill pill-ok">Up to date</span>';
+            }
+          }
+
+          if (rel.body) {
+            const lines = rel.body
+              .split(/\r?\n/)
+              .map(l => l.trim())
+              .filter(l => l.startsWith("- ") || l.startsWith("* "))
+              .map(l => l.replace(/^[-*]\s+/, "").replace(/\*\*(.*?)\*\*/g, "$1"))
+              .slice(0, 6);
+            if (lines.length > 0) {
+              const ul = document.getElementById("notes-list");
+              ul.innerHTML = "";
+              lines.forEach(text => {
+                const li = document.createElement("li");
+                li.textContent = text;
+                ul.appendChild(li);
+              });
+            }
+          }
+        })
+        .catch(() => {
+          document.getElementById("latest-version").textContent = "v0.1.0";
+        });
+
+      // Live Second Life Grid Status
+      fetch("https://status.secondlifegrid.net/api/v2/summary.json")
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          const statusEl = document.getElementById("grid-status");
+          const dotEl = document.getElementById("grid-dot");
+          if (!data || !data.status) {
+            statusEl.textContent = "Online";
+            return;
+          }
+          const ind = data.status.indicator || "none";
+          statusEl.textContent = data.status.description || "Online";
+          if (ind === "minor") dotEl.classList.add("warn");
+          else if (ind === "major" || ind === "critical") dotEl.classList.add("err");
+        })
+        .catch(() => {
+          document.getElementById("grid-status").textContent = "Online";
+        });
+    })();
+  </script>
+</body>
+</html>

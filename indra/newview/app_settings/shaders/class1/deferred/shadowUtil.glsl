@@ -101,11 +101,7 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
     vec3 light_dir = normalize((sun_up_factor == 1) ? sun_dir : moon_dir);
 
     float dp_directional_light = max(0.0, dot(norm.xyz, light_dir));
-    if (dp_directional_light <= 0.0001)
-    {
-        return 0.0;
-    }
-    dp_directional_light = min(dp_directional_light, 1.0);
+          dp_directional_light = clamp(dp_directional_light, 0.0, 1.0);
 
     vec3 shadow_pos = pos.xyz;
 

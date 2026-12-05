@@ -2784,9 +2784,9 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
 
     if (sShadowRender && group->mRadius > 0.f)
     {
-        if (sCurSunShadowCascade >= 1)
+        if (sCurSunShadowCascade >= 2)
         {
-            const F32 min_r = (sCurSunShadowCascade == 1) ? 0.5f : ((sCurSunShadowCascade == 2) ? 1.5f : 3.5f);
+            const F32 min_r = (sCurSunShadowCascade == 2) ? 1.5f : 3.5f;
             if (group->mRadius < min_r)
             {
                 return;
@@ -11731,15 +11731,14 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             const F32 cascade_dist_sq[4] = { 0.f, 16.f, 144.f, 900.f }; // 0m, 4m, 12m, 30m
             for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
-            if (!gCubeSnapshot && j > 0 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
+            if (!gCubeSnapshot && j > 1 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
             {
                 const F32 moved_sq = dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]);
                 const bool teleport_jump = (moved_sq > 4096.f); // > 64m instant jump
                 const bool needs_move_refresh = (moved_sq > cascade_dist_sq[j])
                     || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.15f);
                 const bool scheduled_slot =
-                    (j == 1 && (gFrameCount & 3u) == 0u)
-                    || (j == 2 && (gFrameCount & 7u) == 2u)
+                    (j == 2 && (gFrameCount & 7u) == 2u)
                     || (j == 3 && (gFrameCount & 15u) == 6u);
                 const bool should_update = teleport_jump || (!updated_far_cascade_this_frame && (needs_move_refresh || scheduled_slot));
                 if (!should_update)

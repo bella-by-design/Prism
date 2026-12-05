@@ -1,6 +1,6 @@
 param(
-    [string]$AppVersion = "0.1.0",
-    [string]$AppFullVersion = "0.1.0.83384"
+    [string]$AppVersion = "",
+    [string]$AppFullVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -10,6 +10,23 @@ $build = Join-Path $repo "build-vc180-64"
 $nv = Join-Path $build "newview"
 $dist = Join-Path $repo "release-dist"
 $iss = Join-Path $repo "indra\newview\installers\windows\prism_setup.iss"
+
+if ($AppVersion -eq "") {
+    $verFile = Join-Path $repo "VERSION"
+    if (Test-Path $verFile) {
+        $AppVersion = (Get-Content $verFile -Raw).Trim()
+    } else {
+        $AppVersion = "0.1.0"
+    }
+}
+if ($AppFullVersion -eq "") {
+    $vvFile = Join-Path $nv "viewer_version.txt"
+    if (Test-Path $vvFile) {
+        $AppFullVersion = (Get-Content $vvFile -Raw).Trim()
+    } else {
+        $AppFullVersion = "$AppVersion.0"
+    }
+}
 
 if (-not (Test-Path $dist)) { New-Item -ItemType Directory -Path $dist | Out-Null }
 

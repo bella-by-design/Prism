@@ -625,7 +625,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 }
                 else
                 {
-                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.002f, 0.005f);
+                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.0005f, 0.0025f);
                 }
                 gTextureList.updateImages(max_image_decode_time);
             }
@@ -1054,7 +1054,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 }
                 else
                 {
-                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.002f, 0.005f);
+                    max_image_decode_time = llclamp(0.050f * gFrameIntervalSeconds.value(), 0.0005f, 0.0025f);
                 }
                 gTextureList.updateImages(max_image_decode_time);
             }

@@ -70,7 +70,7 @@ Name: "desktopicon"; Description: "Create a &Desktop shortcut"; GroupDescription
 Name: "protocolhandlers"; Description: "Register secondlife:// and x-grid-info:// URL handlers"; GroupDescription: "System integration:"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "CMakeFiles\*,*.obj,*.pdb,*.nsi,*.lib,*.exp,*.ilk,*.log,*.tlog,*.idb,*.recipe,*Setup*.exe,firestorm-bin.prev*.exe,FirestormBella.exe,FirestormPrism.exe,*.bat,*.h,*.cpp,*.c,*.rc,*.res,cmake_*,CMakeLists.txt,CTestTestfile.cmake,Makefile,*.cmake,*.vcxproj*,*.filters,*.rule"
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "CMakeFiles\*,*.obj,*.pdb,*.nsi,*.lib,*.exp,*.ilk,*.log,*.tlog,*.idb,*.recipe,*Setup*.exe,PrismBootstrapper.exe,firestorm-bin.prev*.exe,FirestormBella.exe,FirestormPrism.exe,*.bat,*.h,*.cpp,*.c,*.rc,*.res,cmake_*,CMakeLists.txt,CTestTestfile.cmake,Makefile,*.cmake,*.vcxproj*,*.filters,*.rule"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "{code:GetLaunchParams}"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppExeName}"; Tasks: startmenu

@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Prism Setup</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #0B1219; color: #E8F6F9;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none; -webkit-font-smoothing: antialiased;
+  }
+  @keyframes floatSprite { 0%,100%{transform:translateY(0)} 50%{transform:translateY(-6px)} }
+  @keyframes shimmerBar { 0%{background-position:-200% 0} 100%{background-position:200% 0} }
+  .prism-float { animation: floatSprite 3.6s ease-in-out infinite; }
+  .app { display: flex; flex-direction: column; width: 100%; height: 100%; border: 1px solid rgba(199,232,240,0.16); }
+
+  /* Title bar */
+  .titlebar {
+    height: 40px; padding: 0 12px 0 16px; background: #080E14;
+    border-bottom: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .titlebar-drag { flex: 1; height: 100%; display: flex; align-items: center; gap: 10px; cursor: default; }
+  .titlebar-title { font-size: 12px; font-weight: 500; letter-spacing: 0.02em; color: #C7E8F0; }
+  .win-btns { display: flex; gap: 4px; }
+  .win-btn {
+    width: 30px; height: 26px; border: none; border-radius: 6px;
+    background: transparent; color: #9AC5D0; font-size: 13px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; transition: background 0.12s;
+  }
+  .win-btn:hover { background: rgba(255,255,255,0.1); color: #FFF; }
+  .win-btn.close:hover { background: #C42B1C; color: #FFF; }
+
+  /* Main content */
+  .body { flex: 1; display: flex; min-height: 0; }
+  .sidebar {
+    width: 252px; flex-shrink: 0; padding: 24px;
+    background: radial-gradient(circle at 30% 25%, #0E8A9F 0%, #0A7285 42%, #073844 100%);
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+    position: relative; overflow: hidden;
+  }
+  .sidebar-bg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.15; pointer-events: none; }
+  .sidebar-hero { position: relative; z-index: 1; text-align: center; margin-top: 18px; }
+  .brand-name { margin-top: 14px; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; color: #FFF; }
+  .brand-sub { font-size: 12px; color: rgba(199,232,240,0.9); margin-top: 3px; }
+  .sidebar-foot { position: relative; z-index: 1; width: 100%; text-align: center; }
+  .badge {
+    padding: 6px 12px; border-radius: 8px; font-size: 11px; font-family: Consolas, monospace;
+    background: rgba(0,0,0,0.25); border: 1px solid rgba(199,232,240,0.2); color: #C7E8F0;
+  }
+  .ver-line { font-size: 11px; color: rgba(199,232,240,0.75); margin-top: 8px; }
+
+  .pane { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .pane-pad { flex: 1; padding: 28px; display: flex; flex-direction: column; justify-content: space-between; min-height: 0; }
+  .inner-hdr {
+    padding: 16px 24px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    background: rgba(10,114,133,0.12);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .inner-hdr h2 { font-size: 16px; font-weight: 600; color: #FFF; }
+  .inner-hdr p { font-size: 12px; color: #9AC5D0; margin-top: 2px; }
+
+  .pill {
+    display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    background: rgba(20,184,196,0.15); color: #14B8C4; border: 1px solid rgba(20,184,196,0.3); margin-bottom: 12px;
+  }
+  .pill.green { background: rgba(34,197,94,0.16); color: #4ADE80; border-color: rgba(74,222,128,0.3); }
+  h1 { font-size: 24px; font-weight: 700; color: #FFF; letter-spacing: -0.02em; }
+  .lead { font-size: 13.5px; color: #9AC5D0; margin-top: 10px; line-height: 1.55; }
+
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .divider-top { padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.1); }
+  select, input[type="text"] {
+    background: #080E14; border: 1px solid rgba(199,232,240,0.18); border-radius: 8px;
+    color: #FFF; font-size: 12px; padding: 7px 10px; outline: none;
+  }
+  select:focus, input[type="text"]:focus { border-color: #14B8C4; }
+  input[type="text"] { flex: 1; font-family: Consolas, monospace; }
+
+  .license-box {
+    height: 215px; overflow-y: auto; border-radius: 10px; padding: 14px;
+    background: #080E14; border: 1px solid rgba(255,255,255,0.1);
+    font-family: Consolas, monospace; font-size: 11.5px; line-height: 1.55; color: #9AC5D0;
+    user-select: text;
+  }
+  .license-box p { margin-bottom: 10px; }
+  .license-box strong { color: #FFF; }
+  .license-box::-webkit-scrollbar { width: 6px; }
+  .license-box::-webkit-scrollbar-track { background: #0B1219; }
+  .license-box::-webkit-scrollbar-thumb { background: #0A7285; border-radius: 3px; }
+
+  .card {
+    background: rgba(15,26,36,0.85); border: 1px solid rgba(199,232,240,0.12);
+    border-radius: 12px; padding: 14px; transition: border-color 0.15s;
+  }
+  .card:hover { border-color: rgba(20,184,196,0.45); }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .chk-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+  .chk-row input { width: 16px; height: 16px; margin-top: 2px; accent-color: #14B8C4; cursor: pointer; }
+  .chk-title { font-size: 12.5px; font-weight: 600; color: #FFF; }
+  .chk-desc { font-size: 11px; color: #7FAAB5; margin-top: 3px; line-height: 1.4; }
+
+  .bar-track { width: 100%; height: 10px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden; }
+  .bar-fill {
+    height: 100%; border-radius: 999px; width: 0%; transition: width 0.2s ease;
+    background: linear-gradient(90deg, #0A7285 0%, #14B8C4 45%, #C7E8F0 50%, #14B8C4 55%, #0A7285 100%);
+    background-size: 200% 100%; animation: shimmerBar 2s linear infinite;
+  }
+
+  /* Footer */
+  .footer {
+    height: 56px; padding: 0 24px; background: #080E14;
+    border-top: 1px solid rgba(255,255,255,0.08);
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+  }
+  .btn {
+    padding: 8px 18px; border-radius: 8px; font-size: 12.5px; font-weight: 600;
+    cursor: pointer; border: none; transition: all 0.15s;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #0E8A9F 0%, #0A7285 100%); color: #FFF;
+    box-shadow: 0 4px 14px rgba(10,114,133,0.45);
+  }
+  .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, #14B8C4 0%, #0E8A9F 100%); }
+  .btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-ghost {
+    background: rgba(199,232,240,0.06); border: 1px solid rgba(199,232,240,0.14); color: #C7E8F0;
+  }
+  .btn-ghost:hover { background: rgba(199,232,240,0.14); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="titlebar-drag" onmousedown="post({cmd:'drag'})">
+      <svg viewBox="0 0 256 256" width="20" height="20">
+        <defs><clipPath id="tb"><path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/></clipPath></defs>
+        <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+        <g clip-path="url(#tb)"><rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/><polygon points="51.8,84 51.8,172 88,148" fill="#FFF"/><polygon points="204.2,84 204.2,172 168,108" fill="#FFF"/><path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFF"/></g>
+        <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+        <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+      </svg>
+      <span class="titlebar-title">Prism Setup — v0.1.0</span>
+    </div>
+    <div class="win-btns">
+      <button class="win-btn" onclick="post({cmd:'minimize'})" title="Minimize">&#8211;</button>
+      <button class="win-btn close" onclick="post({cmd:'close'})" title="Close">&#10005;</button>
+    </div>
+  </div>
+
+  <div id="body" class="body"></div>
+
+  <div class="footer">
+    <button id="btnBack" class="btn btn-ghost" onclick="prevStep()">Back</button>
+    <button id="btnNext" class="btn btn-primary" onclick="nextStep()">Get Started &rarr;</button>
+  </div>
+</div>
+
+<script>
+  function post(obj) {
+    if (window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage(JSON.stringify(obj));
+    }
+  }
+
+  const state = {
+    step: 0,
+    avx2: true,
+    lang: 'en',
+    accepted: false,
+    dir: '%LocalAppData%\\Programs\\Prism',
+    freeGb: '—',
+    tasks: { startmenu: true, desktopicon: true, protocolhandlers: true },
+    launchAfter: true,
+    error: ''
+  };
+
+  window.onHostInit = function(info) {
+    state.avx2 = !!info.avx2;
+    if (info.defaultDir) state.dir = info.defaultDir;
+    if (info.freeGb) state.freeGb = info.freeGb;
+    render();
+  };
+
+  window.onBrowseResult = function(info) {
+    if (info && info.dir) {
+      state.dir = info.dir;
+      if (info.freeGb) state.freeGb = info.freeGb;
+      render();
+    }
+  };
+
+  window.onInstallProgress = function(pct, label) {
+    const bar = document.getElementById('barFill');
+    const pEl = document.getElementById('pctText');
+    const lEl = document.getElementById('lblText');
+    if (bar) bar.style.width = pct + '%';
+    if (pEl) pEl.textContent = pct + '%';
+    if (lEl) lEl.textContent = label;
+  };
+
+  window.onInstallComplete = function(code) {
+    if (code === 0) {
+      state.step = 5;
+    } else {
+      state.error = 'Installer exited with code ' + code + '.';
+      state.step = 3;
+    }
+    render();
+  };
+
+  const HERO_SVG = `<svg viewBox="0 0 256 256" width="128" height="128" class="prism-float">
+    <defs><clipPath id="hr"><path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/></clipPath></defs>
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285" stroke="rgba(199,232,240,0.35)" stroke-width="4"/>
+    <g clip-path="url(#hr)"><rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/><polygon points="51.8,84 88,108 88,148" fill="#B1DFEB"/><polygon points="204.2,172 168,148 168,108" fill="#B1DFEB"/><polygon points="51.8,84 51.8,172 88,148" fill="#FFF"/><polygon points="204.2,84 204.2,172 168,108" fill="#FFF"/><path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFF"/></g>
+    <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+    <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+  </svg>`;
+
+  const SM_SVG = `<svg viewBox="0 0 256 256" width="38" height="38">
+    <defs><clipPath id="sm"><path d="M 119.3 45 Q 128 40 136.7 45 L 195.5 79 Q 204.2 84 204.2 94 L 204.2 162 Q 204.2 172 195.5 177 L 136.7 211 Q 128 216 119.3 211 L 60.5 177 Q 51.8 172 51.8 162 L 51.8 94 Q 51.8 84 60.5 79 Z"/></clipPath></defs>
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="#0A7285"/>
+    <g clip-path="url(#sm)"><rect x="40" y="32" width="176" height="192" fill="#C7E8F0"/><polygon points="51.8,84 51.8,172 88,148" fill="#FFF"/><polygon points="204.2,84 204.2,172 168,108" fill="#FFF"/><path d="M 128 40 L 163 99.5 Q 168 108 168 118 L 168 138 Q 168 148 163 156.5 L 128 216 L 93 156.5 Q 88 148 88 138 L 88 118 Q 88 108 93 99.5 Z" fill="#FFF"/></g>
+    <rect x="101" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 109 128)"/>
+    <rect x="139" y="109" width="16" height="38" rx="8" fill="#0A7285" transform="rotate(20 147 128)"/>
+  </svg>`;
+
+  function sidebar(badge) {
+    return `<div class="sidebar">
+      <svg class="sidebar-bg" viewBox="0 0 250 430" preserveAspectRatio="none"><polygon points="0,0 250,90 0,210" fill="#C7E8F0"/><polygon points="250,180 0,310 250,430" fill="#FFF"/></svg>
+      <div class="sidebar-hero">${HERO_SVG}<div class="brand-name">PRISM</div><div class="brand-sub">Second Life Viewer</div></div>
+      <div class="sidebar-foot"><div class="badge">${badge}</div><div class="ver-line">v0.1.0 &bull; OpenGL 4.6 &bull; AVX2</div></div>
+    </div>`;
+  }
+
+  function hdr(title, sub) {
+    return `<div class="inner-hdr"><div><h2>${title}</h2><p>${sub}</p></div>${SM_SVG}</div>`;
+  }
+
+  function render() {
+    const body = document.getElementById('body');
+    const back = document.getElementById('btnBack');
+    const next = document.getElementById('btnNext');
+    back.style.display = (state.step === 0 || state.step === 4 || state.step === 5) ? 'none' : 'inline-block';
+    next.disabled = false;
+
+    if (state.step === 0) {
+      next.textContent = 'Get Started \u2192';
+      body.innerHTML = sidebar(state.avx2 ? 'AVX2 CPU Verified \u2713' : 'AVX2 Not Detected') +
+        `<div class="pane"><div class="pane-pad">
+          <div>
+            <span class="pill">Release 0.1.0</span>
+            <h1>Welcome to Prism</h1>
+            <p class="lead">This wizard will guide you through installing Prism on your computer. Click Get Started to continue.</p>
+          </div>
+          <div class="row-between divider-top">
+            <span style="font-size:12px;color:#9AC5D0">Installer &amp; Viewer Language</span>
+            <select onchange="state.lang=this.value">
+              <option value="en" ${state.lang==='en'?'selected':''}>English</option>
+              <option value="de" ${state.lang==='de'?'selected':''}>Deutsch</option>
+              <option value="es" ${state.lang==='es'?'selected':''}>Espa\u00f1ol</option>
+              <option value="fr" ${state.lang==='fr'?'selected':''}>Fran\u00e7ais</option>
+              <option value="it" ${state.lang==='it'?'selected':''}>Italiano</option>
+              <option value="ja" ${state.lang==='ja'?'selected':''}>\u65e5\u672c\u8a9e</option>
+              <option value="pl" ${state.lang==='pl'?'selected':''}>Polski</option>
+              <option value="pt" ${state.lang==='pt'?'selected':''}>Portugu\u00eas (BR)</option>
+              <option value="ru" ${state.lang==='ru'?'selected':''}>\u0420\u0443\u0441\u0441\u043a\u0438\u0439</option>
+            </select>
+          </div>
+        </div></div>`;
+    } else if (state.step === 1) {
+      next.textContent = 'Next';
+      next.disabled = !state.accepted;
+      body.innerHTML = `<div class="pane">${hdr('License Agreement', 'Please review the terms before installing Prism.')}
+        <div class="pane-pad" style="gap:14px">
+          <div class="license-box">
+            <p><strong>ACCEPTABLE USE POLICY (AUP) &amp; LGPL v2.1</strong></p>
+            <p>1. BACKGROUND: Users of the online voice services provided by Vivox, Inc. ("Vivox") (the "Service"), through the act of utilizing the Service, agree to adhere to this Acceptable Use Policy. Vivox reserves the right to immediately terminate access to the Service if a user violates this Policy.</p>
+            <p>2. LICENSE: Prism is distributed under the GNU Lesser General Public License (LGPL) version 2.1. Source code and release checksums are published at github.com/bella-by-design/Prism.</p>
+            <p>3. DISCLAIMER: This software is provided "AS IS" without warranty of any kind. By installing and using Prism, you agree to comply with Second Life Terms of Service.</p>
+          </div>
+          <label class="chk-row" style="align-items:center">
+            <input type="checkbox" ${state.accepted?'checked':''} onchange="state.accepted=this.checked;render()" />
+            <span style="font-size:12.5px;color:#C7E8F0">I accept the license agreement and Vivox AUP</span>
+          </label>
+        </div></div>`;
+    } else if (state.step === 2) {
+      next.textContent = 'Next';
+      body.innerHTML = `<div class="pane">${hdr('Install Location', 'Choose where Prism should be installed.')}
+        <div class="pane-pad">
+          <div>
+            <div style="font-size:12px;color:#9AC5D0;margin-bottom:8px">Destination Folder</div>
+            <div style="display:flex;gap:8px">
+              <input type="text" value="${state.dir.replace(/"/g,'&quot;')}" oninput="state.dir=this.value" />
+              <button class="btn btn-ghost" onclick="post({cmd:'browse'})">Browse\u2026</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="row-between" style="font-size:12px;margin-bottom:8px">
+              <span style="color:#9AC5D0">Available Disk Space</span>
+              <span style="font-family:Consolas,monospace;color:#C7E8F0">${state.freeGb}</span>
+            </div>
+            <div style="font-size:11px;color:#7FAAB5">Required for Prism 0.1.0: ~820 MB</div>
+          </div>
+        </div></div>`;
+    } else if (state.step === 3) {
+      next.textContent = 'Install Now';
+      const tc = (k, t, d) => `<label class="card chk-row"><input type="checkbox" ${state.tasks[k]?'checked':''} onchange="state.tasks['${k}']=this.checked" /><div><div class="chk-title">${t}</div><div class="chk-desc">${d}</div></div></label>`;
+      body.innerHTML = `<div class="pane">${hdr('Options & Integration', 'Select shortcuts and URL handlers to configure.')}
+        <div class="pane-pad" style="justify-content:flex-start;gap:14px">
+          ${state.error ? `<div style="color:#F87171;font-size:12px">${state.error}</div>` : ''}
+          <div class="grid-2">
+            ${tc('startmenu', 'Start Menu Shortcut', 'Add Prism and Uninstaller to your Start Menu.')}
+            ${tc('desktopicon', 'Desktop Shortcut', 'Place a Prism crystal icon on your Desktop.')}
+            ${tc('protocolhandlers', 'SLURL Protocol Handlers', 'Register secondlife:// and x-grid-info:// links.')}
+          </div>
+        </div></div>`;
+    } else if (state.step === 4) {
+      next.textContent = 'Installing\u2026';
+      next.disabled = true;
+      body.innerHTML = `<div class="pane">${hdr('Installing Prism 0.1.0', 'Installing to ' + state.dir)}
+        <div class="pane-pad" style="justify-content:center;gap:16px">
+          <div class="row-between" style="font-size:12px">
+            <span id="lblText" style="font-family:Consolas,monospace;color:#C7E8F0">Preparing installation\u2026</span>
+            <span id="pctText" style="font-family:Consolas,monospace;font-weight:600;color:#14B8C4">5%</span>
+          </div>
+          <div class="bar-track"><div id="barFill" class="bar-fill" style="width:5%"></div></div>
+        </div></div>`;
+    } else if (state.step === 5) {
+      next.textContent = state.launchAfter ? 'Finish & Launch Prism' : 'Finish';
+      body.innerHTML = sidebar('Installed Successfully \u2713') +
+        `<div class="pane"><div class="pane-pad">
+          <div>
+            <span class="pill green">Ready to Launch</span>
+            <h1>Prism 0.1.0 is Ready</h1>
+            <p class="lead">Prism has been installed to <span style="font-family:Consolas,monospace;color:#C7E8F0">${state.dir}</span>.</p>
+          </div>
+          <label class="chk-row divider-top" style="align-items:center">
+            <input type="checkbox" ${state.launchAfter?'checked':''} onchange="state.launchAfter=this.checked;render()" />
+            <span style="font-size:12.5px;color:#C7E8F0">Launch Prism now</span>
+          </label>
+        </div></div>`;
+    }
+  }
+
+  function prevStep() { if (state.step > 0) { state.step--; render(); } }
+  function nextStep() {
+    if (state.step === 3) {
+      state.error = '';
+      state.step = 4;
+      render();
+      const t = [];
+      if (state.tasks.startmenu) t.push('startmenu');
+      if (state.tasks.desktopicon) t.push('desktopicon');
+      if (state.tasks.protocolhandlers) t.push('protocolhandlers');
+      post({ cmd: 'install', dir: state.dir, lang: state.lang, tasks: t.join(',') });
+      return;
+    }
+    if (state.step === 5) {
+      if (state.launchAfter) post({ cmd: 'launch', dir: state.dir, lang: state.lang });
+      else post({ cmd: 'close' });
+      return;
+    }
+    if (state.step < 5) { state.step++; render(); }
+  }
+
+  render();
+  post({ cmd: 'ready' });
+</script>
+</body>
+</html>

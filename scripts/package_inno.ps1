@@ -31,11 +31,35 @@ Write-Host "[1/4] Syncing modified deferred shaders into $nv\app_settings\shader
 Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\aoUtil.glsl" "$nv\app_settings\shaders\class1\deferred\aoUtil.glsl" -Force
 Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\blurLightF.glsl" "$nv\app_settings\shaders\class1\deferred\blurLightF.glsl" -Force
 
-Write-Host "[2/4] Building Prism-$AppVersion-x64-Setup.exe with Inno Setup ($iscc)..."
-& $iscc "/DAppVersion=$AppVersion" "/DAppFullVersion=$AppFullVersion" "/DSourceDir=$nv" "/DOutputDirPath=$dist" $iss
+Write-Host "[2/4] Building Inno Setup payload with ($iscc)..."
+$payloadOut = Join-Path $env:TEMP "PrismPayload"
+if (-not (Test-Path $payloadOut)) { New-Item -ItemType Directory -Path $payloadOut | Out-Null }
+$payloadExe = Join-Path $payloadOut "Prism-$AppVersion-x64-Setup.exe"
+if (Test-Path $payloadExe) { Remove-Item $payloadExe -Force }
+& $iscc /Qp "/DAppVersion=$AppVersion" "/DAppFullVersion=$AppFullVersion" "/DSourceDir=$nv" "/DOutputDirPath=$payloadOut" $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+
+# Wrap Inno payload inside PrismBootstrapper.exe (WebView2 1:1 UI + silent passthrough)
+$bootstrapper = Join-Path $nv "PrismBootstrapper.exe"
+$setupPath = Join-Path $dist "Prism-$AppVersion-x64-Setup.exe"
+if (Test-Path $setupPath) { Remove-Item $setupPath -Force }
+$bsBytes = [System.IO.File]::ReadAllBytes($bootstrapper)
+$offset = [uint64]$bsBytes.Length
+$outFs = [System.IO.File]::Create($setupPath)
+try {
+    $outFs.Write($bsBytes, 0, $bsBytes.Length)
+    $inFs = [System.IO.File]::OpenRead($payloadExe)
+    try { $inFs.CopyTo($outFs) } finally { $inFs.Dispose() }
+    $offBytes = [System.BitConverter]::GetBytes($offset)
+    $magicBytes = [System.Text.Encoding]::ASCII.GetBytes("PRISM001")
+    $outFs.Write($offBytes, 0, 8)
+    $outFs.Write($magicBytes, 0, 8)
+} finally {
+    $outFs.Dispose()
+}
+Remove-Item $payloadExe -Force -ErrorAction SilentlyContinue
 $innoSec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-Write-Host "      Inno Setup completed in ${innoSec}s."
+Write-Host "      Inno Setup + WebView2 bootstrapper completed in ${innoSec}s."
 
 Write-Host "[3/4] Updating Prism-$AppVersion-x64-Portable.zip..."
 $zipPath = Join-Path $dist "Prism-$AppVersion-x64-Portable.zip"

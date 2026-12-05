@@ -301,6 +301,7 @@ FSPanelLogin::FSPanelLogin(const LLRect &rect,
 
     childSetAction("remove_user_btn", onClickRemove, this);
     childSetAction("connect_btn", onClickConnect, this);
+    childSetAction("donate_btn", onClickDonate, this);
 
     getChild<LLPanel>("login")->setDefaultBtn(findChild<LLButton>("connect_btn"));
     getChild<LLPanel>("start_location_panel")->setDefaultBtn(findChild<LLButton>("connect_btn"));
@@ -1008,6 +1009,31 @@ void FSPanelLogin::handleMediaEvent(LLPluginClassMedia* /*self*/, EMediaEvent ev
 //---------------------------------------------------------------------------
 
 // static
+namespace
+{
+    bool sFSPendingDonation = false;
+}
+
+bool prism_consume_pending_donation()
+{
+    const bool pending = sFSPendingDonation;
+    sFSPendingDonation = false;
+    return pending;
+}
+
+// static
+void FSPanelLogin::onClickDonate(void* data)
+{
+    sFSPendingDonation = !sFSPendingDonation;
+    if (FSPanelLogin* self = static_cast<FSPanelLogin*>(data))
+    {
+        if (LLButton* btn = self->findChild<LLButton>("donate_btn"))
+        {
+            btn->setLabel(sFSPendingDonation ? "Donate \xE2\x9C\x93" : "Donate");
+        }
+    }
+}
+
 void FSPanelLogin::onClickConnect(void *)
 {
 #if LL_VELOPACK

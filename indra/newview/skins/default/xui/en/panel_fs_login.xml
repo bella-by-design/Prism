@@ -222,7 +222,7 @@
         follows="left|bottom"
         name="links_login_panel"
         layout="topleft"
-        width="290"
+        width="430"
         height="80">
       <text
           follows="left|bottom"

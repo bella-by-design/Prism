@@ -222,7 +222,7 @@
         follows="left|bottom"
         name="links_login_panel"
         layout="topleft"
-        width="455"
+        width="495"
         height="80">
       <text
           follows="left|bottom"
@@ -315,7 +315,7 @@
           left="294"
           top="62"
           height="16"
-          width="160"
+          width="195"
           name="donate_help_text">
         Opens Pay window after login
       </text>

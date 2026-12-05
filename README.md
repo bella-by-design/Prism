@@ -25,17 +25,18 @@
 ## User Guide
 
 ### Why Prism?
-- **Smoother Frame Rates in Crowded Sims:** Rebuilt rendering and animation pipelines keep your GPU fed instead of stalling on the CPU.
-- **Sharper Textures, Lower VRAM Overhead:** Real-time GPU Compute BC7 compression reduces texture memory pressure without sacrificing visual quality.
-- **Full Firestorm Compatibility:** Keeps your familiar Firestorm UI, RLVa, PBR materials, and settings—just faster.
+- **Smoother Frame Rates Everywhere:** Rebuilt OpenGL 4.3–4.5 rendering, single-pass planar mirrors, optimized SSR, and staggered shadow cascades keep frame pacing locked and eliminate walking microstutters.
+- **Faster Login & Teleports:** A two-stage burst loader prioritizes your own avatar (`10×` mesh score + worn attachment textures) behind the teleport overlay and steps down smoothly once the world is visible.
+- **Sharper Textures, Lower VRAM Overhead:** Real-time GPU Compute BC7 compression and smarter mirror/probe memory management reduce VRAM pressure on 8 GB GPUs.
+- **Full Firestorm Compatibility + Inventory QoL:** Keeps your familiar Firestorm UI, RLVa, PBR materials, and settings—plus folder-rooted **Open in New Tab** in Inventory.
 
 ### Quick-Start Download & Install
 Download the latest build from the **[Releases page](https://github.com/bella-by-design/Prism/releases)**:
 
 | Package | Best For | How to Use |
 | :--- | :--- | :--- |
-| **`Prism-7.4.0-x64-Setup.exe`** | Most users | Run the installer and launch **Prism** from your Start Menu or Desktop. |
-| **`Prism-7.4.0-x64-Portable.zip`** | USB / multi-install / no-admin | Extract anywhere and run `FirestormPrism.exe`. |
+| **`Prism-0.1.0-x64-Setup.exe`** | Most users | Run the installer and launch **Prism** from your Start Menu or Desktop. |
+| **`Prism-0.1.0-x64-Portable.zip`** | USB / multi-install / no-admin | Extract anywhere and run `Prism.exe` (or `firestorm-bin.exe`). |
 
 > [!TIP]
 > Verify your download against `SHA256SUMS.txt` included on every release.
@@ -58,12 +59,12 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
   <img src="doc/gl_churn_chart.svg" alt="OpenGL API Call Reduction Chart" width="100%" />
 </p>
 
-- **GL 4.3 `ARB_vertex_attrib_binding` (`indra/llrender/llvertexbuffer.cpp`):** One-time `glVertexAttribFormat` / `glVertexAttribIFormat` / `glVertexAttribBinding` setup paired with a `_BitScanForward` active-attribute loop using `glBindVertexBuffer`, eliminating redundant `glVertexAttribPointer` state churn.
-- **GL 4.4 `glMultiDrawElementsIndirect` (`indra/newview/lldrawpool.cpp`, `lldrawpoolmaterials.cpp`):** 4 MB persistently-mapped coherent `GL_DRAW_INDIRECT_BUFFER` ring (`GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT`) coalescing adjacent compatible draws across `pushBatches`, `pushUntexturedBatches`, `pushGLTFBatches`, `pushRiggedGLTFBatches`, `pushRiggedMaskBatches`, and `pushMaterialBatches`, with automatic `glMultiDrawElements` fallback and 2-ahead `_mm_prefetch`.
-- **GL 4.5 DSA Texture Binding (`indra/llrender/llrender.cpp`):** `LLTexUnit::bindFast()` fast-path skips `texture->setActive()` virtual dispatch on cache hits and binds via `glBindTextureUnit()` without mutating `glActiveTexture()`.
+- **GL 4.3/4.4 `ARB_vertex_attrib_binding` & `glBindVertexBuffers` (`indra/llrender/llvertexbuffer.cpp`):** One-time `glVertexAttribFormat` / `glVertexAttribIFormat` / `glVertexAttribBinding` setup paired with OpenGL 4.4 `glBindVertexBuffers` multi-bind and cached GL feature pointers.
+- **GL 4.4 `glMultiDrawElementsIndirect` & Schwartzian Batch Sorting (`indra/newview/lldrawpool.cpp`, `lldrawpoolmaterials.cpp`, `lldrawpoolalpha.cpp`):** 4 MB persistently-mapped coherent `GL_DRAW_INDIRECT_BUFFER` ring coalescing adjacent compatible draws across `pushBatches`, `pushUntexturedBatchesMulti`, `pushMaskBatches`, `pushGLTFBatches`, `pushRiggedGLTFBatches`, `pushRiggedMaskBatches`, and `pushMaterialBatches`, plus per-pass diffuse/specular/cull state caching (`sAlphaLastDiffuse`).
+- **GL 4.5 DSA Texture Binding (`indra/llrender/llrender.cpp`):** `LLTexUnit::bindFast()` fast-path skips `texture->setActive()` virtual dispatch on cache hits and binds via cached `glBindTextureUnit()` without mutating `glActiveTexture()`.
 - **GL 4.4 Non-Blocking Occlusion Queries (`indra/newview/llvieweroctree.cpp`):** Polls `GL_QUERY_RESULT_NO_WAIT` with 1-frame GPU pipeline latency (`check_count == 0` skips initial poll) to prevent driver pipeline stalls.
 
-### 2. Render Pipeline & Frame Schedule
+### 2. Render Pipeline, Mirrors, SSR & Microstutter Elimination
 
 <p align="center">
   <img src="doc/pipeline_diagram.svg" alt="Prism Render Pipeline Architecture" width="100%" />
@@ -73,9 +74,10 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
   <img src="doc/frame_schedule.svg" alt="Prism Frame Scheduling" width="100%" />
 </p>
 
-- **Parallel `postSort` (`indra/newview/pipeline.cpp`):** Worker pool (`PostSortPool`) sorts opaque, PBR, material, and rigged passes in parallel across threads.
-- **Shadow Coalescing & Sub-Pixel Culling (`indra/newview/pipeline.cpp`):** O(N) zero-sort coalescing of untextured opaque shadow passes into `PASS_SIMPLE` per spatial group, plus sub-pixel far-shadow culling (`< 0.75 m` cascade 2, `< 2.0 m` cascade 3).
-- **Hero Reflection Probe Time-Slicing (`indra/newview/llheroprobemanager.cpp`):** Renders 1 cubemap face per frame (`gFrameCount % 6`) and defers `generateRadiance()` until `face == 5` (`-83.3%` probe FBO/copy churn).
+- **Single-Pass Planar Mirrors (`indra/newview/llheroprobemanager.cpp`, `pipeline.cpp`):** Replaced the 6-face cubemap hero probe with a single-pass planar reflection, enforced `RenderHeroProbeDistance` + occlusion visibility (`isRecentlyVisible()`), capped mirror width to `2/3` viewport width (`~2.25×` fewer mirror pixels), set `GL_TEXTURE_MAX_LEVEL = 4` (`-90.2%` `glGenerateMipmap` time), reused main sun shadow cascades (`< 64 m`), and paced Ultra mirrors with smoothed frame-time hysteresis.
+- **SSR & Reflection Probe Optimization (`class3/deferred/screenSpaceReflUtil.glsl`, `reflectionProbeF.glsl`):** Fixed the `totalSamples` bug that forced 4× 25-step raymarches even on mirror-smooth surfaces, replaced per-step 4×4 `inv_proj` matrix multiplies with direct perspective Z/W depth reconstruction, hoisted `inv_modelview_delta` out of the ray loop, added behind-camera early-out, and gated legacy matte surfaces out of SSR and unused `tapHeroProbe()` calls.
+- **Deferred Local Light Culling (`indra/newview/pipeline.cpp`):** Capped mirror/probe local lights to 64 priority-sorted lights and enclosing fullscreen lights to 64 (main) / 16 (mirror), added far-clip & sub-pixel distance culling for distant non-spotlights, and hoisted matrix syncs out of per-light loops.
+- **Collision-Free Shadow Cascades & Walking Microstutter Elimination (`indra/newview/pipeline.cpp`, `llreflectionmapmanager.cpp`):** Parallel `postSort` (`PostSortPool`), sub-texel shadow caster pruning (`0.5 m / 1.5 m / 3.5 m` cascades, `0.25 m` projectors), per-cascade world-space distance thresholds (`4 m / 12 m / 30 m`) capped to at most 1 far cascade per frame while walking, and background cubemap probe refreshes deferred off mirror and slow frames.
 - **Full Dedicated VRAM Detection (`indra/llrender/llgl.cpp`):** Queries `GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX` when available and takes `max(mVRAM, nvx_mb)` instead of capping at `1,024 MB`.
 
 ### 3. Real-Time GPU Compute BC7 Compression
@@ -85,19 +87,27 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
 - **Flat Visual Params (`indra/llcharacter/llcharacter.cpp`):** Replaced `std::map` traversal in `LLCharacter::updateVisualParams()` with a contiguous `std::vector<LLVisualParam*> mFlatVisualParams` cache.
 - **O(1) Pose Blending (`indra/llcharacter/llpose.cpp`, `llpose.h`):** Added `LLPose::mFlatJointStates`, `LLPose::setWeight()` early-out, and `LLPoseBlender::mJointBlenderByNum[256]` indexed by `LLJoint::getJointNum()`.
 - **Single-Pass Skinning Palette (`indra/newview/llskinningutil.cpp`):** Eliminated the 10 KB stack `world[]` buffer in `initSkinningMatrixPalette()`, multiplying `mInvBindMatrix[j]` directly with `joint->getWorldMatrix4a()`.
-- **Crowded-Sim Avatar Pacing (`indra/newview/llvoavatar.cpp`):** Distance-based update pacing for non-impostored avatars in crowded sims (`sNumVisibleAvatars > 15`) and `isImpostor()`-guarded max-time updates.
+- **Crowded-Sim Avatar Pacing (`indra/newview/llvoavatar.cpp`, `lljoint.cpp`, `xform.cpp`):** Distance-based update pacing for non-impostored avatars (`sNumVisibleAvatars > 15`), `LLJoint::touch()` dirty-mask early-out + leaf inline, `fabsf()` in `xform.cpp`, and 16-frame stationary `updateDistance()` cadence in `stateSort()`.
 
-### 5. Verified Benchmarks
-Measured on **AMD Ryzen 9 5900X, NVIDIA RTX 4060 8 GB, 64 GB RAM, Windows 11 x64** with **all graphics & rendering options maxed** in a crowded 7 GB VRAM sim:
+### 5. Streaming, Stability & Inventory QoL
+- **Two-Stage Login & Teleport Burst Loader (`llviewerdisplay.cpp`, `llappviewer.cpp`, `llmeshrepository.cpp`, `llviewertexturelist.cpp`):** Full burst (`10–16 ms` image / `6–12 ms` geom) behind the teleport/login overlay, stepping down to smooth `4–7 ms` / `2–4 ms` once the world is visible; raised image decode threads (`8 → 16`), mesh2 concurrency (`32 → 64`), and loaded-texture callbacks (`1 → 16/frame`).
+- **Local Avatar Load Priority:** Prioritizes your own avatar's meshes (`10×` score) and worn attachment textures (`BOOST_AVATAR_SELF`) on login and teleport.
+- **Exit Crash Fix (`indra/llrender/llrendertarget.cpp`):** Heap-allocated `get_fbo_drawbuf_cache()` to eliminate a static destruction order crash in `LLRenderTarget::invalidateDrawBuffers()` on viewer exit.
+- **Folder-Rooted `Open in New Tab` (`fsinventorycustomtabs.cpp`, `llinventorybridge.cpp`):** Right-click any inventory folder to open a dedicated, persisted tab showing only that folder's contents.
 
-| Metric | Baseline | Prism (`ba74bf2e4e`) | Improvement |
+### 6. Verified Benchmarks
+Measured on **AMD Ryzen 9 5900X, NVIDIA RTX 4060 8 GB, 64 GB RAM, Windows 11 x64** with **all graphics & rendering options maxed** (Ultra, Shadows, SSR, SMAA Ultra, Planar Mirrors):
+
+| Workload / Metric | Baseline | Prism (`0.1.0`) | Improvement |
 | :--- | :--- | :--- | :--- |
-| **GPU Utilization (RTX 4060)** | CPU-bound | **94–97% (GPU-bound)** | **CPU bottleneck eliminated** |
-| **Nsight Total 15s GPU Workload** | 11,933 ms | **9,202 ms** | **-22.9%** |
-| **`glBindFramebuffer` / frame** | 368 / frame | **28.5 / frame** | **-92.3%** |
-| **OpenGL Errors (`Firestorm.log`)** | — | **0** | **Clean** |
+| **Ultra + SSR + Planar Mirror (Steady FPS)** | `44–47 FPS` | **`62.4–62.7 FPS`** | **+33% to +42%** |
+| **Ultra + SSR + Planar Mirror (RTX 4060 GPU Util)** | `100%` (pinned) | **`70–79%`** | **25–30% GPU headroom** |
+| **Ultra + SSR + Planar Mirror (VRAM Used)** | `3,845 MB` | **`3,366–3,381 MB`** | **-464 MB** |
+| **Crowded Club (Nsight Trace FPS)** | `13.67 FPS` | **`20.40 FPS`** | **+49.2%** |
+| **Crowded Club (`glDrawRangeElements` / frame)** | `38,730 / frame` | **`22,328 / frame`** | **-42.3%** |
+| **OpenGL Errors (`Firestorm.log`)** | — | **`0`** | **Clean** |
 
-### 6. Building from Source (Windows x64)
+### 7. Building from Source (Windows x64)
 1. **Prerequisites:** Visual Studio 2022/2026 (v180 / x64 C++ toolset), CMake, Ninja, Python 3.12+, and NSIS 3.10 (for installer packaging).
 2. **Build `firestorm-bin.exe`:**
    ```bat

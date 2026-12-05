@@ -753,6 +753,18 @@ void LLVOVolume::animateTextures()
         {
             return;
         }
+        if (mTexAnimMode)
+        {
+            const F32 dist = mDrawable->mDistanceWRTCamera;
+            if (dist > 96.f && (gFrameCount & 3u) != 0u)
+            {
+                return;
+            }
+            if (dist > 48.f && (gFrameCount & 1u) != 0u)
+            {
+                return;
+            }
+        }
         shrinkWrap();
         F32 off_s = 0.f, off_t = 0.f, scale_s = 1.f, scale_t = 1.f, rot = 0.f;
         S32 result = mTextureAnimp->animateTextures(off_s, off_t, scale_s, scale_t, rot);

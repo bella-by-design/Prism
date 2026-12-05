@@ -94,6 +94,8 @@
 
 #include "llappviewer.h"
 #include "llstartup.h"
+#include "llpanellogin.h"
+#include "llurlaction.h"
 #include "prismupdater.h"
 
 #if LL_VELOPACK && LL_WINDOWS
@@ -3456,6 +3458,11 @@ bool idle_startup()
         LL_DEBUGS("AppInit") << "Done releasing bitmap" << LL_ENDL;
         //gViewerWindow->revealIntroPanel();
         gViewerWindow->setStartupComplete();
+        extern bool prism_consume_pending_donation();
+        if (prism_consume_pending_donation())
+        {
+            LLUrlAction::executeSLURL("secondlife:///app/agent/ee9088dd-3e9c-40fb-8735-afc0e687e487/pay");
+        }
         gViewerWindow->setProgressCancelButtonVisible(false);
         do_startup_frame();
 

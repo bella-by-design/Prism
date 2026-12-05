@@ -103,6 +103,8 @@ private:
     static void setFields(LLPointer<LLCredential> credential);
 
     static void onClickConnect(bool commit_fields = true);
+    static void onClickDonate(void* data);
+    static bool consumePendingDonation();
     static void onClickVersion(void*);
     static void onClickForgotPassword(void*);
     static void onClickSignUp(void*);

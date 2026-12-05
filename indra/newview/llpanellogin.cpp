@@ -233,6 +233,7 @@ LLPanelLogin::LLPanelLogin(const LLRect &rect,
     password_edit->setCommitCallback(boost::bind(&LLPanelLogin::onClickConnect, false));
 
     childSetAction("connect_btn", onClickConnect, this);
+    childSetAction("donate_btn", onClickDonate, this);
     childSetAction("sign_btn", onClickSignUp, this);
 
     mLoginBtn = getChild<LLButton>("connect_btn");
@@ -971,6 +972,37 @@ void LLPanelLogin::handleMediaEvent(LLPluginClassMedia* self, EMediaEvent event)
 //---------------------------------------------------------------------------
 // Protected methods
 //---------------------------------------------------------------------------
+namespace
+{
+    bool sPendingDonation = false;
+}
+
+// static
+void LLPanelLogin::onClickDonate(void* data)
+{
+    sPendingDonation = !sPendingDonation;
+    if (LLPanelLogin* self = static_cast<LLPanelLogin*>(data))
+    {
+        if (LLButton* btn = self->findChild<LLButton>("donate_btn"))
+        {
+            btn->setLabel(sPendingDonation ? "Donate \xE2\x9C\x93" : "Donate");
+        }
+    }
+}
+
+// static
+bool LLPanelLogin::consumePendingDonation()
+{
+    const bool pending = sPendingDonation;
+    sPendingDonation = false;
+    return pending;
+}
+
+bool prism_consume_pending_donation()
+{
+    return LLPanelLogin::consumePendingDonation();
+}
+
 // static
 void LLPanelLogin::onClickConnect(bool commit_fields)
 {

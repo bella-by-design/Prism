@@ -1,5 +1,5 @@
 ﻿<p align="center">
-  <img src="doc/prism_banner.svg" alt="Prism â€” High-Performance Second Life Viewer" width="100%" />
+  <img src="doc/prism_banner.svg" alt="Prism — High-Performance Second Life Viewer" width="100%" />
 </p>
 
 <p align="center">
@@ -16,8 +16,35 @@
 
 **Prism** is a performance-focused Windows x64 fork of the Firestorm Second Life viewer, engineered to eliminate legacy OpenGL and CPU bottlenecks in crowded, high-detail sims.
 
-- **[User Guide (Quick Start & Downloads)](#user-guide)** â€” Simple 1-minute install for Second Life residents.
-- **[Developer Deep Dive (Architecture, Benchmarks & Build)](#developer-deep-dive)** â€” Full OpenGL 4.3â€“4.5, MDI, BC7, and CPU pipeline breakdown.
+- **[Our Mission](#our-mission)** — Why Prism exists and what we're building together.
+- **[User Guide (Quick Start & Downloads)](#user-guide)** — Simple 1-minute install for Second Life residents.
+- **[Developer Deep Dive (Architecture, Benchmarks & Build)](#developer-deep-dive)** — Full OpenGL 4.3–4.5, MDI, BC7, and CPU pipeline breakdown.
+
+---
+
+## Our Mission
+
+Prism exists for one clear goal: **to let you play Second Life at maximum settings at a minimum of 60 FPS, using the viewer you already love.**
+
+Packed club nights, busy shopping events, and long hangouts with friends all feel better when the world runs as smoothly as it looks. Nobody should have to strip down their graphics settings, sit through a slideshow, or feel forced into an expensive PC upgrade just to enjoy a full sim.
+
+### Why Prism Exists
+
+Like a lot of Second Life residents, I spent years watching modern AAA titles with incredible graphics run effortlessly on my PC while Firestorm still struggled to hold 60 FPS at the highest settings. I went as far as pricing out a new CPU and a $3,000 computer upgrade before realizing that even top-of-the-line hardware would only buy a handful of extra frames. It was never a hardware problem.
+
+The real issue lives in 23 years of viewer code built around single-core assumptions that were never properly updated for modern machines. A lot of smart developers assumed the only answer was ripping out the engine and starting over in Vulkan or Godot. While that work has its place, I did not want to tear out half the game or ask the community to walk away from Firestorm, which is still the best all-around viewer Second Life has.
+
+### Fixing the Bottlenecks, Keeping the Viewer
+
+Instead of guessing at fixes, I started by measuring what was actually slowing things down. Using AMD uProf, NVIDIA Nsight, and Google's Gemini to profile the codebase, I began tracking down the unoptimized paths and legacy habits holding Firestorm back.
+
+Those profiles uncovered a massive amount of code in need of a proper refactor. Prism is the ongoing effort to clean up those bottlenecks piece by piece, modernize how the viewer uses your CPU and GPU, and finally bring the Second Life community the performance it has needed for nearly a decade.
+
+### Built With and For the Community
+
+Prism is maintained by someone who spends time in the same crowded sims, clubs, and creative spaces that you do. Performance only matters if it holds up in real Second Life sessions, with real avatars, real attachments, and real textures.
+
+Every update gets better because of residents who test builds, share how Prism runs on their hardware, and speak up when something breaks. If you run into an issue, have a question, or want to help shape where Prism goes next, open an issue here on GitHub or send me an IM in-world. You deserve a Second Life that feels as good as it looks, without leaving behind the tools and community that make it home.
 
 ---
 

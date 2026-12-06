@@ -461,6 +461,15 @@ bool LLPhysicsMotionController::onUpdate(F32 time, U8* joint_mask)
             return true;
     }
 
+    // Skip physics simulation & visual-param morphs for off-screen non-self avatars
+    if (LLVOAvatar* av = dynamic_cast<LLVOAvatar*>(mCharacter))
+    {
+        if (!av->isSelf() && !av->isVisible())
+        {
+            return true;
+        }
+    }
+
     bool update_visuals = false;
     // <FS:Ansariel> Performance improvement
     //for (motion_vec_t::iterator iter = mMotions.begin();

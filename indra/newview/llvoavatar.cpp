@@ -11463,8 +11463,23 @@ LLViewerTexture* LLVOAvatar::getBakedTexture(const U8 te)
 
 const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(const LLMeshSkinInfo* skin)
 {
-    U64 hash = skin->mHash;
-    MatrixPaletteCache& entry = mMatrixPaletteCache[hash];
+    const U64 hash = skin->mHash;
+    size_t idx_entry = mMatrixPaletteHashes.size();
+    const U64* hashes = mMatrixPaletteHashes.data();
+    for (size_t i = 0, n = mMatrixPaletteHashes.size(); i < n; ++i)
+    {
+        if (hashes[i] == hash)
+        {
+            idx_entry = i;
+            break;
+        }
+    }
+    if (idx_entry == mMatrixPaletteHashes.size())
+    {
+        mMatrixPaletteHashes.push_back(hash);
+        mMatrixPaletteCache.emplace_back();
+    }
+    MatrixPaletteCache& entry = mMatrixPaletteCache[idx_entry];
 
     const U32 period = (!isSelf() && mUpdatePeriod > 1) ? static_cast<U32>(mUpdatePeriod) : 1u;
     if (entry.mGLMp.empty() || (gFrameCount - entry.mFrame) >= period)
@@ -11473,37 +11488,68 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
 
         entry.mFrame = gFrameCount;
 
-        //build matrix palette
-        U32 count = LLSkinningUtil::getMeshJointCount(skin);
-        entry.mMatrixPalette.resize(count);
-        LLSkinningUtil::initSkinningMatrixPalette(&(entry.mMatrixPalette[0]), count, skin, this);
+        LLSkinningUtil::initJointNums(const_cast<LLMeshSkinInfo*>(skin), this);
+        const U32 count = LLSkinningUtil::getMeshJointCount(skin);
+        if (count == 0 || skin->mInvBindMatrix.size() < count)
+        {
+            entry.mJointCount = 0;
+            entry.mGLMp.clear();
+            return entry;
+        }
 
-        const LLMatrix4a* mat = &(entry.mMatrixPalette[0]);
+        if (entry.mCachedSkeletonSerial != mSkeletonSerialNum || entry.mCachedJoints.size() != count)
+        {
+            entry.mCachedJoints.resize(count);
+            const S32* jointNums = skin->mJointNums.data();
+            LLJoint** cached = entry.mCachedJoints.data();
+            for (U32 j = 0; j < count; ++j)
+            {
+                cached[j] = getJoint(jointNums[j]);
+            }
+            entry.mCachedSkeletonSerial = mSkeletonSerialNum;
+        }
 
+        entry.mJointCount = count;
         entry.mGLMp.resize(count * 12);
 
-        F32* mp = &(entry.mGLMp[0]);
+        const LLMatrix4a* invBind = skin->mInvBindMatrix.data();
+        LLJoint* const* joints = entry.mCachedJoints.data();
+        F32* mp = entry.mGLMp.data();
 
         for (U32 i = 0; i < count; ++i)
         {
-            F32* m = (F32*)mat[i].mMatrix[0].getF32ptr();
+            LLMatrix4a res;
+            LLJoint* joint = joints[i];
+            if (joint)
+            {
+                matMulUnsafe(invBind[i], joint->getWorldMatrix4a(), res);
+            }
+            else
+            {
+                res = invBind[i];
+            }
 
-            U32 idx = i * 12;
-
-            mp[idx + 0] = m[0];
-            mp[idx + 1] = m[1];
-            mp[idx + 2] = m[2];
-            mp[idx + 3] = m[12];
-
-            mp[idx + 4] = m[4];
-            mp[idx + 5] = m[5];
-            mp[idx + 6] = m[6];
-            mp[idx + 7] = m[13];
-
-            mp[idx + 8] = m[8];
-            mp[idx + 9] = m[9];
-            mp[idx + 10] = m[10];
-            mp[idx + 11] = m[14];
+            const U32 idx = i * 12;
+#if defined(_MSC_VER) || defined(__SSE__)
+            const __m128 c0 = _mm_load_ps(res.mMatrix[0].getF32ptr());
+            const __m128 c1 = _mm_load_ps(res.mMatrix[1].getF32ptr());
+            const __m128 c2 = _mm_load_ps(res.mMatrix[2].getF32ptr());
+            const __m128 c3 = _mm_load_ps(res.mMatrix[3].getF32ptr());
+            const __m128 t0 = _mm_shuffle_ps(c0, c3, _MM_SHUFFLE(0, 0, 2, 2));
+            const __m128 r0 = _mm_shuffle_ps(c0, t0, _MM_SHUFFLE(2, 0, 1, 0));
+            const __m128 t1 = _mm_shuffle_ps(c1, c3, _MM_SHUFFLE(1, 1, 2, 2));
+            const __m128 r1 = _mm_shuffle_ps(c1, t1, _MM_SHUFFLE(2, 0, 1, 0));
+            const __m128 t2 = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 r2 = _mm_shuffle_ps(c2, t2, _MM_SHUFFLE(2, 0, 1, 0));
+            _mm_storeu_ps(mp + idx + 0, r0);
+            _mm_storeu_ps(mp + idx + 4, r1);
+            _mm_storeu_ps(mp + idx + 8, r2);
+#else
+            const F32* m = res.mMatrix[0].getF32ptr();
+            mp[idx + 0] = m[0];  mp[idx + 1] = m[1];  mp[idx + 2] = m[2];   mp[idx + 3] = m[12];
+            mp[idx + 4] = m[4];  mp[idx + 5] = m[5];  mp[idx + 6] = m[6];   mp[idx + 7] = m[13];
+            mp[idx + 8] = m[8];  mp[idx + 9] = m[9];  mp[idx + 10] = m[10]; mp[idx + 11] = m[14];
+#endif
         }
     }
 

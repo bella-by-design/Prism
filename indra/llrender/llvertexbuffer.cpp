@@ -1899,32 +1899,26 @@ void LLVertexBuffer::setupVertexBuffer()
             mask |= MAP_COLOR;
         }
         static const bool sUseMultiBind = (glBindVertexBuffers != nullptr);
+        bool used_multi_bind = false;
         if (sUseMultiBind && mask)
         {
             unsigned long first_loc = 0;
             unsigned long last_loc = 0;
+            U32 bit_count = 0;
 #ifdef _MSC_VER
             _BitScanForward(&first_loc, mask);
             _BitScanReverse(&last_loc, mask);
+            bit_count = __popcnt(mask);
 #else
             first_loc = static_cast<unsigned long>(__builtin_ctz(mask));
             last_loc = static_cast<unsigned long>(31 - __builtin_clz(mask));
+            bit_count = static_cast<U32>(__builtin_popcount(mask));
 #endif
             const GLsizei count = static_cast<GLsizei>(last_loc - first_loc + 1);
-            if (count == 1)
-            {
-                GLintptr off = static_cast<GLintptr>(mOffsets[first_loc]);
-                if (first_loc == TYPE_COLOR && (data_mask & MAP_EMISSIVE))
-                {
-                    off = static_cast<GLintptr>(mOffsets[TYPE_EMISSIVE]);
-                }
-                else if (first_loc == TYPE_TEXTURE_INDEX)
-                {
-                    off = static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12);
-                }
-                glBindVertexBuffer(first_loc, mGLBuffer, off, sBindingStrides[first_loc]);
-            }
-            else
+            // Only use ranged glBindVertexBuffers when the active attribute span is dense.
+            // Sparse rigged shaders (e.g. shadow pass: VERTEX=0, WEIGHT4=11, JOINT=13 -> 3 bits across span 14)
+            // are much cheaper via 3 direct glBindVertexBuffer calls than validating 11 unused slots in the driver.
+            if (bit_count > 1 && static_cast<U32>(count) <= bit_count + 2u)
             {
                 GLuint buffers[TYPE_MAX];
                 GLintptr offsets[TYPE_MAX];
@@ -1944,9 +1938,10 @@ void LLVertexBuffer::setupVertexBuffer()
                     offsets[slot] = off;
                 }
                 glBindVertexBuffers(first_loc, count, buffers, offsets, sBindingStrides + first_loc);
+                used_multi_bind = true;
             }
         }
-        else
+        if (!used_multi_bind)
         {
             while (mask)
             {

@@ -337,6 +337,7 @@ bool LLCharacter::setVisualParamWeight(S32 index, S32 type, F32 weight, bool upl
             // <FS:Ansariel> [Legacy Bake]
             //param->setWeight(weight);
             param->setWeight(weight, upload_bake);
+            mDirtyVisualParams.push_back(param);
             return true;
         }
         else
@@ -511,6 +512,7 @@ void LLCharacter::addVisualParam(LLVisualParam *param)
 //-----------------------------------------------------------------------------
 void LLCharacter::updateVisualParams()
 {
+    const ESex sex = mSex;
     if (mAllVisualParamsDirty || mFlatVisualParams.empty())
     {
         mFlatVisualParams.clear();
@@ -523,22 +525,44 @@ void LLCharacter::updateVisualParams()
             }
         }
         mAllVisualParamsDirty = false;
+        mDirtyVisualParams.clear();
+        for (LLVisualParam* param : mFlatVisualParams)
+        {
+            if (param->isAnimating())
+            {
+                continue;
+            }
+            const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
+            if (effective_weight != param->getLastWeight())
+            {
+                param->apply(sex);
+            }
+        }
+        return;
+    }
+
+    if (mDirtyVisualParams.empty())
+    {
+        return;
+    }
+
+    // Fast path: only inspect params whose weight was actually modified since the last update
+    for (LLVisualParam* head : mDirtyVisualParams)
+    {
+        for (LLVisualParam* param = head; param; param = param->getNextParam())
+        {
+            if (param->isAnimating())
+            {
+                continue;
+            }
+            const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
+            if (effective_weight != param->getLastWeight())
+            {
+                param->apply(sex);
+            }
+        }
     }
     mDirtyVisualParams.clear();
-    const ESex sex = mSex;
-    for (LLVisualParam* param : mFlatVisualParams)
-    {
-        if (param->isAnimating())
-        {
-            continue;
-        }
-        // only apply parameters whose effective weight has changed
-        const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
-        if (effective_weight != param->getLastWeight())
-        {
-            param->apply(sex);
-        }
-    }
 }
 
 LLAnimPauseRequest LLCharacter::requestPause()

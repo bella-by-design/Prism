@@ -753,9 +753,11 @@ F32 LLDrawable::updateXform(bool undamped)
         }
     }
 
-    // Lock seated avatar skeletons (mRoot + all bones) to the vehicle's current-frame
+    // Lock seated avatar skeletons (mRoot + all bones) to a moving vehicle's current-frame
     // mDrawable->mXform right after updateMatrix() so passengers never lag 1 frame behind.
-    if (isRoot() && mVObjp.notNull() && !mVObjp->isAvatar())
+    // Skip attachments (cannot seat avatars) and stationary roots to avoid scanning attachment linksets.
+    if (isRoot() && mVObjp.notNull() && !mVObjp->isAvatar() && !mVObjp->isAttachment()
+        && (!mVObjp->getVelocity().isExactlyZero() || !mVObjp->getAngularVelocity().isExactlyZero()))
     {
         const LLViewerObject::const_child_list_t& children = mVObjp->getChildren();
         for (const auto& child : children)
@@ -1560,6 +1562,17 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
 
     //HACK don't draw attachments for avatars that haven't been visible in more than a frame
     LLViewerObject *vobj = mDrawable->getVObj();
+    if (LLPipeline::sShadowRender)
+    {
+        if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW3 && vobj && vobj->isAttachment())
+        {
+            return;
+        }
+        if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW2 && mRadius > 0.f && mRadius < 1.5f)
+        {
+            return;
+        }
+    }
     if (vobj && vobj->isAttachment() && !vobj->isHUDAttachment())
     {
         LLDrawable* av;
@@ -1637,6 +1650,12 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
                     results->push_back(drawable);
                 }
             }
+        }
+        else if (mOctree->getChildCount() == 0
+                 && (LLPipeline::sShadowRender || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD))
+        {
+            group->setVisible();
+            gPipeline.markNotCulled(group, camera_in);
         }
         else
         {

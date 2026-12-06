@@ -4025,6 +4025,18 @@ void LLPipeline::postSort(LLCamera &camera)
                             case LLRenderPass::PASS_NORMSPEC_EMISSIVE_RIGGED:
                                 out_pass = LLRenderPass::PASS_SIMPLE_RIGGED;
                                 break;
+                            case LLRenderPass::PASS_NORMSPEC_MASK:
+                            case LLRenderPass::PASS_MATERIAL_ALPHA_MASK:
+                            case LLRenderPass::PASS_SPECMAP_MASK:
+                            case LLRenderPass::PASS_NORMMAP_MASK:
+                                out_pass = LLRenderPass::PASS_NORMSPEC_MASK;
+                                break;
+                            case LLRenderPass::PASS_NORMSPEC_MASK_RIGGED:
+                            case LLRenderPass::PASS_MATERIAL_ALPHA_MASK_RIGGED:
+                            case LLRenderPass::PASS_SPECMAP_MASK_RIGGED:
+                            case LLRenderPass::PASS_NORMMAP_MASK_RIGGED:
+                                out_pass = LLRenderPass::PASS_NORMSPEC_MASK_RIGGED;
+                                break;
                             default:
                                 break;
                             }
@@ -4202,7 +4214,28 @@ void LLPipeline::postSort(LLCamera &camera)
             {
                 continue;
             }
-            sCull->pushDrawInfoBatch(pass_type, src_vec);
+            U32 out_pass = pass_type;
+            if (sShadowRender)
+            {
+                switch (pass_type)
+                {
+                case LLRenderPass::PASS_NORMSPEC_MASK:
+                case LLRenderPass::PASS_MATERIAL_ALPHA_MASK:
+                case LLRenderPass::PASS_SPECMAP_MASK:
+                case LLRenderPass::PASS_NORMMAP_MASK:
+                    out_pass = LLRenderPass::PASS_NORMSPEC_MASK;
+                    break;
+                case LLRenderPass::PASS_NORMSPEC_MASK_RIGGED:
+                case LLRenderPass::PASS_MATERIAL_ALPHA_MASK_RIGGED:
+                case LLRenderPass::PASS_SPECMAP_MASK_RIGGED:
+                case LLRenderPass::PASS_NORMMAP_MASK_RIGGED:
+                    out_pass = LLRenderPass::PASS_NORMSPEC_MASK_RIGGED;
+                    break;
+                default:
+                    break;
+                }
+            }
+            sCull->pushDrawInfoBatch(out_pass, src_vec);
             if (sample_triangles)
             {
                 U32 tri_sum = 0;
@@ -11161,10 +11194,9 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 {
                     LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha material");
                     LL_PROFILE_GPU_ZONE("shadow alpha material");
+                    // PASS_NORMSPEC_MASK, PASS_MATERIAL_ALPHA_MASK, PASS_SPECMAP_MASK, and PASS_NORMMAP_MASK
+                    // (plus their _RIGGED variants) are coalesced into PASS_NORMSPEC_MASK during shadow postSort.
                     renderMaskedObjects(LLRenderPass::PASS_NORMSPEC_MASK, true, false, rigged);
-                    renderMaskedObjects(LLRenderPass::PASS_MATERIAL_ALPHA_MASK, true, false, rigged);
-                    renderMaskedObjects(LLRenderPass::PASS_SPECMAP_MASK, true, false, rigged);
-                    renderMaskedObjects(LLRenderPass::PASS_NORMMAP_MASK, true, false, rigged);
                 }
             }
         }

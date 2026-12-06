@@ -951,26 +951,34 @@ public:
         // Last frame this entry was updated
         U32 mFrame;
 
-        // List of Matrix4a's for this entry
-        LLMeshSkinInfo::matrix_list_t mMatrixPalette;
+        // Number of joints in this palette
+        U32 mJointCount;
 
-        // Float array ready to be sent to GL
+        // Skeleton serial number for which mCachedJoints was resolved
+        U32 mCachedSkeletonSerial;
+
+        // Cached LLJoint* pointers matching skin->mJointNums
+        std::vector<LLJoint*> mCachedJoints;
+
+        // Float array ready to be sent to GL (mJointCount * 12 floats)
         std::vector<F32> mGLMp;
 
         MatrixPaletteCache() :
-            mFrame(gFrameCount - 1)
+            mFrame(gFrameCount - 1),
+            mJointCount(0),
+            mCachedSkeletonSerial(0xFFFFFFFFu)
         {
         }
     };
 
     // Accessor for Matrix Palette Cache
-    // Will do a map lookup for the entry associated with the given MeshSkinInfo
+    // Will do a flat lookup for the entry associated with the given MeshSkinInfo
     // Will update said entry if it hasn't been updated yet this frame
     const MatrixPaletteCache& updateSkinInfoMatrixPalette(const LLMeshSkinInfo* skinInfo);
 
-    // Map of LLMeshSkinInfo::mHash to MatrixPaletteCache
-    typedef std::unordered_map<U64, MatrixPaletteCache> matrix_palette_cache_t;
-    matrix_palette_cache_t mMatrixPaletteCache;
+    // Parallel flat arrays of LLMeshSkinInfo::mHash -> MatrixPaletteCache (L1-resident, zero hash-node chasing)
+    std::vector<U64> mMatrixPaletteHashes;
+    std::vector<MatrixPaletteCache> mMatrixPaletteCache;
 
 protected:
     void            releaseMeshData();

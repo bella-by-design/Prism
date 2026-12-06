@@ -1761,7 +1761,7 @@ bool LLRenderPass::uploadMatrixPalette(LLVOAvatar* avatar, const LLMeshSkinInfo*
         return false;
     }
     const LLVOAvatar::MatrixPaletteCache& mpc = avatar->updateSkinInfoMatrixPalette(skinInfo);
-    U32 count = static_cast<U32>(mpc.mMatrixPalette.size());
+    U32 count = mpc.mJointCount;
 
     if (count == 0)
     {
@@ -1797,7 +1797,7 @@ bool LLRenderPass::uploadMatrixPalette(LLVOAvatar* avatar, const LLMeshSkinInfo*
     }
 
     const LLVOAvatar::MatrixPaletteCache& mpc = avatar->updateSkinInfoMatrixPalette(skinInfo);
-    U32 count = static_cast<U32>(mpc.mMatrixPalette.size());
+    U32 count = mpc.mJointCount;
     // skipLastSkin -> skin info not loaded yet, don't render
     skipLastSkin = !bool(count);
     lastAvatar = avatar;
@@ -1834,7 +1834,7 @@ bool LLRenderPass::uploadMatrixPalette(LLVOAvatar* avatar, const LLMeshSkinInfo*
     }
 
     const LLVOAvatar::MatrixPaletteCache& mpc = avatar->updateSkinInfoMatrixPalette(skinInfo);
-    U32 count = static_cast<U32>(mpc.mMatrixPalette.size());
+    U32 count = mpc.mJointCount;
     // skipLastSkin -> skin info not loaded yet, don't render
     skipLastSkin = !bool(count);
     lastAvatar = avatar;

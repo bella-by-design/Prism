@@ -1134,12 +1134,27 @@ void LLViewerObjectList::update(LLAgent &agent)
     }
     else
     {
+        // Pass 1: update non-avatar active objects (vehicles / root prims) first so
+        // parent transforms are extrapolated to the current frame before seated avatars read them.
         for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
             idle_iter != idle_end; idle_iter++)
         {
             objectp = *idle_iter;
             llassert(objectp->isActive());
+            if (!objectp->isAvatar())
+            {
                 objectp->idleUpdate(agent, frame_time);
+            }
+        }
+        // Pass 2: update avatars after their parent vehicles so seated avatars never lag 1 frame behind.
+        for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
+            idle_iter != idle_end; idle_iter++)
+        {
+            objectp = *idle_iter;
+            if (objectp->isAvatar())
+            {
+                objectp->idleUpdate(agent, frame_time);
+            }
         }
 
         //update flexible objects

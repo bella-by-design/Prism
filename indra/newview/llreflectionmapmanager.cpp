@@ -334,10 +334,10 @@ void LLReflectionMapManager::update()
 
     if (mUpdatingProbe != nullptr)
     {
-        // Fast-bake the default sky/env probe on region entry; amortize all other probes to mod 16 == 10
+        // Fast-bake the default sky/env probe on region entry; amortize all other probes to odd slot mod 16 == 11
         const bool probe_due = (mUpdatingProbe == mDefaultProbe && !mUpdatingProbe->mComplete)
             ? true
-            : ((gFrameCount & 15u) == 10u);
+            : ((gFrameCount & 15u) == 11u);
         if (probe_due)
         {
             did_update = true;
@@ -529,7 +529,7 @@ void LLReflectionMapManager::update()
     {
         const bool start_due = (oldestProbe == mDefaultProbe && !oldestProbe->mComplete)
             ? true
-            : ((gFrameCount & 15u) == 10u);
+            : ((gFrameCount & 15u) == 11u);
         if (start_due)
         {
             LLReflectionMap* probe = oldestProbe;
@@ -786,9 +786,9 @@ void LLReflectionMapManager::doProbeUpdate()
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DISPLAY;
     llassert(mUpdatingProbe != nullptr);
 
-    // Avoid microstutters: never stack background re-renders of already-complete probes
-    // onto even frames (planar mirror frames) or immediately after a slow frame (>20ms).
-    if (mUpdatingProbe->mComplete && (((gFrameCount & 1u) == 0u) || gFrameTimeSeconds > 0.020f))
+    // Avoid microstutters: defer background re-renders of already-complete non-default probes
+    // immediately after a slow frame (>20ms), while keeping mDefaultProbe (EEP/sky IBL) responsive.
+    if (mUpdatingProbe != mDefaultProbe && mUpdatingProbe->mComplete && gFrameTimeSeconds > 0.020f)
     {
         return;
     }

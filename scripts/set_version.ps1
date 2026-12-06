@@ -33,14 +33,14 @@ Write-Host "  [ok] indra/newview/VIEWER_VERSION_FS.txt"
 
 # 2. indra/newview/installers/windows/prism_setup.iss
 $issPath = Join-Path $repo "indra\newview\installers\windows\prism_setup.iss"
-$iss = Get-Content $issPath -Raw
+$iss = Get-Content $issPath -Raw -Encoding UTF8
 $iss = [regex]::Replace($iss, '#define AppVersion "\d+\.\d+\.\d+"', "#define AppVersion `"$v`"")
 Set-Content -Path $issPath -Value $iss -NoNewline -Encoding UTF8
 Write-Host "  [ok] indra/newview/installers/windows/prism_setup.iss"
 
 # 3. indra/newview/installers/windows/bootstrapper/installer_ui.html
 $uiPath = Join-Path $repo "indra\newview\installers\windows\bootstrapper\installer_ui.html"
-$ui = Get-Content $uiPath -Raw
+$ui = Get-Content $uiPath -Raw -Encoding UTF8
 $ui = [regex]::Replace($ui, 'v\d+\.\d+\.\d+', "v$v")
 $ui = [regex]::Replace($ui, 'Release \d+\.\d+\.\d+', "Release $v")
 $ui = [regex]::Replace($ui, 'Prism \d+\.\d+\.\d+', "Prism $v")
@@ -50,7 +50,7 @@ Write-Host "  [ok] indra/newview/installers/windows/bootstrapper/installer_ui.ht
 # 4. docs/login/index.html (fallback version strings)
 $loginPath = Join-Path $repo "docs\login\index.html"
 if (Test-Path $loginPath) {
-    $login = Get-Content $loginPath -Raw
+    $login = Get-Content $loginPath -Raw -Encoding UTF8
     $login = [regex]::Replace($login, 'Prism \d+\.\d+\.\d+', "Prism $v")
     $login = [regex]::Replace($login, '"v\d+\.\d+\.\d+"', "`"v$v`"")
     Set-Content -Path $loginPath -Value $login -NoNewline -Encoding UTF8
@@ -60,7 +60,7 @@ if (Test-Path $loginPath) {
 # 5. README.md (release version & artifact filenames)
 $readmePath = Join-Path $repo "README.md"
 if (Test-Path $readmePath) {
-    $readme = Get-Content $readmePath -Raw
+    $readme = Get-Content $readmePath -Raw -Encoding UTF8
     $readme = [regex]::Replace($readme, 'Prism-\d+\.\d+\.\d+-x64-', "Prism-$v-x64-")
     $readme = [regex]::Replace($readme, 'v\d+\.\d+\.\d+', "v$v")
     $readme = [regex]::Replace($readme, 'Prism `\d+\.\d+\.\d+`', "Prism ``$v``")
@@ -72,7 +72,7 @@ if (Test-Path $readmePath) {
 # 5b. build-vc180-64/newview/packages-info.txt (About Prism -> Licenses tab header)
 $pkgInfoPath = Join-Path $repo "build-vc180-64\newview\packages-info.txt"
 if (Test-Path $pkgInfoPath) {
-    $pkgInfo = Get-Content $pkgInfoPath -Raw
+    $pkgInfo = Get-Content $pkgInfoPath -Raw -Encoding UTF8
     $pkgInfo = [regex]::Replace($pkgInfo, 'Prism \d+\.\d+\.\d+(?:\.\d+)?', "Prism $v")
     Set-Content -Path $pkgInfoPath -Value $pkgInfo -NoNewline -Encoding UTF8
     Write-Host "  [ok] build-vc180-64/newview/packages-info.txt"

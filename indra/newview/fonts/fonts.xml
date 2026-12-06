@@ -233,8 +233,8 @@
          size="16.0"
          />
   <font_size name="EmojiPicker"
-         comment="2x emoji picker glyph size (points, or 1/72 of an inch)"
-         size="22.0"
+         comment="Emoji picker glyph size (points, or 1/72 of an inch)"
+         size="16.0"
          />
   <font_size name="Large"
          comment="Size of large font (points, or 1/72 of an inch)"

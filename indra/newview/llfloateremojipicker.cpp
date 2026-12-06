@@ -658,7 +658,7 @@ void LLFloaterEmojiPicker::fillEmojis(bool fromResize)
     const S32 grid_padding = mEmojiGrid->getPadding();
     const S32 icon_spacing = mEmojiGrid->getSpacing();
     const S32 row_width = client_width - grid_padding * 2;
-    const S32 icon_size = 52; // icon width and height (2x for readability)
+    const S32 icon_size = 36; // icon width and height for readability
     const S32 max_icons = llmax(1, (row_width + icon_spacing) / (icon_size + icon_spacing));
 
     // Optimization: don't rearrange for different widths with the same maxIcons

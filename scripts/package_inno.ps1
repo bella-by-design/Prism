@@ -44,9 +44,13 @@ if (-not $iscc) {
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-Write-Host "[1/4] Syncing modified deferred shaders into $nv\app_settings\shaders\..."
+Write-Host "[1/4] Syncing modified deferred shaders and Release SDL3.dll into $nv..."
 Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\aoUtil.glsl" "$nv\app_settings\shaders\class1\deferred\aoUtil.glsl" -Force
 Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\blurLightF.glsl" "$nv\app_settings\shaders\class1\deferred\blurLightF.glsl" -Force
+$relSdl = Join-Path $build "packages\lib\release\SDL3.dll"
+if (Test-Path $relSdl) {
+    Copy-Item $relSdl (Join-Path $nv "SDL3.dll") -Force
+}
 
 Write-Host "[2/4] Building Inno Setup payload with ($iscc)..."
 $payloadOut = Join-Path $env:TEMP "PrismPayload"

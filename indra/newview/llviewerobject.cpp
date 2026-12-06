@@ -2359,18 +2359,6 @@ U32 LLViewerObject::processUpdateMessage(LLMessageSystem *mesgsys,
             const F32 turn_damp = 1.f / (1.f + ang_vel_sq * 2.f);
             LLVector3 diff = getVelocity() * (ping_delay * turn_damp);
             new_pos_parent += diff;
-
-            // Smooth moderate UDP dead-reckoning residuals (0.05m..15m) on fast-moving root objects
-            // instead of hard-snapping on every terse update; bypass on teleports (> 15m).
-            if (!isAvatar() && !getParent() && !getVelocity().isExactlyZero())
-            {
-                const LLVector3 err = new_pos_parent - getPosition();
-                const F32 err_sq = err.magVecSquared();
-                if (err_sq > 0.0025f && err_sq < 225.f)
-                {
-                    new_pos_parent = getPosition() + err * 0.45f;
-                }
-            }
         }
         else
         {

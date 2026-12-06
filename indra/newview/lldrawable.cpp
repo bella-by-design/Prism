@@ -648,7 +648,15 @@ F32 LLDrawable::updateXform(bool undamped)
     if (damped && isVisible())
     {
         F32 lerp_amt = llclamp(LLSmoothInterpolation::getInterpolant(OBJECT_DAMPING_TIME_CONSTANT), 0.f, 1.f);
-        LLVector3 new_pos = lerp(old_pos, target_pos, lerp_amt);
+        // Advance old_pos by current velocity on moving root objects so visual damping has zero
+        // steady-state trailing lag at extreme speeds and never hits the hard-snap oscillation.
+        LLVector3 interp_base_pos = old_pos;
+        const bool is_moving_root = mXform.isRoot() && !mVObjp->isAvatar() && !mVObjp->getVelocity().isExactlyZero();
+        if (is_moving_root)
+        {
+            interp_base_pos += mVObjp->getVelocity() * gFrameDTClamped;
+        }
+        LLVector3 new_pos = lerp(interp_base_pos, target_pos, lerp_amt);
         dist_squared = dist_vec_squared(new_pos, target_pos);
 
         LLQuaternion new_rot = nlerp(lerp_amt, old_rot, target_rot);
@@ -658,8 +666,9 @@ F32 LLDrawable::updateXform(bool undamped)
         LLVector3 new_scale = lerp(old_scale, target_scale, lerp_amt);
         dist_squared += dist_vec_squared(new_scale, target_scale);
 
+        const F32 max_interp_dist_sq = is_moving_root ? (25.f * 25.f) : MAX_INTERPOLATE_DISTANCE_SQUARED;
         if ((dist_squared >= MIN_INTERPOLATE_DISTANCE_SQUARED * camdist2) &&
-            (dist_squared <= MAX_INTERPOLATE_DISTANCE_SQUARED))
+            (dist_squared <= max_interp_dist_sq))
         {
             // interpolate
             target_pos = new_pos;
@@ -741,6 +750,30 @@ F32 LLDrawable::updateXform(bool undamped)
         if (cav)
         {
             cav->matchVolumeTransform();
+        }
+    }
+
+    // Lock seated avatar skeletons (mRoot + all bones) to the vehicle's current-frame
+    // mDrawable->mXform right after updateMatrix() so passengers never lag 1 frame behind.
+    if (isRoot() && mVObjp.notNull() && !mVObjp->isAvatar())
+    {
+        const LLViewerObject::const_child_list_t& children = mVObjp->getChildren();
+        for (const auto& child : children)
+        {
+            LLViewerObject* childp = const_cast<LLViewerObject*>(child.get());
+            if (childp && childp->isAvatar())
+            {
+                LLVOAvatar* av = childp->asAvatar();
+                if (av && av->mRoot && av->mRoot->getXform()->getParent() == &mXform)
+                {
+                    if (av->mDrawable.notNull() && av->mDrawable->mXform.getParent() == &mXform)
+                    {
+                        av->mDrawable->mXform.updateMatrix();
+                    }
+                    av->mRoot->touch();
+                    av->mRoot->updateWorldMatrixChildren();
+                }
+            }
         }
     }
 

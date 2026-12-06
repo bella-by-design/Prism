@@ -234,6 +234,8 @@ protected:
     U32                 mCurrTexture;
     eTextureType        mCurrTexType;
     bool                mHasMipMaps;
+    const LLTexture*    mCurrTexPtr = nullptr;
+    U32                 mCurrTexGen = 0;
 
     void debugTextureUnit(void);
 };

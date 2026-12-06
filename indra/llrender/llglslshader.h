@@ -154,6 +154,7 @@ public:
         UB_GLTF_JOINTS,         // "GLTFJoints"
         UB_GLTF_NODES,          // "GLTFNodes"
         UB_GLTF_MATERIALS,      // "GLTFMaterials"
+        UB_AVATAR_MATRIX_PALETTE, // "AvatarMatrixPalette"
         NUM_UNIFORM_BLOCKS
     };
 

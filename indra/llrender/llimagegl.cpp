@@ -137,6 +137,7 @@ U64 LLImageGL::getTextureBytesAllocated()
 
 U32 LLImageGL::sUniqueCount             = 0;
 U32 LLImageGL::sBindCount               = 0;
+std::atomic<U32> LLImageGL::sTextureMutateGen{ 1 };
 S32 LLImageGL::sCount                   = 0;
 
 F32 LLImageGL::sLastFrameTime           = 0.f;
@@ -1766,6 +1767,7 @@ bool LLImageGL::createGLTexture(S32 discard_level, const U8* data_in, bool data_
                 LLImageGL::deleteTextures(1, &old_texname);
             }
             mTexName = new_texname;
+            sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -1843,6 +1845,7 @@ void LLImageGL::syncTexName(LLGLuint texname)
             LLImageGL::deleteTextures(1, &mTexName);
         }
         mTexName = texname;
+        sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
@@ -1992,6 +1995,7 @@ void LLImageGL::destroyGLTexture()
         mCurrentDiscardLevel = -1 ; //invalidate mCurrentDiscardLevel.
         mTexName = 0;
         mGLTextureCreated = false ;
+        sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
     }
 
     // Invalidate pending jobs
@@ -2020,6 +2024,7 @@ void LLImageGL::setAddressMode(LLTexUnit::eTextureAddressMode mode)
     {
         mTexOptionsDirty = true;
         mAddressMode = mode;
+        sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
     }
 
     if (gGL.getTexUnit(gGL.getCurrentTexUnitIndex())->getCurrTexture() == mTexName)
@@ -2035,6 +2040,7 @@ void LLImageGL::setFilteringOption(LLTexUnit::eTextureFilterOptions option)
     {
         mTexOptionsDirty = true;
         mFilterOption = option;
+        sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
     }
 
     if (mTexName != 0 && gGL.getTexUnit(gGL.getCurrentTexUnitIndex())->getCurrTexture() == mTexName)

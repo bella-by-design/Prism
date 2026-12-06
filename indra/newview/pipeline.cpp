@@ -783,6 +783,7 @@ void LLPipeline::cleanup()
     mWaterExclusionPool = nullptr;
 
     releaseGLBuffers();
+    LLVOAvatar::cleanupBoneUboRing();
 
     mFaceSelectImagep = NULL;
 
@@ -812,6 +813,7 @@ void LLPipeline::destroyGL()
     resetDrawOrders();
 
     releaseGLBuffers();
+    LLVOAvatar::cleanupBoneUboRing();
 
     if (mMeshDirtyQueryObject)
     {

@@ -11461,8 +11461,114 @@ LLViewerTexture* LLVOAvatar::getBakedTexture(const U8 te)
 
 }
 
+namespace
+{
+    constexpr U32 kBoneUboRingBytes = 32u * 1024u * 1024u; // 32 MB persistent coherent UBO ring
+    constexpr U32 kBoneUboBlockSize = LL_MAX_JOINTS_PER_MESH_OBJECT * 12u * sizeof(F32); // 5,280 bytes
+
+    GLuint sBoneUbo = 0;
+    U8* sBoneUboMapped = nullptr;
+    U32 sBoneUboAlign = 256u;
+    U32 sBoneUboHead = 0u;
+    U32 sBoneUboGen = 1u;
+    U32 sBoneUboWrapEpoch = 1u;
+    U32 sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+    bool sBoneUboInitAttempted = false;
+
+    void ensureBoneUboRing()
+    {
+        if (sBoneUboInitAttempted)
+        {
+            return;
+        }
+        sBoneUboInitAttempted = true;
+
+        GLint align = 256;
+        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+        sBoneUboAlign = (align > 16) ? static_cast<U32>(align) : 16u;
+
+        glGenBuffers(1, &sBoneUbo);
+        if (!sBoneUbo)
+        {
+            return;
+        }
+        glBindBuffer(GL_UNIFORM_BUFFER, sBoneUbo);
+        if (glBufferStorage)
+        {
+            const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+            glBufferStorage(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kBoneUboRingBytes), nullptr, flags);
+            sBoneUboMapped = static_cast<U8*>(glMapBufferRange(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(kBoneUboRingBytes), flags));
+        }
+        if (!sBoneUboMapped)
+        {
+            // Fallback for OpenGL < 4.4 contexts: single-palette dynamic UBO
+            glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kBoneUboBlockSize), nullptr, GL_STREAM_DRAW);
+        }
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        sBoneUboHead = 0u;
+        sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+    }
+}
+
+void LLVOAvatar::cleanupBoneUboRing()
+{
+    if (sBoneUbo)
+    {
+        if (sBoneUboMapped)
+        {
+            glBindBuffer(GL_UNIFORM_BUFFER, sBoneUbo);
+            glUnmapBuffer(GL_UNIFORM_BUFFER);
+            glBindBuffer(GL_UNIFORM_BUFFER, 0);
+            sBoneUboMapped = nullptr;
+        }
+        glDeleteBuffers(1, &sBoneUbo);
+        sBoneUbo = 0;
+    }
+    sBoneUboInitAttempted = false;
+    sBoneUboHead = 0u;
+    ++sBoneUboGen;
+    ++sBoneUboWrapEpoch;
+    sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+}
+
+void LLVOAvatar::bindMatrixPaletteUBO(const MatrixPaletteCache& mpc)
+{
+    ensureBoneUboRing();
+    if (!sBoneUbo || mpc.mJointCount == 0)
+    {
+        return;
+    }
+
+    if (sBoneUboMapped && mpc.mUboOffset != 0xFFFFFFFFu)
+    {
+        if (mpc.mUboOffset != sLastBoundBoneUboOffset)
+        {
+            glBindBufferRange(GL_UNIFORM_BUFFER,
+                LLGLSLShader::UB_AVATAR_MATRIX_PALETTE,
+                sBoneUbo,
+                static_cast<GLintptr>(mpc.mUboOffset),
+                static_cast<GLsizeiptr>(kBoneUboBlockSize));
+            sLastBoundBoneUboOffset = mpc.mUboOffset;
+        }
+    }
+    else if (!mpc.mGLMp.empty())
+    {
+        glBindBuffer(GL_UNIFORM_BUFFER, sBoneUbo);
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(mpc.mJointCount * 12u * sizeof(F32)), mpc.mGLMp.data());
+        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        glBindBufferRange(GL_UNIFORM_BUFFER,
+            LLGLSLShader::UB_AVATAR_MATRIX_PALETTE,
+            sBoneUbo,
+            0,
+            static_cast<GLsizeiptr>(kBoneUboBlockSize));
+        sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+    }
+}
+
 const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(const LLMeshSkinInfo* skin)
 {
+    ensureBoneUboRing();
+
     const U64 hash = skin->mHash;
     size_t idx_entry = mMatrixPaletteHashes.size();
     const U64* hashes = mMatrixPaletteHashes.data();
@@ -11482,7 +11588,9 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
     MatrixPaletteCache& entry = mMatrixPaletteCache[idx_entry];
 
     const U32 period = (!isSelf() && mUpdatePeriod > 1) ? static_cast<U32>(mUpdatePeriod) : 1u;
-    if (entry.mGLMp.empty() || (gFrameCount - entry.mFrame) >= period)
+    const bool ubo_stale = (sBoneUboMapped != nullptr)
+        && (entry.mUboOffset == 0xFFFFFFFFu || entry.mUboGen != sBoneUboGen || entry.mUboWrapEpoch != sBoneUboWrapEpoch);
+    if (entry.mJointCount == 0 || ubo_stale || (gFrameCount - entry.mFrame) >= period)
     {
         LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
 
@@ -11493,6 +11601,7 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
         if (count == 0 || skin->mInvBindMatrix.size() < count)
         {
             entry.mJointCount = 0;
+            entry.mUboOffset = 0xFFFFFFFFu;
             entry.mGLMp.clear();
             return entry;
         }
@@ -11510,11 +11619,33 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
         }
 
         entry.mJointCount = count;
-        entry.mGLMp.resize(count * 12);
+
+        F32* mp = nullptr;
+        if (sBoneUboMapped)
+        {
+            const U32 raw_bytes = count * 12u * sizeof(F32);
+            const U32 aligned_bytes = (raw_bytes + sBoneUboAlign - 1u) & ~(sBoneUboAlign - 1u);
+            if (sBoneUboHead + kBoneUboBlockSize > kBoneUboRingBytes)
+            {
+                sBoneUboHead = 0u;
+                ++sBoneUboWrapEpoch;
+                sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+            }
+            entry.mUboOffset = sBoneUboHead;
+            entry.mUboGen = sBoneUboGen;
+            entry.mUboWrapEpoch = sBoneUboWrapEpoch;
+            mp = reinterpret_cast<F32*>(sBoneUboMapped + sBoneUboHead);
+            sBoneUboHead += aligned_bytes;
+        }
+        else
+        {
+            entry.mUboOffset = 0xFFFFFFFFu;
+            entry.mGLMp.resize(count * 12);
+            mp = entry.mGLMp.data();
+        }
 
         const LLMatrix4a* invBind = skin->mInvBindMatrix.data();
         LLJoint* const* joints = entry.mCachedJoints.data();
-        F32* mp = entry.mGLMp.data();
 
         for (U32 i = 0; i < count; ++i)
         {

@@ -457,6 +457,10 @@ public:
 
             mMisses++;
             name = gen_buffer();
+            if (type == GL_ELEMENT_ARRAY_BUFFER)
+            {
+                LLVertexBuffer::bindDefaultVAO();
+            }
             glBindBuffer(type, name);
             glBufferData(type, size, nullptr, GL_DYNAMIC_DRAW);
             if (type == GL_ELEMENT_ARRAY_BUFFER)
@@ -685,6 +689,8 @@ U64 LLVertexBuffer::getBytesAllocated()
 //static
 U32 LLVertexBuffer::sGLRenderBuffer = 0;
 U32 LLVertexBuffer::sGLRenderIndices = 0;
+U32 LLVertexBuffer::sDefaultVAO = 0;
+U32 LLVertexBuffer::sBoundVAO = 0;
 U32 LLVertexBuffer::sLastMask = 0;
 U32 LLVertexBuffer::sVertexCount = 0;
 
@@ -763,6 +769,7 @@ void LLVertexBuffer::setupClientArrays(U32 data_mask)
 {
     if (sLastMask != data_mask)
     {
+        bindDefaultVAO();
         for (U32 i = 0; i < TYPE_MAX; ++i)
         {
             S32 loc = i;
@@ -1019,12 +1026,110 @@ void LLVertexBuffer::initClass(LLWindow* window)
 void LLVertexBuffer::unbind()
 {
     STOP_GLERROR;
+    bindDefaultVAO();
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
     STOP_GLERROR;
     sGLRenderBuffer = 0;
     sGLRenderIndices = 0;
     invalidateAttributeSetup(); // </FS:Beq> Unbind invalidates the configured layout.
+}
+
+//static
+void LLVertexBuffer::setDefaultVAO(U32 vao)
+{
+    sDefaultVAO = vao;
+    sBoundVAO = vao;
+}
+
+//static
+void LLVertexBuffer::bindDefaultVAO()
+{
+    if (sBoundVAO != sDefaultVAO && sDefaultVAO != 0)
+    {
+        glBindVertexArray(sDefaultVAO);
+        sBoundVAO = sDefaultVAO;
+        sGLRenderIndices = 0;
+    }
+}
+
+void LLVertexBuffer::destroyVAO()
+{
+    if (mVAO)
+    {
+        if (sBoundVAO == mVAO)
+        {
+            bindDefaultVAO();
+        }
+        if (glDeleteVertexArrays)
+        {
+            glDeleteVertexArrays(1, &mVAO);
+        }
+        mVAO = 0;
+        mVAOLayoutID = 0;
+        mVAOIndices = 0;
+    }
+}
+
+void LLVertexBuffer::buildVAO()
+{
+    destroyVAO();
+    if (!mGLBuffer || !mGLIndices)
+    {
+        return;
+    }
+
+    GLuint vao = 0;
+    glCreateVertexArrays(1, &vao);
+    if (!vao)
+    {
+        return;
+    }
+
+    glVertexArrayElementBuffer(vao, mGLIndices);
+
+    const U32 mask = mTypeMask & ((1u << TYPE_MAX) - 1u);
+    auto config_float = [&](U32 loc, GLint size, GLenum type, GLboolean normalized)
+    {
+        if (mask & (1u << loc))
+        {
+            glEnableVertexArrayAttrib(vao, loc);
+            glVertexArrayAttribFormat(vao, loc, size, type, normalized, 0);
+            glVertexArrayAttribBinding(vao, loc, loc);
+            glVertexArrayVertexBuffer(vao, loc, mGLBuffer, static_cast<GLintptr>(mOffsets[loc]), static_cast<GLsizei>(sTypeSize[loc]));
+        }
+    };
+
+    config_float(TYPE_VERTEX,      3, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_NORMAL,      3, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_TEXCOORD0,   2, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_TEXCOORD1,   2, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_TEXCOORD2,   2, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_TEXCOORD3,   2, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_COLOR,       4, GL_UNSIGNED_BYTE, GL_TRUE);
+    config_float(TYPE_TANGENT,     4, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_WEIGHT,      1, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_WEIGHT4,     4, GL_FLOAT,         GL_FALSE);
+    config_float(TYPE_CLOTHWEIGHT, 4, GL_FLOAT,         GL_TRUE);
+
+    if (mask & (1u << TYPE_JOINT))
+    {
+        glEnableVertexArrayAttrib(vao, TYPE_JOINT);
+        glVertexArrayAttribIFormat(vao, TYPE_JOINT, 4, GL_UNSIGNED_SHORT, 0);
+        glVertexArrayAttribBinding(vao, TYPE_JOINT, TYPE_JOINT);
+        glVertexArrayVertexBuffer(vao, TYPE_JOINT, mGLBuffer, static_cast<GLintptr>(mOffsets[TYPE_JOINT]), static_cast<GLsizei>(sTypeSize[TYPE_JOINT]));
+    }
+    if (mask & (1u << TYPE_TEXTURE_INDEX))
+    {
+        glEnableVertexArrayAttrib(vao, TYPE_TEXTURE_INDEX);
+        glVertexArrayAttribIFormat(vao, TYPE_TEXTURE_INDEX, 1, GL_UNSIGNED_INT, 0);
+        glVertexArrayAttribBinding(vao, TYPE_TEXTURE_INDEX, TYPE_TEXTURE_INDEX);
+        glVertexArrayVertexBuffer(vao, TYPE_TEXTURE_INDEX, mGLBuffer, static_cast<GLintptr>(mOffsets[TYPE_VERTEX] + 12), static_cast<GLsizei>(sTypeSize[TYPE_VERTEX]));
+    }
+
+    mVAO = vao;
+    mVAOLayoutID = mAttributeLayoutID;
+    mVAOIndices = mGLIndices;
 }
 
 // <FS:Beq> Invalidate cached attribute pointers without changing GL state.
@@ -1143,6 +1248,7 @@ LLVertexBuffer::~LLVertexBuffer()
         unmapBuffer();
     }
 
+    destroyVAO();
     destroyGLBuffer();
     destroyGLIndices();
 
@@ -1238,6 +1344,7 @@ bool LLVertexBuffer::createGLIndices(U32 size)
 
 void LLVertexBuffer::destroyGLBuffer()
 {
+    destroyVAO();
     if (mGLBuffer || mMappedData)
     {
         LL_PROFILE_ZONE_SCOPED_CATEGORY_VERTEX;
@@ -1269,6 +1376,7 @@ void LLVertexBuffer::destroyGLBuffer()
 
 void LLVertexBuffer::destroyGLIndices()
 {
+    destroyVAO();
     if (mGLIndices || mMappedIndexData)
     {
         LL_PROFILE_ZONE_SCOPED_CATEGORY_VERTEX;
@@ -1472,9 +1580,14 @@ void LLVertexBuffer::flush_vbo(GLenum target, U32 start, U32 end, void* data, U8
     else
 #endif
     {
-        llassert(target == GL_ARRAY_BUFFER ? sGLRenderBuffer == mGLBuffer : sGLRenderIndices == mGLIndices);
+        const GLuint dsa_buf = (target == GL_ARRAY_BUFFER) ? mGLBuffer : mGLIndices;
+        const bool use_dsa = (glNamedBufferSubData != nullptr && dsa_buf != 0);
+        if (!use_dsa)
+        {
+            llassert(target == GL_ARRAY_BUFFER ? sGLRenderBuffer == mGLBuffer : sGLRenderIndices == mGLIndices);
+        }
 
-        // skip mapped data and stream to GPU via glBufferSubData
+        // skip mapped data and stream to GPU via glNamedBufferSubData (DSA) or glBufferSubData
         if (end != 0)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_VERTEX("glBufferSubData");
@@ -1486,11 +1599,16 @@ void LLVertexBuffer::flush_vbo(GLenum target, U32 start, U32 end, void* data, U8
 
             for (U32 i = start; i <= end; i += block_size)
             {
-                //LL_PROFILE_ZONE_NAMED_CATEGORY_VERTEX("glBufferSubData block");
-                //LL_PROFILE_GPU_ZONE("glBufferSubData");
                 U32 tend = llmin(i + block_size, end);
                 U32 size = tend - i + 1;
-                glBufferSubData(target, i, size, (U8*) data + (i-start));
+                if (use_dsa)
+                {
+                    glNamedBufferSubData(dsa_buf, i, size, (U8*)data + (i - start));
+                }
+                else
+                {
+                    glBufferSubData(target, i, size, (U8*) data + (i-start));
+                }
             }
         }
     }
@@ -1576,7 +1694,7 @@ void LLVertexBuffer::_unmapBuffer()
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_VERTEX("unmapBuffer - vertex");
 
-            if (sGLRenderBuffer != mGLBuffer)
+            if (!glNamedBufferSubData && sGLRenderBuffer != mGLBuffer)
             {
                 glBindBuffer(GL_ARRAY_BUFFER, mGLBuffer);
                 sGLRenderBuffer = mGLBuffer;
@@ -1610,10 +1728,14 @@ void LLVertexBuffer::_unmapBuffer()
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_VERTEX("unmapBuffer - index");
 
-            if (mGLIndices != sGLRenderIndices)
+            if (!glNamedBufferSubData)
             {
-                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mGLIndices);
-                sGLRenderIndices = mGLIndices;
+                bindDefaultVAO();
+                if (mGLIndices != sGLRenderIndices)
+                {
+                    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mGLIndices);
+                    sGLRenderIndices = mGLIndices;
+                }
             }
             U32 start = 0;
             U32 end = 0;
@@ -1775,6 +1897,31 @@ void LLVertexBuffer::setBuffer()
     LLRenderTarget::ensureBackbufferBound();
 
     const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
+
+    // OpenGL 4.5 DSA per-VBO VAO fast path for indexed meshes (replaces glBindBuffer + glBindVertexBuffer*N + IBO bind with 1 glBindVertexArray)
+    static const bool sUsePerBufferVAO = (glCreateVertexArrays && glDeleteVertexArrays && glVertexArrayElementBuffer
+        && glVertexArrayVertexBuffer && glVertexArrayAttribBinding && glVertexArrayAttribFormat
+        && glVertexArrayAttribIFormat && glEnableVertexArrayAttrib && glNamedBufferSubData);
+    if (sUsePerBufferVAO && sDefaultVAO != 0 && !mMapped && mGLBuffer != 0 && mGLIndices != 0 && !(data_mask & MAP_EMISSIVE))
+    {
+        if (mVAO == 0 || mVAOLayoutID != mAttributeLayoutID || mVAOIndices != mGLIndices)
+        {
+            buildVAO();
+        }
+        if (mVAO != 0)
+        {
+            if (sBoundVAO != mVAO)
+            {
+                glBindVertexArray(mVAO);
+                sBoundVAO = mVAO;
+            }
+            STOP_GLERROR;
+            return;
+        }
+    }
+
+    bindDefaultVAO();
+
     const bool mask_compatible = (sConfiguredAttributeMask == data_mask)
         || (((sConfiguredAttributeMask & data_mask) == data_mask)
             && !((sConfiguredAttributeMask | data_mask) & MAP_EMISSIVE));

@@ -957,16 +957,26 @@ public:
         // Skeleton serial number for which mCachedJoints was resolved
         U32 mCachedSkeletonSerial;
 
+        // Byte offset in persistent bone UBO ring (UINT32_MAX if invalid / fallback)
+        U32 mUboOffset;
+
+        // Generation / wrap epoch of the bone UBO ring when mUboOffset was written
+        U32 mUboGen;
+        U32 mUboWrapEpoch;
+
         // Cached LLJoint* pointers matching skin->mJointNums
         std::vector<LLJoint*> mCachedJoints;
 
-        // Float array ready to be sent to GL (mJointCount * 12 floats)
+        // Fallback float array (only populated if GL 4.4 persistent buffer storage is unavailable)
         std::vector<F32> mGLMp;
 
         MatrixPaletteCache() :
             mFrame(gFrameCount - 1),
             mJointCount(0),
-            mCachedSkeletonSerial(0xFFFFFFFFu)
+            mCachedSkeletonSerial(0xFFFFFFFFu),
+            mUboOffset(0xFFFFFFFFu),
+            mUboGen(0),
+            mUboWrapEpoch(0)
         {
         }
     };
@@ -975,6 +985,10 @@ public:
     // Will do a flat lookup for the entry associated with the given MeshSkinInfo
     // Will update said entry if it hasn't been updated yet this frame
     const MatrixPaletteCache& updateSkinInfoMatrixPalette(const LLMeshSkinInfo* skinInfo);
+
+    // Bind the persistent bone UBO range for this cached palette to UB_AVATAR_MATRIX_PALETTE
+    static void bindMatrixPaletteUBO(const MatrixPaletteCache& mpc);
+    static void cleanupBoneUboRing();
 
     // Parallel flat arrays of LLMeshSkinInfo::mHash -> MatrixPaletteCache (L1-resident, zero hash-node chasing)
     std::vector<U64> mMatrixPaletteHashes;

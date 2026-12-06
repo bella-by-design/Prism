@@ -133,6 +133,7 @@ void LLTexUnit::refreshState(void)
     // and we reset the cached tex unit state
 
     gGL.flush();
+    mCurrTexPtr = nullptr;
 
     glActiveTexture(GL_TEXTURE0 + mIndex);
 
@@ -188,12 +189,20 @@ void LLTexUnit::disable(void)
 
 void LLTexUnit::bindFast(LLTexture* texture)
 {
+    const U32 tex_gen = LLImageGL::sTextureMutateGen.load(std::memory_order_relaxed);
+    if (texture == mCurrTexPtr && mCurrTexture != 0 && mCurrTexGen == tex_gen)
+    {
+        return;
+    }
+
     LLImageGL* gl_tex = texture->getGLTexture();
     const U32 tex_name = gl_tex->getTexName();
     const eTextureType target = gl_tex->getTarget();
 
     if (tex_name != 0 && mCurrTexture == tex_name && mCurrTexType == target && !gl_tex->mTexOptionsDirty)
     {
+        mCurrTexPtr = texture;
+        mCurrTexGen = tex_gen;
         return;
     }
 
@@ -204,6 +213,7 @@ void LLTexUnit::bindFast(LLTexture* texture)
     static const bool sUseBindTextureUnit = (glBindTextureUnit != nullptr);
     if (!mCurrTexture)
     {
+        mCurrTexPtr = nullptr;
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("MISSING TEXTURE");
         if (gGL.mCurrTextureUnitIndex != mIndex)
         {
@@ -219,6 +229,8 @@ void LLTexUnit::bindFast(LLTexture* texture)
     else if (sUseBindTextureUnit && !gl_tex->mTexOptionsDirty)
     {
         glBindTextureUnit(static_cast<GLuint>(mIndex), mCurrTexture);
+        mCurrTexPtr = texture;
+        mCurrTexGen = tex_gen;
     }
     else
     {
@@ -228,6 +240,8 @@ void LLTexUnit::bindFast(LLTexture* texture)
             gGL.mCurrTextureUnitIndex = mIndex;
         }
         glBindTexture(sGLTextureType[target], mCurrTexture);
+        mCurrTexPtr = texture;
+        mCurrTexGen = tex_gen;
     }
     mHasMipMaps = gl_tex->mHasMipMaps;
     if (gl_tex->mTexOptionsDirty)
@@ -258,6 +272,8 @@ bool LLTexUnit::bind(LLTexture* texture, bool for_rendering, bool forceBind)
                     activate();
                     enable(gl_tex->getTarget());
                     mCurrTexture = gl_tex->getTexName();
+                    mCurrTexPtr = texture;
+                    mCurrTexGen = LLImageGL::sTextureMutateGen.load(std::memory_order_relaxed);
                     glBindTexture(sGLTextureType[gl_tex->getTarget()], mCurrTexture);
                     if(gl_tex->updateBindStats())
                     {
@@ -335,6 +351,7 @@ bool LLTexUnit::bind(LLImageGL* texture, bool for_rendering, bool forceBind, S32
         enable(texture->getTarget());
         stop_glerror();
         mCurrTexture = texname;
+        mCurrTexPtr = nullptr;
         glBindTexture(sGLTextureType[texture->getTarget()], mCurrTexture);
         stop_glerror();
         texture->updateBindStats();
@@ -373,6 +390,7 @@ bool LLTexUnit::bind(LLCubeMap* cubeMap)
             activate();
             enable(LLTexUnit::TT_CUBE_MAP);
             mCurrTexture = cubeMap->mImages[0]->getTexName();
+            mCurrTexPtr = nullptr;
             glBindTexture(GL_TEXTURE_CUBE_MAP, mCurrTexture);
             mHasMipMaps = cubeMap->mImages[0]->mHasMipMaps;
             cubeMap->mImages[0]->updateBindStats();
@@ -428,6 +446,7 @@ bool LLTexUnit::bindManual(eTextureType type, U32 texture, bool hasMips)
         activate();
         enable(type);
         mCurrTexture = texture;
+        mCurrTexPtr = nullptr;
         glBindTexture(sGLTextureType[type], texture);
         mHasMipMaps = hasMips;
     }
@@ -449,6 +468,7 @@ void LLTexUnit::unbind(eTextureType type)
     if (mCurrTexType == type)
     {
         mCurrTexture = 0;
+        mCurrTexPtr = nullptr;
 
         if (type == LLTexUnit::TT_TEXTURE)
         {
@@ -464,23 +484,31 @@ void LLTexUnit::unbind(eTextureType type)
 
 void LLTexUnit::unbindFast(eTextureType type)
 {
-    if (gGL.mCurrTextureUnitIndex != mIndex)
-    {
-        glActiveTexture(GL_TEXTURE0 + mIndex);
-        gGL.mCurrTextureUnitIndex = mIndex;
-    }
-
-    if (mCurrTexType == type)
+    mCurrTexPtr = nullptr;
+    if (mCurrTexType == type && mCurrTexture != 0)
     {
         mCurrTexture = 0;
 
-        if (type == LLTexUnit::TT_TEXTURE)
+        static const bool sUseBindTextureUnit = (glBindTextureUnit != nullptr);
+        if (sUseBindTextureUnit)
         {
-            glBindTexture(sGLTextureType[type], sWhiteTexture);
+            glBindTextureUnit(static_cast<GLuint>(mIndex), (type == LLTexUnit::TT_TEXTURE) ? sWhiteTexture : 0);
         }
         else
         {
-            glBindTexture(sGLTextureType[type], 0);
+            if (gGL.mCurrTextureUnitIndex != mIndex)
+            {
+                glActiveTexture(GL_TEXTURE0 + mIndex);
+                gGL.mCurrTextureUnitIndex = mIndex;
+            }
+            if (type == LLTexUnit::TT_TEXTURE)
+            {
+                glBindTexture(sGLTextureType[type], sWhiteTexture);
+            }
+            else
+            {
+                glBindTexture(sGLTextureType[type], 0);
+            }
         }
     }
 }
@@ -829,6 +857,7 @@ bool LLRender::init(bool needs_vertex_buffer)
         U32 ret;
         glGenVertexArrays(1, &ret);
         glBindVertexArray(ret);
+        LLVertexBuffer::setDefaultVAO(ret);
         LLVertexBuffer::invalidateAttributeSetup(); // </FS:Beq> A new VAO has no configured pointers.
     }
 

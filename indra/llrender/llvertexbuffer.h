@@ -113,6 +113,8 @@ public:
     // Call after switching/creating the current VAO or otherwise changing its
     // attribute pointers outside setupVertexBuffer(). Does not issue GL calls.
     static void invalidateAttributeSetup();
+    static void setDefaultVAO(U32 vao);
+    static void bindDefaultVAO();
     // </FS:Beq>
 
     //get the size of a vertex with the given typemask
@@ -337,6 +339,13 @@ private:
     U64 mAttributeLayoutID = 0;
     // </FS:Beq>
 
+    // OpenGL 4.5 DSA per-VBO VAO cache for indexed meshes (replaces bind+attrib+ibo setup with 1 glBindVertexArray)
+    U32 mVAO = 0;
+    U64 mVAOLayoutID = 0;
+    U32 mVAOIndices = 0;
+    void buildVAO();
+    void destroyVAO();
+
 public:
 
     static U64 getBytesAllocated();
@@ -344,6 +353,8 @@ public:
     static const U32 sGLMode[LLRender::NUM_MODES];
     static U32 sGLRenderBuffer;
     static U32 sGLRenderIndices;
+    static U32 sDefaultVAO;
+    static U32 sBoundVAO;
     static U32 sLastMask;
     static U32 sVertexCount;
 };

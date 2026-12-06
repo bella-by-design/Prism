@@ -1898,10 +1898,9 @@ void LLVertexBuffer::setBuffer()
 
     const U32 data_mask = LLGLSLShader::sCurBoundShaderPtr->mAttributeMask;
 
-    // OpenGL 4.5 DSA per-VBO VAO fast path for indexed meshes (replaces glBindBuffer + glBindVertexBuffer*N + IBO bind with 1 glBindVertexArray)
-    static const bool sUsePerBufferVAO = (glCreateVertexArrays && glDeleteVertexArrays && glVertexArrayElementBuffer
-        && glVertexArrayVertexBuffer && glVertexArrayAttribBinding && glVertexArrayAttribFormat
-        && glVertexArrayAttribIFormat && glEnableVertexArrayAttrib && glNamedBufferSubData);
+    // NOTE: Per-VBO glBindVertexArray() switches cause severe threaded-driver sync stalls on NVIDIA OpenGL
+    // (nvoglv64.dll!0x1805ad2b5, dropping 40 FPS -> 14 FPS). Stay on the single shared VAO + ARB_vertex_attrib_binding.
+    constexpr bool sUsePerBufferVAO = false;
     if (sUsePerBufferVAO && sDefaultVAO != 0 && !mMapped && mGLBuffer != 0 && mGLIndices != 0 && !(data_mask & MAP_EMISSIVE))
     {
         if (mVAO == 0 || mVAOLayoutID != mAttributeLayoutID || mVAOIndices != mGLIndices)

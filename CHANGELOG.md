@@ -2,6 +2,17 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.0.4] - 2026-12-05
+
+### Fixed
+- **High-Speed Vehicle Passenger Seat Lock**: Split `mActiveObjects` `idleUpdate` into two passes (vehicles/parents first, avatars second in `llviewerobjectlist.cpp`) and refreshed seated avatar skeletons (`mRoot` + all bones) immediately after `mXform.updateMatrix()` in `lldrawable.cpp`, eliminating 1-frame seat detachment at high speeds.
+- **High-Speed Vehicle Skipping & Turn Overshoot**: Added velocity-compensated drawable damping in `LLDrawable::updateXform()` (eliminating `v * 0.06` trailing lag and 10m hard-snap oscillation at extreme speeds) and angular-velocity damping on `sPingInterpolate` during tight turns (`llviewerobject.cpp`).
+- **Installer & Documentation Encoding**: Replaced raw UTF-8 em-dash with `&mdash;` in the WebView2 installer title bar, cleaned UTF-8 mojibake in `README.md`, and enforced `-Encoding UTF8` in `scripts/set_version.ps1`.
+
+### Improved
+- **Choose Emoji Picker Readability**: Increased emoji picker grid cells from `28×28` to `36×36` with dedicated `16.0 pt` `EmojiPicker` glyphs (`fonts.xml`, `llfloateremojipicker.cpp`).
+- **Documentation**: Added the **Our Mission** statement to `README.md`.
+
 ## [1.0.3] - 2026-12-05
 
 ### Fixed

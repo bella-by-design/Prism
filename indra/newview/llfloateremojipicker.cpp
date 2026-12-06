@@ -142,10 +142,14 @@ public:
 
         F32 x = (F32)(getRect().getWidth() / 2);
         F32 y = (F32)(getRect().getHeight() / 2);
-        // <FS:Beq> Add B&W emoji font support
-        // LLFontGL::getFontEmojiLarge()->render( 
-        LLFontGL::getFontEmojiLarge(useBWEmojis)->render( 
-        // </FS:Beq>
+        static LLFontGL* emoji_font = LLFontGL::getFont(LLFontDescriptor("Emoji", "EmojiPicker", 0));
+        static LLFontGL* emoji_font_bw = LLFontGL::getFont(LLFontDescriptor("EmojiBW", "EmojiPicker", 0));
+        LLFontGL* font = useBWEmojis ? emoji_font_bw : emoji_font;
+        if (!font)
+        {
+            font = LLFontGL::getFontEmojiLarge(useBWEmojis);
+        }
+        font->render(
             mChar,                      // wstr
             0,                          // begin_offset
             x,                          // x
@@ -654,7 +658,7 @@ void LLFloaterEmojiPicker::fillEmojis(bool fromResize)
     const S32 grid_padding = mEmojiGrid->getPadding();
     const S32 icon_spacing = mEmojiGrid->getSpacing();
     const S32 row_width = client_width - grid_padding * 2;
-    const S32 icon_size = 28; // icon width and height
+    const S32 icon_size = 52; // icon width and height (2x for readability)
     const S32 max_icons = llmax(1, (row_width + icon_spacing) / (icon_size + icon_spacing));
 
     // Optimization: don't rearrange for different widths with the same maxIcons

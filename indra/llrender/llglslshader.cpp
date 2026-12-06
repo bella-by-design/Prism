@@ -2090,7 +2090,7 @@ LLUUID LLGLSLShader::hash()
     hash_obj.update(gGLManager.mGLVendor);
     hash_obj.update(gGLManager.mGLRenderer);
     hash_obj.update(gGLManager.mGLVersionString);
-    static const std::string sShaderCacheSalt("bella-firestorm-r9");
+    static const std::string sShaderCacheSalt("bella-firestorm-r10");
     hash_obj.update(sShaderCacheSalt);
     return hash_obj.digest();
 }

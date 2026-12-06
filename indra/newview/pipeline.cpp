@@ -2812,20 +2812,34 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
         static LLVector3 sLastDistCamOrigin(0.f, 0.f, 0.f);
         static LLVector3 sLastDistCamAt(0.f, 0.f, 0.f);
         static U32 sLastDistCamFrame = 0xFFFFFFFF;
-        static bool sCamMovedThisFrame = true;
+        static bool sCamOrigMoved = true;
+        static bool sCamOrigJumped = true;
+        static bool sCamAtMoved = true;
         if (sLastDistCamFrame != gFrameCount)
         {
-            const LLVector3& cur_orig = camera.getOrigin();
-            const LLVector3& cur_at = camera.getAtAxis();
-            sCamMovedThisFrame = (dist_vec_squared(cur_orig, sLastDistCamOrigin) > 0.0001f)
-                              || (dist_vec_squared(cur_at, sLastDistCamAt) > 0.00001f);
+            const LLViewerCamera* world_cam = LLViewerCamera::getInstance();
+            const LLVector3& cur_orig = world_cam->getOrigin();
+            const LLVector3& cur_at = world_cam->getAtAxis();
+            const F32 orig_dist_sq = dist_vec_squared(cur_orig, sLastDistCamOrigin);
+            sCamOrigJumped = (orig_dist_sq > 16.f);
+            sCamOrigMoved = (orig_dist_sq > 0.0025f);
+            sCamAtMoved = (dist_vec_squared(cur_at, sLastDistCamAt) > 0.0004f);
             sLastDistCamOrigin = cur_orig;
             sLastDistCamAt = cur_at;
             sLastDistCamFrame = gFrameCount;
         }
-        if (sCamMovedThisFrame || group->mRadius <= 0.f || (gFrameCount & 31) == 0)
+        const bool full_update = sCamOrigJumped
+            || group->mRadius <= 0.f
+            || (sCamOrigMoved
+                ? (((gFrameCount + (reinterpret_cast<uintptr_t>(group) >> 6)) & 3u) == 0u)
+                : ((gFrameCount & 31u) == 0u));
+        if (full_update)
         {
             group->updateDistance(camera);
+        }
+        else if (sCamAtMoved || sCamOrigMoved)
+        {
+            group->updateAlphaDepth(camera);
         }
     }
 
@@ -3056,7 +3070,18 @@ void LLPipeline::rebuildPriorityGroups()
     LLTimer update_timer;
     assertInitialized();
 
-    gMeshRepo.notifyLoadedMeshes();
+    static U32 sLastNotifyLoadedFrame = 0xFFFFFFFFu;
+    if (sLastNotifyLoadedFrame != gFrameCount)
+    {
+        gMeshRepo.notifyLoadedMeshes();
+        sLastNotifyLoadedFrame = gFrameCount;
+    }
+
+    if (mGroupQ1.empty())
+    {
+        mGroupSaveQ1.clear();
+        return;
+    }
 
     mGroupQ1Locked = true;
     // Iterate through all drawables on the priority build queue,
@@ -3149,7 +3174,7 @@ void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
                 {
                     LLVOAvatar* av = vobj->asAvatar();
                     if (av &&
-                        ((!sImpostorRender && av->isImpostor()) //ignore impostor flag during impostor pass
+                        ((!sImpostorRender && av->isImpostorCached()) //ignore impostor flag during impostor pass
                          //|| av->isInMuteList() // <FS:Ansariel> Partially undo MAINT-5700: Draw imposter for muted avatars
                          || (LLVOAvatar::AOA_JELLYDOLL == av->getOverallAppearance() && !av->needsImpostorUpdate()) ))
                     {
@@ -3406,6 +3431,7 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
                 markVisible(drawablep, camera);
             }
 
+            if (group->hasState(LLSpatialGroup::MESH_DIRTY) && !group->hasState(LLSpatialGroup::GEOM_DIRTY))
             { //rebuild mesh as soon as we know it's visible
                 group->rebuildMesh();
             }
@@ -3468,6 +3494,7 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
             group->setVisible();
             stateSort(group, camera);
 
+            if (group->hasState(LLSpatialGroup::MESH_DIRTY) && !group->hasState(LLSpatialGroup::GEOM_DIRTY))
             { //rebuild mesh as soon as we know it's visible
                 group->rebuildMesh();
             }
@@ -3492,6 +3519,10 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
 
 void LLPipeline::stateSort(LLSpatialGroup* group, LLCamera& camera)
 {
+    if (sShadowRender)
+    {
+        return;
+    }
     if (group->changeLOD())
     {
         for (LLSpatialGroup::element_iter i = group->getDataBegin(); i != group->getDataEnd(); ++i)
@@ -3584,25 +3615,25 @@ void LLPipeline::stateSort(LLDrawable* drawablep, LLCamera& camera)
     if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot)
     {
         static LLVector3 sLastSSCamOrigin(0.f, 0.f, 0.f);
-        static LLVector3 sLastSSCamAt(0.f, 0.f, 0.f);
         static U32 sLastSSCamFrame = 0xFFFFFFFF;
-        static bool sSSCamMovedThisFrame = true;
+        static bool sSSCamOrigMoved = true;
+        static bool sSSCamOrigJumped = true;
         if (sLastSSCamFrame != gFrameCount)
         {
-            const LLVector3& cur_orig = camera.getOrigin();
-            const LLVector3& cur_at = camera.getAtAxis();
-            sSSCamMovedThisFrame = (dist_vec_squared(cur_orig, sLastSSCamOrigin) > 0.0001f)
-                                || (dist_vec_squared(cur_at, sLastSSCamAt) > 0.00001f);
+            const LLVector3& cur_orig = LLViewerCamera::getInstance()->getOrigin();
+            const F32 orig_dist_sq = dist_vec_squared(cur_orig, sLastSSCamOrigin);
+            sSSCamOrigJumped = (orig_dist_sq > 16.f);
+            sSSCamOrigMoved = (orig_dist_sq > 0.0025f);
             sLastSSCamOrigin = cur_orig;
-            sLastSSCamAt = cur_at;
             sLastSSCamFrame = gFrameCount;
         }
 
         if (!drawablep->isActive())
         {
-            if (sSSCamMovedThisFrame
+            const U32 slot = (gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(drawablep) >> 6));
+            if (sSSCamOrigJumped
                 || drawablep->mDistanceWRTCamera <= 0.f
-                || (((gFrameCount + (reinterpret_cast<uintptr_t>(drawablep) >> 6)) & 15u) == 0u))
+                || (sSSCamOrigMoved ? ((slot & 3u) == 0u) : ((slot & 15u) == 0u)))
             {
                 bool force_update = false;
                 drawablep->updateDistance(camera, force_update);
@@ -3865,7 +3896,8 @@ void LLPipeline::postSort(LLCamera &camera)
             {
                 continue;
             }
-            if (!sUseOcclusion || !group->isOcclusionState(LLSpatialGroup::OCCLUDED))
+            if (group->hasState(LLSpatialGroup::GEOM_DIRTY)
+                && (!sUseOcclusion || !group->isOcclusionState(LLSpatialGroup::OCCLUDED)))
             {
                 group->rebuildGeom();
             }
@@ -4221,6 +4253,36 @@ void LLPipeline::postSort(LLCamera &camera)
             {
                 switch (pass_type)
                 {
+                case LLRenderPass::PASS_SIMPLE:
+                case LLRenderPass::PASS_FULLBRIGHT:
+                case LLRenderPass::PASS_SHINY:
+                case LLRenderPass::PASS_BUMP:
+                case LLRenderPass::PASS_FULLBRIGHT_SHINY:
+                case LLRenderPass::PASS_MATERIAL:
+                case LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE:
+                case LLRenderPass::PASS_SPECMAP:
+                case LLRenderPass::PASS_SPECMAP_EMISSIVE:
+                case LLRenderPass::PASS_NORMMAP:
+                case LLRenderPass::PASS_NORMMAP_EMISSIVE:
+                case LLRenderPass::PASS_NORMSPEC:
+                case LLRenderPass::PASS_NORMSPEC_EMISSIVE:
+                    out_pass = LLRenderPass::PASS_SIMPLE;
+                    break;
+                case LLRenderPass::PASS_SIMPLE_RIGGED:
+                case LLRenderPass::PASS_FULLBRIGHT_RIGGED:
+                case LLRenderPass::PASS_SHINY_RIGGED:
+                case LLRenderPass::PASS_BUMP_RIGGED:
+                case LLRenderPass::PASS_FULLBRIGHT_SHINY_RIGGED:
+                case LLRenderPass::PASS_MATERIAL_RIGGED:
+                case LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE_RIGGED:
+                case LLRenderPass::PASS_SPECMAP_RIGGED:
+                case LLRenderPass::PASS_SPECMAP_EMISSIVE_RIGGED:
+                case LLRenderPass::PASS_NORMMAP_RIGGED:
+                case LLRenderPass::PASS_NORMMAP_EMISSIVE_RIGGED:
+                case LLRenderPass::PASS_NORMSPEC_RIGGED:
+                case LLRenderPass::PASS_NORMSPEC_EMISSIVE_RIGGED:
+                    out_pass = LLRenderPass::PASS_SIMPLE_RIGGED;
+                    break;
                 case LLRenderPass::PASS_NORMSPEC_MASK:
                 case LLRenderPass::PASS_MATERIAL_ALPHA_MASK:
                 case LLRenderPass::PASS_SPECMAP_MASK:
@@ -8106,20 +8168,60 @@ void LLPipeline::renderAlphaObjects(bool rigged)
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
 
-    int active_shader = 0; // 0 = none, 1 = standard mask, 2 = GLTF blend
+    struct ShadowAlphaKey
+    {
+        U8 is_gltf;
+        uintptr_t avatar;
+        uintptr_t skin;
+        uintptr_t tex;
+        uintptr_t vb;
+        uintptr_t mat;
+        U32 offset;
+        LLDrawInfo* info;
+    };
+    static std::vector<ShadowAlphaKey> sShadowAlphaKeys;
+    sShadowAlphaKeys.clear();
+
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
         LLDrawInfo* pparams = *i;
         LLCullResult::increment_iterator(i, end);
 
-        if (rigged != (pparams->mAvatar != nullptr))
+        if (!pparams || !pparams->mCount || rigged != (pparams->mAvatar != nullptr))
         {
-            // Pool contains both rigged and non-rigged DrawInfos. Only draw
-            // the objects we're interested in in this pass.
             continue;
         }
+        const U8 is_gltf = pparams->mGLTFMaterial.notNull() ? 1u : 0u;
+        sShadowAlphaKeys.push_back({
+            is_gltf,
+            reinterpret_cast<uintptr_t>(pparams->mAvatar.get()),
+            reinterpret_cast<uintptr_t>(pparams->mSkinInfo.get()),
+            is_gltf ? reinterpret_cast<uintptr_t>(pparams->mGLTFMaterial.get()) : reinterpret_cast<uintptr_t>(pparams->mTexture.get()),
+            reinterpret_cast<uintptr_t>(pparams->mVertexBuffer.get()),
+            reinterpret_cast<uintptr_t>(pparams->mModelMatrix),
+            pparams->mOffset,
+            pparams
+        });
+    }
 
-        const bool is_gltf = pparams->mGLTFMaterial.notNull();
+    if (sShadowAlphaKeys.size() > 1)
+    {
+        std::sort(sShadowAlphaKeys.begin(), sShadowAlphaKeys.end(), [](const ShadowAlphaKey& a, const ShadowAlphaKey& b) {
+            if (a.is_gltf != b.is_gltf) return a.is_gltf < b.is_gltf;
+            if (a.avatar != b.avatar) return a.avatar < b.avatar;
+            if (a.skin != b.skin) return a.skin < b.skin;
+            if (a.tex != b.tex) return a.tex < b.tex;
+            if (a.vb != b.vb) return a.vb < b.vb;
+            if (a.mat != b.mat) return a.mat < b.mat;
+            return a.offset < b.offset;
+        });
+    }
+
+    int active_shader = 0; // 0 = none, 1 = standard mask, 2 = GLTF blend
+    for (const ShadowAlphaKey& key : sShadowAlphaKeys)
+    {
+        LLDrawInfo* pparams = key.info;
+        const bool is_gltf = key.is_gltf != 0u;
         const int want_shader = is_gltf ? 2 : 1;
         if (active_shader != want_shader)
         {
@@ -11769,26 +11871,30 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             //   Cascades 1/2/3: per-cascade distance thresholds + max ONE far cascade updated per frame
             //   while walking so Cascades 1+2+3 never collide in a single frame and cause microstutters.
             //   Cube snapshot: 1 cascade covers probe draw distance
+            static U32 sLastFarCascadeFrame = 0;
             bool updated_far_cascade_this_frame = false;
             const F32 cascade_dist_sq[4] = { 0.f, 16.f, 144.f, 900.f }; // 0m, 4m, 12m, 30m
+            const F32 cascade_rot_sq[4]  = { 0.f, 0.f, 0.30f, 0.45f };  // ~32 deg (C2), ~40 deg (C3) matching widened frustum pad
             for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
             if (!gCubeSnapshot && j > 1 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
             {
                 const F32 moved_sq = dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]);
                 const bool teleport_jump = (moved_sq > 4096.f); // > 64m instant jump
-                const bool needs_move_refresh = (moved_sq > cascade_dist_sq[j])
-                    || (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > 0.15f);
+                const bool pos_refresh = (moved_sq > cascade_dist_sq[j]);
+                const bool rot_refresh = (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > cascade_rot_sq[j])
+                    && ((gFrameCount - sLastFarCascadeFrame) >= 3u);
                 const bool scheduled_slot =
                     (j == 2 && (gFrameCount & 7u) == 2u)
                     || (j == 3 && (gFrameCount & 15u) == 6u);
-                const bool should_update = teleport_jump || (!updated_far_cascade_this_frame && (needs_move_refresh || scheduled_slot));
+                const bool should_update = teleport_jump || (!updated_far_cascade_this_frame && (pos_refresh || rot_refresh || scheduled_slot));
                 if (!should_update)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
                     continue;
                 }
                 updated_far_cascade_this_frame = true;
+                sLastFarCascadeFrame = gFrameCount;
             }
             if (!gCubeSnapshot)
             {
@@ -11827,10 +11933,11 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             LLVector3 min, max;
 
             //construct 8 corners of split frustum section
+            const F32 lateral_pad = (j >= 2 && !gCubeSnapshot) ? 0.16f : 0.05f;
             for (U32 i = 0; i < 4; i++)
             {
                 LLVector3 delta = frust[i+4]-eye;
-                delta += (frust[i+4]-frust[(i+2)%4+4])*0.05f;
+                delta += (frust[i+4]-frust[(i+2)%4+4])*lateral_pad;
                 delta.normVec();
                 F32 dp = delta*pn;
                 frust[i] = eye + (delta*dist[j]*0.75f)/dp;

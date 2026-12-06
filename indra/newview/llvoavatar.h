@@ -757,6 +757,17 @@ private:
     //--------------------------------------------------------------------
 public:
     virtual bool isImpostor();
+    inline bool isImpostorCached()
+    {
+        if (mImpostorCacheFrame != gFrameCount)
+        {
+            mImpostorCacheValue = isImpostor();
+            mImpostorCacheFrame = gFrameCount;
+        }
+        return mImpostorCacheValue;
+    }
+    U32         mImpostorCacheFrame = 0xFFFFFFFFu;
+    bool        mImpostorCacheValue = false;
     bool        shouldImpostor(const F32 rank_factor = 1.0);
     bool        needsImpostorUpdate() const;
     const LLVector3& getImpostorOffset() const;

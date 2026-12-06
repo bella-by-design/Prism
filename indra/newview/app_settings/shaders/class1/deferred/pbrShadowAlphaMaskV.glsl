@@ -54,8 +54,7 @@ void main()
 #if defined(HAS_SKIN)
     vec4 pre_pos = vec4(position.xyz, 1.0);
     mat4 mat = getObjectSkinnedTransform();
-    mat = modelview_matrix * mat;
-    vec4 pos = mat * pre_pos;
+    vec4 pos = modelview_matrix * (mat * pre_pos);
     pos = projection_matrix * pos;
 #else
     vec4 pre_pos = vec4(position.xyz, 1.0);

@@ -70,11 +70,9 @@ void main()
 #ifdef HAS_SKIN
     mat4 mat = getObjectSkinnedTransform();
 
-    mat = modelview_matrix * mat;
-
-    vec3 pos = (mat*vec4(position.xyz,1.0)).xyz;
+    vec3 pos = (modelview_matrix * (mat * vec4(position.xyz, 1.0))).xyz;
     vary_position = pos;
-    gl_Position = projection_matrix*vec4(pos,1.0);
+    gl_Position = projection_matrix * vec4(pos, 1.0);
 
 #else
     vary_position = (modelview_matrix*vec4(position.xyz, 1.0)).xyz;
@@ -88,8 +86,10 @@ void main()
     emissive_texcoord = texture_transform(texcoord0, texture_emissive_transform, texture_matrix0);
 
 #ifdef HAS_SKIN
-    vec3 n = (mat*vec4(normal.xyz+position.xyz,1.0)).xyz-pos.xyz;
-    vec3 t = (mat*vec4(tangent.xyz+position.xyz,1.0)).xyz-pos.xyz;
+    mat3 mv3 = mat3(modelview_matrix);
+    mat3 skin3 = mat3(mat);
+    vec3 n = mv3 * (skin3 * normal.xyz);
+    vec3 t = mv3 * (skin3 * tangent.xyz);
 #else //HAS_SKIN
     vec3 n = normal_matrix * normal;
     vec3 t = normal_matrix * tangent.xyz;

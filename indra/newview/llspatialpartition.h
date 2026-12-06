@@ -307,6 +307,7 @@ public:
     void destroyGLState(bool keep_occlusion = false);
 
     void updateDistance(LLCamera& camera);
+    void updateAlphaDepth(LLCamera& camera);
     F32 getUpdateUrgency() const;
     bool changeLOD();
     void rebuildGeom();

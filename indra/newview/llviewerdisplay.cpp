@@ -294,8 +294,7 @@ namespace
         {
             return 1;
         }
-        LLTextureFetch* fetcher = LLAppViewer::getTextureFetch();
-        return (fetcher && fetcher->getNumRequests() > 96) ? 1 : 0;
+        return 0;
     }
 }
 

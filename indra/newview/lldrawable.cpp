@@ -1591,8 +1591,8 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
                 LLVOAvatar* avatarp = (LLVOAvatar*) objparent;
                 if (avatarp->isVisible())
                 {
-                    impostor = objparent->isAvatar() && !LLPipeline::sImpostorRender && ((LLVOAvatar*) objparent)->isImpostor();
-                    loaded   = objparent->isAvatar() && ((LLVOAvatar*) objparent)->isFullyLoaded();
+                    impostor = !LLPipeline::sImpostorRender && avatarp->isImpostorCached();
+                    loaded   = avatarp->isFullyLoaded();
                 }
                 else
                 {
@@ -1651,11 +1651,39 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
                 }
             }
         }
-        else if (mOctree->getChildCount() == 0
-                 && (LLPipeline::sShadowRender || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD))
+        else if (LLPipeline::sShadowRender || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD)
+        {
+            // Shadow/non-world markNotCulled never accesses camera; skip transformCamera()
+            // and virtual OctreeTraveler recursion completely.
+            if (mOctree->getChildCount() == 0)
+            {
+                group->setVisible();
+                gPipeline.markNotCulled(group, camera_in);
+            }
+            else
+            {
+                const OctreeNode* stack[64];
+                int sp = 0;
+                stack[sp++] = mOctree;
+                while (sp > 0)
+                {
+                    const OctreeNode* node = stack[--sp];
+                    LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                    ng->setVisible();
+                    gPipeline.markNotCulled(ng, camera_in);
+                    const S32 child_count = node->getChildCount();
+                    for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                    {
+                        stack[sp++] = node->getChild(ci);
+                    }
+                }
+            }
+        }
+        else if (mOctree->getChildCount() == 0)
         {
             group->setVisible();
-            gPipeline.markNotCulled(group, camera_in);
+            LLCamera trans_camera = transformCamera(camera_in);
+            gPipeline.markNotCulled(group, trans_camera);
         }
         else
         {

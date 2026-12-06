@@ -74,13 +74,11 @@ void main()
 #ifdef HAS_SKIN
     mat4 mat = getObjectSkinnedTransform();
 
-    mat = modelview_matrix * mat;
-
-    vec3 pos = (mat*vec4(position.xyz,1.0)).xyz;
+    vec3 pos = (modelview_matrix * (mat * vec4(position.xyz, 1.0))).xyz;
 
     vary_position = pos;
 
-    gl_Position = projection_matrix*vec4(pos,1.0);
+    gl_Position = projection_matrix * vec4(pos, 1.0);
 
 #else
     //transform vertex
@@ -99,9 +97,11 @@ void main()
 #endif
 
 #ifdef HAS_SKIN
-    vec3 n = normalize((mat*vec4(normal.xyz+position.xyz,1.0)).xyz-pos.xyz);
+    mat3 mv3 = mat3(modelview_matrix);
+    mat3 skin3 = mat3(mat);
+    vec3 n = normalize(mv3 * (skin3 * normal.xyz));
 #ifdef HAS_NORMAL_MAP
-    vec3 t = normalize((mat*vec4(tangent.xyz+position.xyz,1.0)).xyz-pos.xyz);
+    vec3 t = normalize(mv3 * (skin3 * tangent.xyz));
 
     vary_tangent = t;
     vary_sign = tangent.w;

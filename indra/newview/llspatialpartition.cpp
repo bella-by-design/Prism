@@ -643,6 +643,36 @@ void LLSpatialGroup::updateDistance(LLCamera &camera)
     }
 }
 
+void LLSpatialGroup::updateAlphaDepth(LLCamera &camera)
+{
+    if (gShiftFrame || isEmpty() || mDrawMap.empty())
+    {
+        return;
+    }
+
+    if (mDrawMap.find(LLRenderPass::PASS_ALPHA) == mDrawMap.end())
+    {
+        return;
+    }
+
+    LLVector4a origin;
+    origin.load3(camera.getOrigin().mV);
+
+    LLVector4a v;
+    v.setSub(mObjectBounds[0], origin);
+
+    const LLVector3& at = camera.getAtAxis();
+    LLVector4a ata;
+    ata.load3(at.mV);
+
+    LLVector4a t = ata;
+    t.mul(0.25f);
+    t.mul(mObjectBounds[1]);
+    v.sub(t);
+
+    mDepth = v.dot3(ata).getF32();
+}
+
 F32 LLSpatialPartition::calcDistance(LLSpatialGroup* group, LLCamera& camera)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_SPATIAL;

@@ -39,9 +39,7 @@ void main()
     //transform vertex
     mat4 mat = getObjectSkinnedTransform();
 
-    mat = modelview_matrix * mat;
-
-    vec4 pos = mat * vec4(position.xyz, 1.0);
+    vec4 pos = modelview_matrix * (mat * vec4(position.xyz, 1.0));
     gl_Position = projection_matrix * pos;
 
     vary_texcoord0 = (texture_matrix0 * vec4(texcoord0,0,1)).xy;

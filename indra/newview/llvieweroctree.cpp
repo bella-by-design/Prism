@@ -1236,12 +1236,26 @@ void LLOcclusionCullingGroup::doOcclusion(LLCamera* camera, const LLVector4a* sh
                         sLastOccCamFrame[cam_id] = gFrameCount;
                     }
 
-                    if (!sOccCamMoved[cam_id] && !isOcclusionState(DISCARD_QUERY) && mOcclusionIssued[cam_id] != 0)
+                    if (!isOcclusionState(DISCARD_QUERY) && mOcclusionIssued[cam_id] != 0)
                     {
-                        const U32 min_interval = isOcclusionState(OCCLUDED) ? 2u : 6u;
-                        if ((gFrameCount - mOcclusionIssued[cam_id]) < min_interval)
+                        const bool occluded = isOcclusionState(OCCLUDED);
+                        if (sOccCamMoved[cam_id])
                         {
-                            return;
+                            // Re-test OCCLUDED groups immediately while moving/turning (zero pop-in),
+                            // but keep already-VISIBLE groups throttled to every 4 frames so camera
+                            // movement does not trigger a 6x occlusion-query storm.
+                            if (!occluded && (gFrameCount - mOcclusionIssued[cam_id]) < 4u)
+                            {
+                                return;
+                            }
+                        }
+                        else
+                        {
+                            const U32 min_interval = occluded ? 2u : 6u;
+                            if ((gFrameCount - mOcclusionIssued[cam_id]) < min_interval)
+                            {
+                                return;
+                            }
                         }
                     }
                 }

@@ -813,8 +813,17 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
             U32 offset;
             LLDrawInfo* info;
         };
+        struct RiggedKey
+        {
+            uintptr_t avatar;
+            uintptr_t skin;
+            uintptr_t vb;
+            uintptr_t mat;
+            U32 offset;
+            LLDrawInfo* info;
+        };
         static std::vector<UntexKey> sStaticKeys;
-        static std::vector<LLDrawInfo*> sRiggedMerged;
+        static std::vector<RiggedKey> sRiggedKeys;
 
         if (!rigged)
         {
@@ -940,7 +949,7 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
             return;
         }
 
-        sRiggedMerged.clear();
+        sRiggedKeys.clear();
         for (size_t t = 0; t < num_types; ++t)
         {
             const U32 pass_type = types[t] + 1;
@@ -952,24 +961,31 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
                 LLCullResult::increment_iterator(i, end);
                 if (info && info->mCount && info->mVertexBuffer)
                 {
-                    sRiggedMerged.push_back(info);
+                    sRiggedKeys.push_back({
+                        reinterpret_cast<uintptr_t>(info->mAvatar.get()),
+                        reinterpret_cast<uintptr_t>(info->mSkinInfo.get()),
+                        reinterpret_cast<uintptr_t>(info->mVertexBuffer.get()),
+                        reinterpret_cast<uintptr_t>(info->mModelMatrix),
+                        info->mOffset,
+                        info
+                    });
                 }
             }
         }
 
-        if (sRiggedMerged.empty())
+        if (sRiggedKeys.empty())
         {
             return;
         }
 
-        if (sRiggedMerged.size() > 1)
+        if (sRiggedKeys.size() > 1)
         {
-            std::sort(sRiggedMerged.begin(), sRiggedMerged.end(), [](const LLDrawInfo* a, const LLDrawInfo* b) {
-                if (a->mAvatar != b->mAvatar) return a->mAvatar < b->mAvatar;
-                if (a->mSkinInfo != b->mSkinInfo) return a->mSkinInfo < b->mSkinInfo;
-                if (a->mVertexBuffer.get() != b->mVertexBuffer.get()) return a->mVertexBuffer.get() < b->mVertexBuffer.get();
-                if (a->mModelMatrix != b->mModelMatrix) return a->mModelMatrix < b->mModelMatrix;
-                return a->mOffset < b->mOffset;
+            std::sort(sRiggedKeys.begin(), sRiggedKeys.end(), [](const RiggedKey& a, const RiggedKey& b) {
+                if (a.avatar != b.avatar) return a.avatar < b.avatar;
+                if (a.skin != b.skin) return a.skin < b.skin;
+                if (a.vb != b.vb) return a.vb < b.vb;
+                if (a.mat != b.mat) return a.mat < b.mat;
+                return a.offset < b.offset;
             });
         }
 
@@ -984,25 +1000,25 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
         U64 lastMeshId = 0;
         bool skipLastSkin = false;
 
-        const size_t n = sRiggedMerged.size();
+        const size_t n = sRiggedKeys.size();
         for (size_t idx = 0; idx < n; )
         {
 #if defined(_MSC_VER)
             if (idx + 2 < n)
             {
-                LLDrawInfo* pf = sRiggedMerged[idx + 2];
-                _mm_prefetch(reinterpret_cast<const char*>(pf), _MM_HINT_T0);
-                _mm_prefetch(reinterpret_cast<const char*>(pf->mVertexBuffer.get()), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(sRiggedKeys[idx + 2].info), _MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(sRiggedKeys[idx + 2].vb), _MM_HINT_T0);
             }
 #endif
-            LLDrawInfo* first = sRiggedMerged[idx++];
+            const RiggedKey& k0 = sRiggedKeys[idx++];
+            LLDrawInfo* first = k0.info;
             if (!uploadMatrixPalette(first->mAvatar, first->mSkinInfo, lastAvatar, lastMeshId, skipLastSkin))
             {
                 continue;
             }
 
-            LLVertexBuffer* vb = first->mVertexBuffer.get();
-            const LLMatrix4* model_mat = first->mModelMatrix;
+            LLVertexBuffer* vb = reinterpret_cast<LLVertexBuffer*>(k0.vb);
+            const LLMatrix4* model_mat = reinterpret_cast<const LLMatrix4*>(k0.mat);
 
             if (!matrices_synced || model_mat != gGLLastMatrix)
             {
@@ -1028,15 +1044,16 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
 
             while (idx < n && batch_n < MAX_MULTI_DRAW)
             {
-                LLDrawInfo* next = sRiggedMerged[idx];
-                if (next->mVertexBuffer.get() != vb
-                    || next->mModelMatrix != model_mat
-                    || next->mAvatar != first->mAvatar
-                    || next->mSkinInfo != first->mSkinInfo)
+                const RiggedKey& kn = sRiggedKeys[idx];
+                if (kn.vb != k0.vb
+                    || kn.mat != k0.mat
+                    || kn.avatar != k0.avatar
+                    || kn.skin != k0.skin)
                 {
                     break;
                 }
                 ++idx;
+                LLDrawInfo* next = kn.info;
                 if (next->mOffset == last_end_idx)
                 {
                     counts[batch_n - 1] += static_cast<GLsizei>(next->mCount);

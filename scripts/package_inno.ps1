@@ -44,10 +44,9 @@ if (-not $iscc) {
 
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
-Write-Host "[1/4] Syncing modified deferred/avatar shaders and Release SDL3.dll into $nv..."
-Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\aoUtil.glsl" "$nv\app_settings\shaders\class1\deferred\aoUtil.glsl" -Force
-Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\blurLightF.glsl" "$nv\app_settings\shaders\class1\deferred\blurLightF.glsl" -Force
-Copy-Item "$repo\indra\newview\app_settings\shaders\class1\avatar\objectSkinV.glsl" "$nv\app_settings\shaders\class1\avatar\objectSkinV.glsl" -Force
+Write-Host "[1/4] Syncing class1 deferred/avatar shaders and Release SDL3.dll into $nv..."
+Copy-Item "$repo\indra\newview\app_settings\shaders\class1\deferred\*.glsl" "$nv\app_settings\shaders\class1\deferred\" -Force
+Copy-Item "$repo\indra\newview\app_settings\shaders\class1\avatar\*.glsl" "$nv\app_settings\shaders\class1\avatar\" -Force
 $relSdl = Join-Path $build "packages\lib\release\SDL3.dll"
 if (Test-Path $relSdl) {
     Copy-Item $relSdl (Join-Path $nv "SDL3.dll") -Force
@@ -94,8 +93,8 @@ if (Test-Path $zipPath) {
     $inner = Get-ChildItem $stage -Directory | Select-Object -First 1
     $targetDir = if ($inner -and (Test-Path (Join-Path $inner.FullName "firestorm-bin.exe"))) { $inner.FullName } else { $stage }
     Copy-Item "$nv\firestorm-bin.exe" "$targetDir\firestorm-bin.exe" -Force
-    Copy-Item "$nv\app_settings\shaders\class1\deferred\aoUtil.glsl" "$targetDir\app_settings\shaders\class1\deferred\aoUtil.glsl" -Force
-    Copy-Item "$nv\app_settings\shaders\class1\deferred\blurLightF.glsl" "$targetDir\app_settings\shaders\class1\deferred\blurLightF.glsl" -Force
+    Copy-Item "$nv\app_settings\shaders\class1\deferred\*.glsl" "$targetDir\app_settings\shaders\class1\deferred\" -Force
+    Copy-Item "$nv\app_settings\shaders\class1\avatar\*.glsl" "$targetDir\app_settings\shaders\class1\avatar\" -Force
     Remove-Item $zipPath -Force
 } else {
     robocopy $nv $stage /E /XD CMakeFiles /XF *.obj *.pdb *.nsi *.lib *.exp *.ilk *.log *.tlog *.idb *.recipe *Setup*.exe cmake_* CMakeLists.txt CTestTestfile.cmake Makefile *.cmake *.vcxproj* *.filters *.rule | Out-Null

@@ -10612,9 +10612,15 @@ void LLPipeline::doWaterHaze()
 
 void LLPipeline::doWaterExclusionMask()
 {
-    static bool sMaskClearedEmpty = false;
+    static U32 sClearedMaskTex = 0;
+    static U32 sClearedMaskW = 0;
+    static U32 sClearedMaskH = 0;
+    const U32 cur_tex = mWaterExclusionMask.getTexture();
+    const U32 cur_w = mWaterExclusionMask.getWidth();
+    const U32 cur_h = mWaterExclusionMask.getHeight();
+
     const bool has_exclusions = (mWaterExclusionPool && (beginRenderMap(LLRenderPass::PASS_INVISIBLE) != endRenderMap(LLRenderPass::PASS_INVISIBLE)));
-    if (!has_exclusions && sMaskClearedEmpty)
+    if (!has_exclusions && cur_tex != 0 && cur_tex == sClearedMaskTex && cur_w == sClearedMaskW && cur_h == sClearedMaskH)
     {
         return;
     }
@@ -10625,11 +10631,13 @@ void LLPipeline::doWaterExclusionMask()
     if (has_exclusions)
     {
         mWaterExclusionPool->render();
-        sMaskClearedEmpty = false;
+        sClearedMaskTex = 0;
     }
     else
     {
-        sMaskClearedEmpty = true;
+        sClearedMaskTex = cur_tex;
+        sClearedMaskW = cur_w;
+        sClearedMaskH = cur_h;
     }
 
     mWaterExclusionMask.flush();

@@ -2,7 +2,7 @@
 ; Per-user zero-UAC install with silent auto-update support.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.4"
+  #define AppVersion "1.0.5"
 #endif
 #ifndef AppFullVersion
   #define AppFullVersion "0.1.0.83384"

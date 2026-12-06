@@ -2,6 +2,13 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.0.5] - 2026-12-06
+
+### Fixed
+- **EEP & Sky Lighting Updates (Reflection Probe Deadlock)**: Moved the amortized reflection probe update schedule from even slot `(gFrameCount & 15u) == 10u` to odd slot `11u` and removed the even-frame parity deadlock in `LLReflectionMapManager::doProbeUpdate()` (also exempting `mDefaultProbe` from the `>20ms` frame-time defer), ensuring global sky/EEP IBL irradiance updates reliably when changing environments (`llreflectionmapmanager.cpp`).
+- **Missing Default Sim Water After Resize / Settings Changes**: Keyed the empty-clear cache in `LLPipeline::doWaterExclusionMask()` on `(getTexture(), getWidth(), getHeight())` instead of a bare `static bool`, preventing `mWaterExclusionMask` from staying zeroed (hiding all default sim water) after FBO reallocation, window resize, fullscreen toggles, or graphics setting changes (`pipeline.cpp`).
+- **Release Packaging (`VCRUNTIME140D.dll` Fix)**: Enforced copying the Release `SDL3.dll` from `packages/lib/release/` in `scripts/package_inno.ps1` so end-user machines never hit a missing Debug CRT error on launch.
+
 ## [1.0.4] - 2026-12-05
 
 ### Fixed

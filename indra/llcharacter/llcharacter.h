@@ -155,7 +155,7 @@ public:
 
     // periodic update function, steps the motion controller
     enum e_update_t { NORMAL_UPDATE, HIDDEN_UPDATE, FORCE_UPDATE };
-    void updateMotions(e_update_t update_type);
+    bool updateMotions(e_update_t update_type, bool defer_blend = false);
 
     LLAnimPauseRequest requestPause();
     bool areAnimationsPaused() const { return mMotionController.isPaused(); }
@@ -183,11 +183,11 @@ public:
 
     virtual S32 getCollisionVolumeID(std::string &name) { return -1; }
 
-    void setAnimationData(std::string name, void *data);
+    void setAnimationData(const std::string& name, void *data);
 
-    void *getAnimationData(std::string name);
+    void *getAnimationData(const std::string& name);
 
-    void removeAnimationData(std::string name);
+    void removeAnimationData(const std::string& name);
 
     void addVisualParam(LLVisualParam *param);
     void addSharedVisualParam(LLVisualParam *param);

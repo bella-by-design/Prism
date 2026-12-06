@@ -815,12 +815,63 @@ void LLMotionController::updateLoadingMotions()
 // call updateMotion() or updateMotionsMinimal() every frame
 //-----------------------------------------------------------------------------
 
+void LLMotionController::preEvaluateKeyframesParallel()
+{
+    mHasPreEvalTime = false;
+    if (mPaused || mTimeStep != 0.f || mActiveMotions.empty())
+    {
+        return;
+    }
+
+    const F32 cur_time = mTimer.getElapsedTimeF32();
+    const F32 delta_time = cur_time - mPrevTimerElapsed;
+    const F32 next_anim_time = mAnimTime + delta_time * mTimeFactor * mUpdateFactor;
+
+    mPreEvalCurTime = cur_time;
+    mPreEvalNextAnimTime = next_anim_time;
+    mHasPreEvalTime = true;
+
+    for (LLMotion* motionp : mActiveMotions)
+    {
+        if (!motionp || !motionp->isKeyframeMotion())
+        {
+            continue;
+        }
+        if (motionp->isStopped() && next_anim_time > motionp->getStopTime() + motionp->getEaseOutDuration())
+        {
+            if (mAnimTime <= motionp->getStopTime())
+            {
+                motionp->preEvaluateKeyframes(motionp->getStopTime() - motionp->mActivationTimestamp);
+            }
+            continue;
+        }
+        if (next_anim_time >= motionp->mActivationTimestamp)
+        {
+            motionp->preEvaluateKeyframes(next_anim_time - motionp->mActivationTimestamp);
+        }
+        else
+        {
+            motionp->preEvaluateKeyframes(0.f);
+        }
+    }
+}
+
+void LLMotionController::finishDeferredBlend()
+{
+    if (mHasDeferredBlend)
+    {
+        mHasDeferredBlend = false;
+        mPoseBlender.blendAndApply();
+    }
+}
+
 //-----------------------------------------------------------------------------
 // updateMotion()
 //-----------------------------------------------------------------------------
-void LLMotionController::updateMotions(bool force_update)
+bool LLMotionController::updateMotions(bool force_update, bool defer_blend)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
+    mHasDeferredBlend = false;
     // SL-763: "Distant animated objects run at super fast speed"
     // The use_quantum optimization or possibly the associated code in setTimeStamp()
     // does not work as implemented.
@@ -828,7 +879,9 @@ void LLMotionController::updateMotions(bool force_update)
     bool use_quantum = (mTimeStep != 0.f);
 
     // Always update mPrevTimerElapsed
-    F32 cur_time = mTimer.getElapsedTimeF32();
+    const bool use_preeval_time = (mHasPreEvalTime && !mPaused && !use_quantum);
+    mHasPreEvalTime = false;
+    F32 cur_time = use_preeval_time ? mPreEvalCurTime : mTimer.getElapsedTimeF32();
     F32 delta_time = cur_time - mPrevTimerElapsed;
     mPrevTimerElapsed = cur_time;
     mLastTime = mAnimTime;
@@ -841,7 +894,7 @@ void LLMotionController::updateMotions(bool force_update)
     {
         // <FS:Ansariel> Fix impostered animation speed based on a fix by Henri Beauchamp
         //F32 update_time = mAnimTime + delta_time * mTimeFactor;
-        F32 update_time = mAnimTime + delta_time * mTimeFactor * mUpdateFactor;
+        F32 update_time = use_preeval_time ? mPreEvalNextAnimTime : (mAnimTime + delta_time * mTimeFactor * mUpdateFactor);
         // </FS:Ansariel>
         if (use_quantum)
         {
@@ -861,7 +914,7 @@ void LLMotionController::updateMotions(bool force_update)
 
                 updateLoadingMotions();
 
-                return;
+                return false;
             }
 
             // is calculating a new keyframe pose, make sure the last one gets applied
@@ -900,6 +953,10 @@ void LLMotionController::updateMotions(bool force_update)
         {
             mPoseBlender.blendAndCache(true);
         }
+        else if (defer_blend)
+        {
+            mHasDeferredBlend = true;
+        }
         else
         {
             mPoseBlender.blendAndApply();
@@ -907,6 +964,7 @@ void LLMotionController::updateMotions(bool force_update)
     }
 
     mHasRunOnce = true;
+    return mHasDeferredBlend;
 //  LL_INFOS() << "Motion controller time " << motionTimer.getElapsedTimeF32() << LL_ENDL;
 }
 

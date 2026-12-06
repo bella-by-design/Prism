@@ -50,20 +50,10 @@
          follows="left|top"
          top_pad="6"
          left="10"
-         width="290"
+         width="340"
          height="20"
          name="checkMiscRLVa"
-         label="Allow Remote Scripted Viewer Controls  (RLVa)"/>
-        <text
-         layout="topleft"
-         follows="left|top"
-         left_pad="5"
-         height="16"
-         width="150"
-         name="textMiscRLVaRestart"
-         text_color="White_25">
-            (requires restart)
-        </text>
+         label="Allow Remote Scripted Viewer Controls (RLVa)"/>
         <check_box
          top_pad="3"
          left="10"

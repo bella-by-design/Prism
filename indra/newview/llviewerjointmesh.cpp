@@ -235,7 +235,7 @@ U32 LLViewerJointMesh::drawShape( F32 pixelArea, bool first_pass, bool is_dummy)
     //----------------------------------------------------------------
     llassert( !(mTexture.notNull() && mLayerSet) );  // mutually exclusive
 
-    LLViewerTexLayerSet *layerset = dynamic_cast<LLViewerTexLayerSet*>(mLayerSet);
+    LLViewerTexLayerSet *layerset = static_cast<LLViewerTexLayerSet*>(mLayerSet);
     if (mTestImageName)
     {
         gGL.getTexUnit(diffuse_channel)->bindManual(LLTexUnit::TT_TEXTURE, mTestImageName);
@@ -253,20 +253,20 @@ U32 LLViewerJointMesh::drawShape( F32 pixelArea, bool first_pass, bool is_dummy)
     {
         if( layerset->hasComposite() )
         {
-            gGL.getTexUnit(diffuse_channel)->bind(layerset->getViewerComposite());
+            gGL.getTexUnit(diffuse_channel)->bindFast(layerset->getViewerComposite());
         }
         else
         {
-            gGL.getTexUnit(diffuse_channel)->bind(LLViewerTextureManager::getFetchedTexture(IMG_DEFAULT));
+            gGL.getTexUnit(diffuse_channel)->bindFast(LLViewerTextureManager::getFetchedTexture(IMG_DEFAULT));
         }
     }
     else if ( !is_dummy && mTexture.notNull() )
     {
-        gGL.getTexUnit(diffuse_channel)->bind(mTexture);
+        gGL.getTexUnit(diffuse_channel)->bindFast(mTexture);
     }
     else
     {
-        gGL.getTexUnit(diffuse_channel)->bind(LLViewerTextureManager::getFetchedTexture(IMG_DEFAULT));
+        gGL.getTexUnit(diffuse_channel)->bindFast(LLViewerTextureManager::getFetchedTexture(IMG_DEFAULT));
     }
 
     U32 start = mMesh->mFaceVertexOffset;

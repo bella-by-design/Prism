@@ -466,6 +466,7 @@ public:
     virtual void updateSpatialExtents();
     virtual void updateBinRadius();
     virtual void setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* results = NULL, bool for_select = false);
+    void         setVisibleBridge(LLCamera& camera_in, bool avatar_verified);
     virtual void updateDistance(LLCamera& camera_in, bool force_update);
     virtual void makeActive();
     virtual void move(LLDrawable *drawablep, LLSpatialGroup *curp, bool immediate = false);

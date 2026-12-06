@@ -174,12 +174,7 @@ bool RlvSettings::onChangedSettingBOOL(const LLSD& sdValue, bool* pfSetting)
 
 void RlvSettings::onChangedSettingMain(const LLSD& sdValue)
 {
-    LLStringUtil::format_map_t args;
-    args["[STATE]"] = LLTrans::getString( (sdValue.asBoolean()) ? "RLVaToggleEnabled" : "RLVaToggleDisabled");
-
-    // As long as RLVa hasn't been enabled but >can< be enabled all toggles are instant (everything else will require a restart)
-    bool fQuickToggle = (!RlvHandler::isEnabled()) && (RlvHandler::canEnable());
-    LLNotificationsUtil::add("GenericAlert", LLSD().with("MESSAGE", LLTrans::getString((fQuickToggle) ? "RLVaToggleMessageLogin" : "RLVaToggleMessageRestart", args)));
+    RlvHandler::setEnabled(sdValue.asBoolean());
 }
 
 void RlvSettings::initCompatibilityMode(std::string strCompatList)
@@ -810,15 +805,21 @@ bool rlvMenuMainToggleVisible(LLUICtrl* pMenuCtrl)
 // Checked: 2011-08-16 (RLVa-1.4.0b) | Added: RLVa-1.4.0b
 void rlvMenuToggleVisible()
 {
+    if (!gMenuBarView)
+        return;
+
     bool fTopLevel = rlvGetSetting(RlvSettingNames::TopLevelMenu, true);
     bool fRlvEnabled = rlv_handler_t::isEnabled();
 
     LLMenuGL* pRLVaMenuMain = gMenuBarView->findChildMenuByName("RLVa Main", false);
     LLMenuGL* pAdvancedMenu = gMenuBarView->findChildMenuByName("Advanced", false);
-    LLMenuGL* pRLVaMenuEmbed = pAdvancedMenu->findChildMenuByName("RLVa Embedded", false);
+    LLMenuGL* pRLVaMenuEmbed = (pAdvancedMenu) ? pAdvancedMenu->findChildMenuByName("RLVa Embedded", false) : nullptr;
 
     gMenuBarView->setItemVisible("RLVa Main", (fRlvEnabled) && (fTopLevel));
-    pAdvancedMenu->setItemVisible("RLVa Embedded", (fRlvEnabled) && (!fTopLevel));
+    if (pAdvancedMenu)
+    {
+        pAdvancedMenu->setItemVisible("RLVa Embedded", (fRlvEnabled) && (!fTopLevel));
+    }
 
     if ( (rlv_handler_t::isEnabled()) && (pRLVaMenuMain) && (pRLVaMenuEmbed) &&
          ( ((fTopLevel) && (1 == pRLVaMenuMain->getItemCount())) || ((!fTopLevel) && (1 == pRLVaMenuEmbed->getItemCount())) ) )

@@ -223,6 +223,8 @@
 #include "rlvactions.h"
 #include "rlveffects.h"
 #include "rlvhandler.h"
+#include "rlvlocks.h"
+#include "llprismautohide.h"
 // [/RLVa:KB]
 
 #if LL_WINDOWS
@@ -3328,26 +3330,43 @@ void LLViewerWindow::draw()
 
         // Draw all nested UI views.
         // No translation needed, this view is glued to 0,0
-        mRootView->draw();
-
-        if (LLView::sDebugRects)
         {
-            gToolTipView->drawStickyRect();
+            const F32 ui_alpha = PrismAutoHide::getUIRevealFactor();
+            const bool apply_fade = (ui_alpha < 0.999f);
+            if (apply_fade)
+            {
+                // Ensure static default_context is initialized at the base of sDrawContextStack
+                // before pushing a scoped LLViewDrawContext on top of it.
+                (void)LLViewDrawContext::getCurrentContext();
+            }
+            std::optional<LLViewDrawContext> prism_ui_ctx;
+            if (apply_fade)
+            {
+                prism_ui_ctx.emplace(ui_alpha);
+            }
+            mRootView->draw();
+
+            if (LLView::sDebugRects)
+            {
+                gToolTipView->drawStickyRect();
+            }
+
+            // Draw optional on-top-of-everyone view
+            LLUICtrl* top_ctrl = gFocusMgr.getTopCtrl();
+            if (top_ctrl && top_ctrl->getVisible())
+            {
+                S32 screen_x, screen_y;
+                top_ctrl->localPointToScreen(0, 0, &screen_x, &screen_y);
+
+                gGL.matrixMode(LLRender::MM_MODELVIEW);
+                LLUI::pushMatrix();
+                LLUI::translate( (F32) screen_x, (F32) screen_y);
+                top_ctrl->draw();
+                LLUI::popMatrix();
+            }
         }
 
-        // Draw optional on-top-of-everyone view
-        LLUICtrl* top_ctrl = gFocusMgr.getTopCtrl();
-        if (top_ctrl && top_ctrl->getVisible())
-        {
-            S32 screen_x, screen_y;
-            top_ctrl->localPointToScreen(0, 0, &screen_x, &screen_y);
-
-            gGL.matrixMode(LLRender::MM_MODELVIEW);
-            LLUI::pushMatrix();
-            LLUI::translate( (F32) screen_x, (F32) screen_y);
-            top_ctrl->draw();
-            LLUI::popMatrix();
-        }
+        PrismAutoHide::renderIndicator(this);
 
 
         if( gShowOverlayTitle && !mOverlayTitle.empty() )
@@ -4306,6 +4325,7 @@ void LLViewerWindow::updateUI()
     // only handle hover events when UI is enabled
     if (gPipeline.hasRenderDebugFeatureMask(LLPipeline::RENDER_DEBUG_FEATURE_UI))
     {
+        bool ui_handled_hover = false;
 
         if( mouse_captor )
         {
@@ -4314,6 +4334,7 @@ void LLViewerWindow::updateUI()
             S32 local_y;
             mouse_captor->screenPointToLocal( x, y, &local_x, &local_y );
             handled = mouse_captor->handleHover(local_x, local_y, mask);
+            ui_handled_hover = (captor_view != nullptr);
             if (LLView::sDebugMouseHandling)
             {
                 LL_INFOS() << "Hover handled by captor " << mouse_captor->getName() << LL_ENDL;
@@ -4356,6 +4377,8 @@ void LLViewerWindow::updateUI()
                 }
             }
 
+            ui_handled_hover = handled;
+
             if (!handled)
             {
                 LLTool *tool = LLToolMgr::getInstance()->getCurrentTool();
@@ -4366,6 +4389,8 @@ void LLViewerWindow::updateUI()
                 }
             }
         }
+
+        PrismAutoHide::update(this, ui_handled_hover, mMouseInWindow);
 
         // Show a new tool tip (or update one that is already shown)
         bool tool_tip_handled = false;
@@ -7804,6 +7829,457 @@ void LLViewerWindow::setUIVisibility(bool visible)
 bool LLViewerWindow::getUIVisibility()
 {
     return mUIVisible;
+}
+
+extern bool gSnapshot;
+
+namespace PrismAutoHide
+{
+    namespace
+    {
+        bool sAutoHidHUD = false;
+        bool sAutoHidUI = false;
+        bool sRevealed = true;
+        bool sHoveringTrigger = false;
+        F32 sRevealHoverTimer = 0.f;
+        F32 sHideGraceTimer = 0.f;
+        F32 sHUDReveal = 1.f;
+        F32 sUIReveal = 1.f;
+        LLFrameTimer sFrameTimer;
+        bool sTimerInitialized = false;
+
+        F32 easeOutCubic(F32 t)
+        {
+            t = llclamp(t, 0.f, 1.f);
+            F32 inv = 1.f - t;
+            return 1.f - (inv * inv * inv);
+        }
+
+        bool isPointInTriggerZone(S32 x, S32 y, S32 w, S32 h, S32 zone_mode, S32 zone_size)
+        {
+            if (w <= 0 || h <= 0)
+            {
+                return false;
+            }
+            const S32 z = llclamp(zone_size, 8, llmax(8, llmin(w, h) / 2));
+            switch (zone_mode)
+            {
+                case 0: return (x <= z) && (y >= h - z);       // Top-Left
+                case 1: return (x >= w - z) && (y >= h - z);   // Top-Right
+                case 2: return (x <= z) && (y <= z);           // Bottom-Left
+                case 3: return (x >= w - z) && (y <= z);       // Bottom-Right
+                case 4: return (y >= h - z);                   // Top Edge
+                case 5: return (y <= z);                       // Bottom Edge
+                case 6: return (x <= z);                       // Left Edge
+                case 7: return (x >= w - z);                   // Right Edge
+                default: return (x >= w - z) && (y <= z);
+            }
+        }
+
+        bool isChatFloater(const LLFloater* f)
+        {
+            if (!f) return false;
+            const std::string& name = f->getName();
+            return (name == "fs_nearby_chat"
+                || name == "nearby_chat"
+                || name == "fs_im_container"
+                || name == "im_container"
+                || name == "fs_impanel"
+                || name == "impanel"
+                || name == "im_floater"
+                || name == "conversations");
+        }
+
+        void restoreHiddenState(LLViewerWindow* window, bool restore_hud, bool restore_ui)
+        {
+            if (restore_hud && sAutoHidHUD)
+            {
+                LLPipeline::sShowHUDAttachments = true;
+                sAutoHidHUD = false;
+            }
+            if (restore_ui && sAutoHidUI)
+            {
+                if (window && !window->getUIVisibility())
+                {
+                    window->setUIVisibility(true);
+                }
+                sAutoHidUI = false;
+            }
+        }
+    }
+
+    void update(LLViewerWindow* window, bool ui_handled_hover, bool mouse_in_window)
+    {
+        if (!window)
+        {
+            return;
+        }
+
+        if (!sTimerInitialized)
+        {
+            sFrameTimer.reset();
+            sTimerInitialized = true;
+        }
+        const F32 dt = llclamp(sFrameTimer.getElapsedTimeAndResetF32(), 0.f, 0.1f);
+
+        // Never fight temporary snapshot UI/HUD overrides
+        if (gSnapshot)
+        {
+            return;
+        }
+
+        static LLCachedControl<bool> enabled(gSavedSettings, "PrismAutoHideEnabled", false);
+        static LLCachedControl<bool> hide_huds(gSavedSettings, "PrismAutoHideHUDs", true);
+        static LLCachedControl<bool> hide_ui(gSavedSettings, "PrismAutoHideUI", true);
+        static LLCachedControl<S32> trigger_zone(gSavedSettings, "PrismAutoHideTriggerZone", 3);
+        static LLCachedControl<S32> zone_size(gSavedSettings, "PrismAutoHideZoneSize", 32);
+        static LLCachedControl<F32> reveal_delay(gSavedSettings, "PrismAutoHideRevealDelay", 0.15f);
+        static LLCachedControl<F32> hide_delay(gSavedSettings, "PrismAutoHideHideDelay", 3.0f);
+        static LLCachedControl<bool> stay_open_on_hover(gSavedSettings, "PrismAutoHideStayOpenOnHover", true);
+        static LLCachedControl<bool> animate(gSavedSettings, "PrismAutoHideAnimate", false);
+        static LLCachedControl<bool> keep_chat_visible(gSavedSettings, "PrismAutoHideKeepChatVisible", false);
+
+        if (!enabled || gDisconnected || LLStartUp::getStartupState() < STATE_STARTED || LLApp::isQuitting() || (!hide_huds && !hide_ui))
+        {
+            restoreHiddenState(window, true, true);
+            sRevealed = true;
+            sHoveringTrigger = false;
+            sRevealHoverTimer = 0.f;
+            sHideGraceTimer = 0.f;
+            sHUDReveal = 1.f;
+            sUIReveal = 1.f;
+            return;
+        }
+
+        // If user unchecked one of the two scopes while enabled, restore that scope immediately
+        if (!hide_huds && sAutoHidHUD)
+        {
+            restoreHiddenState(window, true, false);
+            sHUDReveal = 1.f;
+        }
+        if (!hide_ui && sAutoHidUI)
+        {
+            restoreHiddenState(window, false, true);
+            sUIReveal = 1.f;
+        }
+
+        // Pause auto-hide while in Mouselook (Mouselook manages UI visibility natively)
+        if (gAgentCamera.cameraMouselook())
+        {
+            sHoveringTrigger = false;
+            return;
+        }
+
+        const S32 x = window->getCurrentMouseX();
+        const S32 y = window->getCurrentMouseY();
+        const S32 w = window->getWindowWidthScaled();
+        const S32 h = window->getWindowHeightScaled();
+        const bool mouse_buttons_down = window->getLeftMouseDown() || window->getRightMouseDown() || window->getMiddleMouseDown();
+        const bool active_mouse = window->getActive() && mouse_in_window;
+
+        // Throttle Preferences visibility check and expensive HUD mesh raycast (~8Hz)
+        // so auto-hide has zero measurable FPS overhead.
+        static F32 sPollAccum = 0.f;
+        static bool sCachedPrefsOpen = false;
+        static bool sCachedHoveringHUD = false;
+        static S32 sLastRayX = -1;
+        static S32 sLastRayY = -1;
+        sPollAccum += dt;
+        const bool do_poll = (sPollAccum >= 0.125f);
+        if (do_poll)
+        {
+            sPollAccum = 0.f;
+            static const std::string sPrefsFloaterName("preferences");
+            sCachedPrefsOpen = LLFloaterReg::instanceVisible(sPrefsFloaterName);
+        }
+
+        const bool prefs_open = sCachedPrefsOpen || (LLModalDialog::activeCount() > 0);
+
+        // Ignore trigger zone while dragging/orbiting camera so camera pans near corners don't pop UI open
+        const bool in_trigger = active_mouse && !mouse_buttons_down && isPointInTriggerZone(x, y, w, h, trigger_zone, zone_size);
+        sHoveringTrigger = in_trigger;
+
+        bool keep_open = prefs_open || in_trigger;
+        if (!keep_open && sRevealed && stay_open_on_hover)
+        {
+            if (ui_handled_hover || mouse_buttons_down || gFocusMgr.getKeyboardFocus() != nullptr)
+            {
+                keep_open = true;
+                sCachedHoveringHUD = false;
+            }
+            else if (active_mouse && LLPipeline::sShowHUDAttachments && isAgentAvatarValid() && gAgentAvatarp->hasHUDAttachment())
+            {
+                const bool mouse_moved = (x != sLastRayX || y != sLastRayY);
+                if (do_poll && (mouse_moved || sCachedHoveringHUD || (sHideGraceTimer + 0.35f >= (F32)hide_delay)))
+                {
+                    sLastRayX = x;
+                    sLastRayY = y;
+                    const LLVector3 mouse_point_hud = window->mousePointHUD(x, y);
+                    const LLVector3 hud_start = mouse_point_hud - LLVector3(512.f, 0.f, 0.f);
+                    const LLVector3 hud_end   = mouse_point_hud + LLVector3(512.f, 0.f, 0.f);
+                    LLVector4a mh_start, mh_end;
+                    mh_start.load3(hud_start.mV);
+                    mh_end.load3(hud_end.mV);
+                    sCachedHoveringHUD = (gPipeline.lineSegmentIntersectInHUD(mh_start, mh_end, false, nullptr, nullptr, nullptr, nullptr, nullptr) != nullptr);
+                }
+                if (sCachedHoveringHUD)
+                {
+                    keep_open = true;
+                }
+            }
+            else
+            {
+                sCachedHoveringHUD = false;
+            }
+        }
+        else
+        {
+            sCachedHoveringHUD = false;
+        }
+
+        if (sRevealed)
+        {
+            sRevealHoverTimer = 0.f;
+            if (keep_open)
+            {
+                sHideGraceTimer = 0.f;
+            }
+            else
+            {
+                sHideGraceTimer += dt;
+                if (sHideGraceTimer >= llmax(0.1f, (F32)hide_delay))
+                {
+                    sRevealed = false;
+                    sHideGraceTimer = 0.f;
+                }
+            }
+        }
+        else
+        {
+            sHideGraceTimer = 0.f;
+            if (prefs_open)
+            {
+                sRevealed = true;
+                sRevealHoverTimer = 0.f;
+            }
+            else if (in_trigger)
+            {
+                sRevealHoverTimer += dt;
+                if (sRevealHoverTimer >= llmax(0.f, (F32)reveal_delay))
+                {
+                    sRevealed = true;
+                    sRevealHoverTimer = 0.f;
+                }
+            }
+            else
+            {
+                sRevealHoverTimer = 0.f;
+            }
+        }
+
+        const bool rlv_locked_hud = rlv_handler_t::isEnabled() && gRlvAttachmentLocks.hasLockedHUD();
+        const bool can_hide_hud = hide_huds && !rlv_locked_hud;
+        const bool can_hide_ui = hide_ui;
+
+        const F32 target_hud = (sRevealed || !can_hide_hud) ? 1.f : 0.f;
+        const F32 target_ui  = (sRevealed || !can_hide_ui)  ? 1.f : 0.f;
+
+        constexpr F32 ANIM_SPEED = 5.f; // 0.20s smooth transition
+        if (animate)
+        {
+            auto step_toward = [&](F32& cur, F32 target) -> bool {
+                F32 prev = cur;
+                if (cur < target) cur = llmin(target, cur + dt * ANIM_SPEED);
+                else if (cur > target) cur = llmax(target, cur - dt * ANIM_SPEED);
+                return fabsf(cur - prev) > 0.0001f;
+            };
+            step_toward(sHUDReveal, target_hud);
+            if (step_toward(sUIReveal, target_ui) && LLPipeline::RenderUIBuffer)
+            {
+                LLView::sIsRectDirty = true;
+                LLView::sDirtyRect = window->getWindowRectScaled();
+            }
+        }
+        else
+        {
+            sHUDReveal = target_hud;
+            sUIReveal = target_ui;
+        }
+
+        // Apply HUD visibility
+        if (can_hide_hud)
+        {
+            if (sHUDReveal <= 0.005f)
+            {
+                if (LLPipeline::sShowHUDAttachments)
+                {
+                    LLPipeline::sShowHUDAttachments = false;
+                    sAutoHidHUD = true;
+                }
+            }
+            else if (sAutoHidHUD)
+            {
+                LLPipeline::sShowHUDAttachments = true;
+                sAutoHidHUD = false;
+            }
+        }
+        else if (sAutoHidHUD)
+        {
+            LLPipeline::sShowHUDAttachments = true;
+            sAutoHidHUD = false;
+        }
+
+        // Apply Viewer UI visibility
+        if (can_hide_ui)
+        {
+            if (sUIReveal <= 0.005f)
+            {
+                if (window->getUIVisibility())
+                {
+                    std::vector<LLHandle<LLFloater>> kept_chat_floaters;
+                    if (keep_chat_visible && gFloaterView)
+                    {
+                        const LLView::child_list_t* children = gFloaterView->getChildList();
+                        if (children)
+                        {
+                            for (LLView* child : *children)
+                            {
+                                LLFloater* fl = dynamic_cast<LLFloater*>(child);
+                                if (fl && fl->getVisible() && isChatFloater(fl))
+                                {
+                                    kept_chat_floaters.push_back(fl->getHandle());
+                                }
+                            }
+                        }
+                    }
+
+                    window->setUIVisibility(false);
+                    sAutoHidUI = true;
+
+                    if (keep_chat_visible)
+                    {
+                        for (const auto& h : kept_chat_floaters)
+                        {
+                            if (LLFloater* fl = h.get())
+                            {
+                                fl->setVisible(true);
+                            }
+                        }
+                        static LLCachedControl<bool> autohide_chat_bar(gSavedSettings, "AutohideChatBar");
+                        static LLCachedControl<bool> main_chatbar_vis(gSavedSettings, "MainChatbarVisible", true);
+                        if (!autohide_chat_bar() && main_chatbar_vis())
+                        {
+                            FSNearbyChat::instance().showDefaultChatBar(true);
+                        }
+                    }
+                }
+            }
+            else if (sAutoHidUI)
+            {
+                if (!window->getUIVisibility())
+                {
+                    window->setUIVisibility(true);
+                }
+                sAutoHidUI = false;
+            }
+        }
+        else if (sAutoHidUI)
+        {
+            if (!window->getUIVisibility())
+            {
+                window->setUIVisibility(true);
+            }
+            sAutoHidUI = false;
+        }
+    }
+
+    F32 getHUDRevealFactor()
+    {
+        return easeOutCubic(sHUDReveal);
+    }
+
+    F32 getUIRevealFactor()
+    {
+        // Once non-chat UI has been hidden via setUIVisibility(false), draw any
+        // remaining visible elements (chat bar, kept chat floaters, chat console) at full alpha.
+        if (sAutoHidUI)
+        {
+            return 1.f;
+        }
+        return easeOutCubic(sUIReveal);
+    }
+
+    void getHUDSlideOffset(F32 aspect_ratio, F32& out_dx, F32& out_dy)
+    {
+        out_dx = 0.f;
+        out_dy = 0.f;
+        if (sHUDReveal >= 0.999f)
+        {
+            return;
+        }
+        static LLCachedControl<bool> animate(gSavedSettings, "PrismAutoHideAnimate", false);
+        if (!animate)
+        {
+            return;
+        }
+        static LLCachedControl<S32> trigger_zone(gSavedSettings, "PrismAutoHideTriggerZone", 3);
+        const F32 hidden_t = 1.f - easeOutCubic(sHUDReveal);
+        const F32 slide_x = hidden_t * (aspect_ratio * 1.15f);
+        const F32 slide_y = hidden_t * 1.15f;
+
+        switch ((S32)trigger_zone)
+        {
+            case 0: out_dx = -slide_x * 0.5f; out_dy =  slide_y * 0.5f; break; // Top-Left
+            case 1: out_dx =  slide_x * 0.5f; out_dy =  slide_y * 0.5f; break; // Top-Right
+            case 2: out_dx = -slide_x * 0.5f; out_dy = -slide_y * 0.5f; break; // Bottom-Left
+            case 3: out_dx =  slide_x * 0.5f; out_dy = -slide_y * 0.5f; break; // Bottom-Right
+            case 4: out_dy =  slide_y; break;                                  // Top Edge
+            case 5: out_dy = -slide_y; break;                                  // Bottom Edge
+            case 6: out_dx = -slide_x; break;                                  // Left Edge
+            case 7: out_dx =  slide_x; break;                                  // Right Edge
+            default: out_dy = -slide_y; break;
+        }
+    }
+
+    void renderIndicator(LLViewerWindow* window)
+    {
+        if (!window || gSnapshot || gDisconnected || gAgentCamera.cameraMouselook())
+        {
+            return;
+        }
+        static LLCachedControl<bool> enabled(gSavedSettings, "PrismAutoHideEnabled", false);
+        static LLCachedControl<bool> show_indicator(gSavedSettings, "PrismAutoHideShowIndicator", false);
+        if (!enabled || !show_indicator || (!sAutoHidHUD && !sAutoHidUI))
+        {
+            return;
+        }
+
+        static LLCachedControl<S32> trigger_zone(gSavedSettings, "PrismAutoHideTriggerZone", 3);
+        static LLCachedControl<S32> zone_size(gSavedSettings, "PrismAutoHideZoneSize", 32);
+
+        const S32 w = window->getWindowWidthScaled();
+        const S32 h = window->getWindowHeightScaled();
+        const S32 len = llclamp((S32)zone_size * 2, 28, 120);
+        constexpr S32 THICK = 4;
+
+        S32 left = 0, right = 0, bottom = 0, top = 0;
+        switch ((S32)trigger_zone)
+        {
+            case 0: left = 0; right = len; top = h; bottom = h - THICK; break;                         // Top-Left
+            case 1: left = w - len; right = w; top = h; bottom = h - THICK; break;                     // Top-Right
+            case 2: left = 0; right = len; bottom = 0; top = THICK; break;                             // Bottom-Left
+            case 3: left = w - len; right = w; bottom = 0; top = THICK; break;                         // Bottom-Right
+            case 4: left = (w - len * 2) / 2; right = (w + len * 2) / 2; top = h; bottom = h - THICK; break; // Top Edge
+            case 5: left = (w - len * 2) / 2; right = (w + len * 2) / 2; bottom = 0; top = THICK; break;     // Bottom Edge
+            case 6: left = 0; right = THICK; bottom = (h - len * 2) / 2; top = (h + len * 2) / 2; break;     // Left Edge
+            case 7: left = w - THICK; right = w; bottom = (h - len * 2) / 2; top = (h + len * 2) / 2; break; // Right Edge
+            default: left = w - len; right = w; bottom = 0; top = THICK; break;
+        }
+
+        const F32 alpha = sHoveringTrigger ? 0.72f : 0.32f;
+        gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
+        gl_rect_2d(left, top, right, bottom, LLColor4(0.70f, 0.90f, 1.0f, alpha), true);
+    }
 }
 
 ////////////////////////////////////////////////////////////////////////////

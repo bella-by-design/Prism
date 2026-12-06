@@ -167,8 +167,6 @@ void RlvHandler::cleanup()
     //
     // Clean up any restrictions that are still active
     //
-    RLV_ASSERT(LLApp::isExiting() || gDoDisconnect);    // Several commands toggle debug settings but won't if they know the viewer is quitting
-
     // Assume we have no way to predict how m_Objects will change so make a copy ahead of time
     uuid_vec_t idRlvObjects;
     idRlvObjects.reserve(m_Objects.size());
@@ -189,6 +187,9 @@ void RlvHandler::cleanup()
     // Clean up what's left
     //
     gAgent.removeListener(this);
+    m_ExperienceEventConn.disconnect();
+    m_TeleportFailedConn.disconnect();
+    m_TeleportFinishedConn.disconnect();
     m_Retained.clear();
     //delete m_pGCTimer;    // <- deletes itself
 
@@ -205,7 +206,9 @@ void RlvHandler::cleanup()
     }
     m_CommandHandlers.clear();
 
+    RlvSettings::updateLoginLastLocation();
     m_fEnabled = false;
+    rlvMenuToggleVisible();
 }
 
 // ============================================================================
@@ -1183,15 +1186,23 @@ void RlvHandler::onIdleStartup(void* pParam)
 // Checked: 2010-03-09 (RLVa-1.2.0a) | Added: RLVa-1.2.0a
 void RlvHandler::onLoginComplete()
 {
+    if (!m_fEnabled)
+        return;
+
     RlvInventory::instance().fetchWornItems();
     RlvInventory::instance().fetchSharedInventory();
     RlvSettings::updateLoginLastLocation();
+
+    m_ExperienceEventConn.disconnect();
+    m_TeleportFailedConn.disconnect();
+    m_TeleportFinishedConn.disconnect();
 
     m_ExperienceEventConn = LLExperienceLog::instance().addUpdateSignal(boost::bind(&RlvHandler::onExperienceEvent, this, _1));
     m_TeleportFailedConn = LLViewerParcelMgr::getInstance()->setTeleportFailedCallback(boost::bind(&RlvHandler::onTeleportFailed, this));
     m_TeleportFinishedConn = LLViewerParcelMgr::getInstance()->setTeleportFinishedCallback(boost::bind(&RlvHandler::onTeleportFinished, this, _1));
 
     processRetainedCommands();
+    rlvMenuToggleVisible();
 }
 
 void RlvHandler::onTeleportCallback(U64 hRegion, const LLVector3& posRegion, const LLVector3& vecLookAt, const LLUUID& idRlvObj)
@@ -1541,7 +1552,7 @@ bool RlvHandler::redirectChatOrEmote(const std::string& strUTF8Text) const
 
 bool RlvHandler::canEnable()
 {
-    return LLStartUp::getStartupState() <= STATE_LOGIN_CLEANUP;
+    return !LLApp::isExiting();
 }
 
 bool RlvHandler::setEnabled(bool fEnable)
@@ -1563,11 +1574,20 @@ bool RlvHandler::setEnabled(bool fEnable)
         RlvHandler::instance().addCommandHandler(new RlvEnvironment());
         RlvHandler::instance().addCommandHandler(new RlvExtGetSet());
 
-        // Make sure we get notified when login is successful
+        // Make sure we get notified when login is successful (register callback only once)
         if (LLStartUp::getStartupState() < STATE_STARTED)
-            LLAppViewer::instance()->setOnLoginCompletedCallback(boost::bind(&RlvHandler::onLoginComplete, RlvHandler::getInstance()));
+        {
+            static bool sLoginCallbackRegistered = false;
+            if (!sLoginCallbackRegistered)
+            {
+                LLAppViewer::instance()->setOnLoginCompletedCallback(boost::bind(&RlvHandler::onLoginComplete, RlvHandler::getInstance()));
+                sLoginCallbackRegistered = true;
+            }
+        }
         else
+        {
             RlvHandler::instance().onLoginComplete();
+        }
 
         // Set up RlvUIEnabler
         RlvUIEnabler::getInstance();
@@ -1575,6 +1595,13 @@ bool RlvHandler::setEnabled(bool fEnable)
         // Reset to show assertions if the viewer version changed
         if (gSavedSettings.getString("LastRunVersion") != gLastRunVersion)
             gSavedSettings.set<bool>(RlvSettingNames::ShowAssertionFail, true);
+
+        rlvMenuToggleVisible();
+    }
+    else if (!fEnable)
+    {
+        RLV_INFOS << "Disabling Restrained Love API support" << RLV_ENDL;
+        RlvHandler::instance().cleanup();
     }
 
     return m_fEnabled;

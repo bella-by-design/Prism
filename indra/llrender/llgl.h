@@ -108,6 +108,8 @@ public:
     bool mHasNVXGpuMemoryInfo = false;
     bool mHasATIMemInfo = false;
     bool mHasGLXMESAQueryRenderer = false;
+    bool mHasRiggedSSBO = false;
+    bool mHasBindlessTexture = false;
 
     bool mIsAMD;
     bool mIsNVIDIA;

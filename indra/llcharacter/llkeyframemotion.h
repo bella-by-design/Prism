@@ -325,8 +325,9 @@ public:
     public:
         ScaleCurve();
         ~ScaleCurve();
-        LLVector3 getValue(F32 time, F32 duration);
-        LLVector3 interp(F32 u, ScaleKey& before, ScaleKey& after);
+        void buildFlat();
+        LLVector3 getValue(F32 time, F32 duration, size_t& last_idx) const;
+        LLVector3 interp(F32 u, const ScaleKey& before, const ScaleKey& after) const;
 
         InterpolationType   mInterpolationType;
         S32                 mNumKeys;
@@ -334,6 +335,8 @@ public:
         key_map_t           mKeys;
         ScaleKey            mLoopInKey;
         ScaleKey            mLoopOutKey;
+        std::vector<F32>      mFlatTimes;
+        std::vector<ScaleKey> mFlatKeys;
     };
 
     //-------------------------------------------------------------------------
@@ -344,8 +347,9 @@ public:
     public:
         RotationCurve();
         ~RotationCurve();
-        LLQuaternion getValue(F32 time, F32 duration);
-        LLQuaternion interp(F32 u, RotationKey& before, RotationKey& after);
+        void buildFlat();
+        LLQuaternion getValue(F32 time, F32 duration, size_t& last_idx) const;
+        LLQuaternion interp(F32 u, const RotationKey& before, const RotationKey& after) const;
 
         InterpolationType   mInterpolationType;
         S32                 mNumKeys;
@@ -355,7 +359,6 @@ public:
         RotationKey     mLoopOutKey;
         std::vector<F32>         mFlatTimes;
         std::vector<RotationKey> mFlatKeys;
-        size_t                   mLastIdx = 0;
     };
 
     //-------------------------------------------------------------------------
@@ -366,8 +369,9 @@ public:
     public:
         PositionCurve();
         ~PositionCurve();
-        LLVector3 getValue(F32 time, F32 duration);
-        LLVector3 interp(F32 u, PositionKey& before, PositionKey& after);
+        void buildFlat();
+        LLVector3 getValue(F32 time, F32 duration, size_t& last_idx) const;
+        LLVector3 interp(F32 u, const PositionKey& before, const PositionKey& after) const;
 
         InterpolationType   mInterpolationType;
         S32                 mNumKeys;
@@ -377,7 +381,13 @@ public:
         PositionKey     mLoopOutKey;
         std::vector<F32>         mFlatTimes;
         std::vector<PositionKey> mFlatKeys;
-        size_t                   mLastIdx = 0;
+    };
+
+    struct JointCurveCursors
+    {
+        size_t mScaleIdx = 0;
+        size_t mRotIdx = 0;
+        size_t mPosIdx = 0;
     };
 
     //-------------------------------------------------------------------------
@@ -393,7 +403,7 @@ public:
         U32             mUsage;
         LLJoint::JointPriority  mPriority;
 
-        void update(LLJointState* joint_state, F32 time, F32 duration);
+        void update(LLJointState* joint_state, F32 time, F32 duration, JointCurveCursors& cursors) const;
     };
 
     //-------------------------------------------------------------------------
@@ -440,8 +450,14 @@ protected:
     F32                             mLastUpdateTime;
     F32                             mLastLoopedTime;
     AssetStatus                     mAssetStatus;
+    std::vector<JointCurveCursors>  mCurveCursors;
+    bool                            mPreEvalValid = false;
+    F32                             mPreEvalInputTime = -1.f;
+    F32                             mPreEvalLoopedTime = 0.f;
 
 public:
+    bool isKeyframeMotion() const override { return true; }
+    void preEvaluateKeyframes(F32 activeTime) override;
     void setCharacter(LLCharacter* character) { mCharacter = character; }
 };
 

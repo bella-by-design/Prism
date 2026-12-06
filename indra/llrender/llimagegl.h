@@ -171,6 +171,9 @@ public:
 
     bool getHasGLTexture() const { return mTexName != 0; }
     LLGLuint getTexName() const { return mTexName; }
+    U64 getBindlessHandle();
+    bool hasBindlessHandle() const { return mBindlessHandle != 0 && mBindlessTexName == mTexName; }
+    static void deferReleaseBindlessHandle(U64 handle);
 
     bool getIsAlphaMask() const;
 
@@ -331,6 +334,11 @@ public:
 
     //similar to setTexName, but will call deleteTextures on mTexName if mTexName is not 0 or texname
     void syncTexName(LLGLuint texname);
+
+private:
+    U64      mBindlessHandle = 0;
+    LLGLuint mBindlessTexName = 0;
+public:
 
     //for debug use: show texture size distribution
     //----------------------------------------

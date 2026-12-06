@@ -80,7 +80,7 @@ static const struct
     },
     // </FS:Beq>
     { // AP_TEXTURE
-        8,      1,      12,     0,      true,
+        16,     1,      24,     0,      true,
         "TextureFetchConcurrency",
         "texture fetch"
     },
@@ -90,12 +90,12 @@ static const struct
         "mesh fetch"
     },
     { // AP_MESH2
-        8,      1,      32,     0,      true,
+        24,     1,      64,     0,      true,
         "Mesh2MaxConcurrentRequests",
         "mesh2 fetch"
     },
     { // AP_LARGE_MESH
-        2,      1,      8,      0,      false,
+        6,      1,      16,     0,      false,
         "",
         "large mesh fetch"
     },

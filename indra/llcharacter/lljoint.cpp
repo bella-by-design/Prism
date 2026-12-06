@@ -36,6 +36,7 @@
 
 S32 LLJoint::sNumUpdates = 0;
 S32 LLJoint::sNumTouches = 0;
+bool LLJoint::sDebugJointStats = false;
 
 template <class T>
 bool attachment_map_iter_compare_key(const T& a, const T& b)
@@ -199,7 +200,10 @@ void LLJoint::touch(U32 flags)
 {
     if ((flags & ~mDirtyFlags) != 0)
     {
-        sNumTouches++;
+        if (sDebugJointStats)
+        {
+            sNumTouches++;
+        }
         mDirtyFlags |= flags;
         const U32 child_flags = (flags & ROTATION_DIRTY) ? (flags | POSITION_DIRTY) : flags;
 
@@ -990,7 +994,10 @@ void LLJoint::updateWorldMatrix()
 {
     if (mDirtyFlags & MATRIX_DIRTY)
     {
-        sNumUpdates++;
+        if (sDebugJointStats)
+        {
+            sNumUpdates++;
+        }
         mXform.updateMatrix(false);
         mWorldMatrix.loadu(mXform.getWorldMatrix());
         mDirtyFlags = 0x0;

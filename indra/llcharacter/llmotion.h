@@ -148,6 +148,10 @@ public:
     // must return false when the motion is completed.
     virtual bool onUpdate(F32 activeTime, U8* joint_mask) = 0;
 
+    // Parallel pre-evaluation hook for pure-math keyframe motions.
+    virtual bool isKeyframeMotion() const { return false; }
+    virtual void preEvaluateKeyframes(F32 activeTime) {}
+
     // called when a motion is deactivated
     virtual void onDeactivate() = 0;
 

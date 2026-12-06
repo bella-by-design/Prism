@@ -192,6 +192,41 @@ protected:
 public:
     LLVertexBuffer(U32 typemask);
 
+    // Shared Rigged Mega-VBO / Mega-IBO Arena (AZDO single-bind drawing with baseVertex)
+    void    enableMegaArena()               { mWantMegaArena = true; }
+    bool    isMegaArena() const             { return mUseMegaArena; }
+    bool    isMapped() const                { return mMapped; }
+    S32     getMegaBaseVertex() const       { return mMegaBaseVertex; }
+    U32     getMegaFirstIndex() const       { return mMegaFirstIndex; }
+    static bool isMegaArenaActive();
+    static void bindMegaArenaForDraw(U32 data_mask);
+    static void tickMegaArena(U32 frame_count);
+    static void cleanupMegaArena();
+    struct DrawElementsIndirectCommand
+    {
+        U32 count;
+        U32 instanceCount;
+        U32 firstIndex;
+        S32 baseVertex;
+        U32 baseInstance;
+    };
+    struct RiggedDrawData
+    {
+        U32 diffuseLo;
+        U32 diffuseHi;
+        U32 normLo;
+        U32 normHi;
+        U32 specLo;
+        U32 specHi;
+        U32 pad0;
+        U32 pad1;
+        F32 specColor[4]; // rgb + glossiness (a)
+        F32 params[4];    // x = minimum_alpha, y = env_intensity, z = emissive_brightness, w = flags
+    };
+    static void submitMultiDrawIndirect(U32 mode, U32 idx_type, const DrawElementsIndirectCommand* cmds, U32 count);
+    static void submitBindlessMultiDrawIndirect(U32 mode, U32 idx_type, const DrawElementsIndirectCommand* cmds, const RiggedDrawData* draw_data, U32 count);
+    static void resetBindlessDrawData();
+
     // allocate buffer
     bool    allocateBuffer(U32 nverts, U32 nindices);
 
@@ -346,6 +381,12 @@ private:
     void buildVAO();
     void destroyVAO();
 
+    // Shared Rigged Mega-VBO / Mega-IBO Arena sub-allocation
+    bool mWantMegaArena = false;
+    bool mUseMegaArena = false;
+    S32  mMegaBaseVertex = 0;
+    U32  mMegaFirstIndex = 0;
+
 public:
 
     static U64 getBytesAllocated();
@@ -357,6 +398,7 @@ public:
     static U32 sBoundVAO;
     static U32 sLastMask;
     static U32 sVertexCount;
+    static U32 sCurrentBoneBaseInstance;
 };
 
 #if LL_PROFILER_ENABLE_RENDER_DOC

@@ -219,11 +219,33 @@ in vec3 vary_normal;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params; // x = minimum_alpha, y = env_intensity, z = emissive_brightness
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 // get the transformed normal and apply glossiness component from normal map
 vec3 getNormal(inout float glossiness)
 {
 #ifdef HAS_NORMAL_MAP
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+    uvec2 nh = draw_data[vary_draw_id].normHandle;
+    vec4 vNt = ((nh.x | nh.y) != 0u) ? texture(sampler2D(nh), vary_texcoord1.xy) : texture(bumpMap, vary_texcoord1.xy);
+#else
     vec4 vNt = texture(bumpMap, vary_texcoord1.xy);
+#endif
     glossiness *= vNt.a;
     vNt.xyz = vNt.xyz * 2 - 1;
     float sign = vary_sign;
@@ -241,6 +263,19 @@ vec3 getNormal(inout float glossiness)
 
 vec4 getSpecular()
 {
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
+    vec3 sc = use_bindless ? dd.specColor.rgb : specular_color.rgb;
+#ifdef HAS_SPECULAR_MAP
+    uvec2 sh = dd.specHandle;
+    vec4 spec = ((sh.x | sh.y) != 0u) ? texture(sampler2D(sh), vary_texcoord2.xy) : texture(specularMap, vary_texcoord2.xy);
+    spec.rgb *= sc;
+#else
+    vec4 spec = vec4(sc, 1.0);
+#endif
+    return spec;
+#else
 #ifdef HAS_SPECULAR_MAP
     vec4 spec = texture(specularMap, vary_texcoord2.xy);
     spec.rgb *= specular_color.rgb;
@@ -248,6 +283,7 @@ vec4 getSpecular()
     vec4 spec = vec4(specular_color.rgb, 1.0);
 #endif
     return spec;
+#endif
 }
 
 void alphaMask(float alpha)
@@ -255,7 +291,13 @@ void alphaMask(float alpha)
 #if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_MASK)
     // Comparing floats cast from 8-bit values, produces acne right at the 8-bit transition points
     float bias = 0.001953125; // 1/512, or half an 8-bit quantization
-    if (alpha < minimum_alpha-bias)
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    float min_a = ((dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u) ? dd.params.x : minimum_alpha;
+#else
+    float min_a = minimum_alpha;
+#endif
+    if (alpha < min_a - bias)
     {
         discard;
     }
@@ -271,10 +313,16 @@ void applyWaterClip()
 
 float getEmissive(vec4 diffcol)
 {
-#if (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_EMISSIVE)
-    return emissive_brightness;
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    float eb = ((dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u) ? dd.params.z : emissive_brightness;
 #else
-    return max(diffcol.a, emissive_brightness);
+    float eb = emissive_brightness;
+#endif
+#if (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_EMISSIVE)
+    return eb;
+#else
+    return max(diffcol.a, eb);
 #endif
 }
 
@@ -297,14 +345,25 @@ void main()
     applyWaterClip();
 
     // diffcol == diffuse map combined with vertex color
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+    RiggedDrawData dd_main = draw_data[vary_draw_id];
+    bool use_bindless_main = (dd_main.diffuseHandle.x | dd_main.diffuseHandle.y) != 0u;
+    vec4 diffcol = use_bindless_main ? texture(sampler2D(dd_main.diffuseHandle), vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
+#else
     vec4 diffcol = texture(diffuseMap, vary_texcoord0.xy);
+#endif
     diffcol.rgb *= vertex_color.rgb;
     alphaMask(diffcol.a);
 
     // spec == specular map combined with specular color
     vec4 spec = getSpecular();
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+    float env = (use_bindless_main ? dd_main.params.y : env_intensity) * spec.a;
+    float glossiness = use_bindless_main ? dd_main.specColor.a : specular_color.a;
+#else
     float env = env_intensity * spec.a;
     float glossiness = specular_color.a;
+#endif
     vec3 norm = getNormal(glossiness);
 
     float emissive = getEmissive(diffcol);

@@ -282,10 +282,29 @@ void LLImageGL::allocateConversionBuffer()
     }
 }
 
+constexpr int DELETE_DELAY = 3; // number of frames to wait before deleting textures
+constexpr U32 BINDLESS_FREE_RING = 8u; // 7-frame GPU-safe deferred non-residency ring
+static std::vector<U32> sFreeList[DELETE_DELAY+1];
+static std::vector<U64> sBindlessFreeList[BINDLESS_FREE_RING];
+
 //static
 void LLImageGL::cleanupClass()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
+    for (U32 i = 0; i < BINDLESS_FREE_RING; ++i)
+    {
+        if (!sBindlessFreeList[i].empty())
+        {
+            if (glMakeTextureHandleNonResidentARB && gGLManager.mInited)
+            {
+                for (U64 handle : sBindlessFreeList[i])
+                {
+                    glMakeTextureHandleNonResidentARB(handle);
+                }
+            }
+            sBindlessFreeList[i].clear();
+        }
+    }
     LLImageGLThread::deleteSingleton();
     if (sScratchPBO != 0)
     {
@@ -434,7 +453,10 @@ void LLImageGL::dirtyTexOptions()
 {
     for (auto& glimage : sImageList)
     {
-        glimage->mTexOptionsDirty = true;
+        if (glimage->mBindlessHandle == 0)
+        {
+            glimage->mTexOptionsDirty = true;
+        }
         stop_glerror();
     }
 
@@ -755,6 +777,32 @@ void LLImageGL::setImage(const LLImageRaw* imageraw)
 bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32 usename /* = 0 */)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
+
+    if (mBindlessHandle != 0 && (usename == 0 || static_cast<LLGLuint>(usename) == mTexName) && on_main_thread())
+    {
+        // Immutable bindless textures cannot have storage re-specified in-place; swap to a fresh texture name
+        LLGLuint old_tex = mTexName;
+        LLGLuint new_tex = 0;
+        LLImageGL::generateTextures(1, &new_tex);
+        if (new_tex != 0)
+        {
+            deferReleaseBindlessHandle(mBindlessHandle);
+            mBindlessHandle = 0;
+            mBindlessTexName = 0;
+            if (old_tex != 0)
+            {
+                free_tex_image(old_tex);
+                LLImageGL::deleteTextures(1, &old_tex);
+            }
+            mTexName = new_tex;
+            if (usename != 0)
+            {
+                usename = static_cast<S32>(new_tex);
+            }
+            mTexOptionsDirty = true;
+            sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
 
     const bool is_compressed = isCompressed();
 
@@ -1319,13 +1367,34 @@ void LLImageGL::generateTextures(S32 numTextures, U32 *textures)
     }
 }
 
-constexpr int DELETE_DELAY = 3; // number of frames to wait before deleting textures
-static std::vector<U32> sFreeList[DELETE_DELAY+1];
+// static
+void LLImageGL::deferReleaseBindlessHandle(U64 handle)
+{
+    if (handle != 0 && gGLManager.mInited)
+    {
+        const U32 idx = sFrameCount & (BINDLESS_FREE_RING - 1u);
+        sBindlessFreeList[idx].push_back(handle);
+    }
+}
 
 // static
 void LLImageGL::updateClass()
 {
     sFrameCount++;
+
+    // Retire bindless handles 7 full frames after release so no in-flight GPU command references them
+    const U32 bindless_idx = (sFrameCount + 1u) & (BINDLESS_FREE_RING - 1u);
+    if (!sBindlessFreeList[bindless_idx].empty())
+    {
+        if (glMakeTextureHandleNonResidentARB)
+        {
+            for (U64 handle : sBindlessFreeList[bindless_idx])
+            {
+                glMakeTextureHandleNonResidentARB(handle);
+            }
+        }
+        sBindlessFreeList[bindless_idx].resize(0);
+    }
 
     // wait a few frames before actually deleting the textures to avoid
     // synchronization issues with the GPU
@@ -1337,6 +1406,43 @@ void LLImageGL::updateClass()
         glDeleteTextures((GLsizei)sFreeList[idx].size(), sFreeList[idx].data());
         sFreeList[idx].resize(0);
     }
+}
+
+U64 LLImageGL::getBindlessHandle()
+{
+    if (!gGLManager.mHasBindlessTexture || mTexName == 0 || mBindTarget != LLTexUnit::TT_TEXTURE)
+    {
+        return 0;
+    }
+    if (mBindlessHandle != 0 && mBindlessTexName == mTexName)
+    {
+        mLastBindTime = sLastFrameTime;
+        return mBindlessHandle;
+    }
+    if (mBindlessHandle != 0)
+    {
+        deferReleaseBindlessHandle(mBindlessHandle);
+        mBindlessHandle = 0;
+        mBindlessTexName = 0;
+    }
+    if (mTexOptionsDirty)
+    {
+        // Flush sampler parameters before freezing the texture with glGetTextureHandleARB
+        gGL.getTexUnit(0)->bindManual(mBindTarget, mTexName);
+        gGL.getTexUnit(0)->setHasMipMaps(mHasMipMaps);
+        gGL.getTexUnit(0)->setTextureAddressMode(mAddressMode);
+        gGL.getTexUnit(0)->setTextureFilteringOption(mFilterOption);
+        mTexOptionsDirty = false;
+    }
+    U64 handle = glGetTextureHandleARB(mTexName);
+    if (handle != 0)
+    {
+        glMakeTextureHandleResidentARB(handle);
+        mBindlessHandle = handle;
+        mBindlessTexName = mTexName;
+        mLastBindTime = sLastFrameTime;
+    }
+    return handle;
 }
 
 // static
@@ -1551,6 +1657,12 @@ bool LLImageGL::createGLTexture()
 
     if(mTexName)
     {
+        if (mBindlessHandle != 0)
+        {
+            deferReleaseBindlessHandle(mBindlessHandle);
+            mBindlessHandle = 0;
+            mBindlessTexName = 0;
+        }
         LLImageGL::deleteTextures(1, (reinterpret_cast<GLuint*>(&mTexName))) ;
         mTexName = 0;
     }
@@ -1696,6 +1808,7 @@ bool LLImageGL::createGLTexture(S32 discard_level, const U8* data_in, bool data_
 
     if (main_thread // <--- always force creation of new_texname when not on main thread ...
         && !defer_copy // <--- ... or defer copy is set
+        && mBindlessHandle == 0 // <--- never mutate storage of an immutable bindless texture in-place
         && mTexName != 0 && discard_level == mCurrentDiscardLevel)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_TEXTURE("cglt - early setImage");
@@ -1764,6 +1877,12 @@ bool LLImageGL::createGLTexture(S32 discard_level, const U8* data_in, bool data_
             //not on background thread, immediately set mTexName
             if (old_texname != 0 && old_texname != new_texname)
             {
+                if (mBindlessHandle != 0)
+                {
+                    deferReleaseBindlessHandle(mBindlessHandle);
+                    mBindlessHandle = 0;
+                    mBindlessTexName = 0;
+                }
                 LLImageGL::deleteTextures(1, &old_texname);
             }
             mTexName = new_texname;
@@ -1842,6 +1961,12 @@ void LLImageGL::syncTexName(LLGLuint texname)
     {
         if (mTexName != 0 && mTexName != texname)
         {
+            if (mBindlessHandle != 0)
+            {
+                deferReleaseBindlessHandle(mBindlessHandle);
+                mBindlessHandle = 0;
+                mBindlessTexName = 0;
+            }
             LLImageGL::deleteTextures(1, &mTexName);
         }
         mTexName = texname;
@@ -1991,6 +2116,13 @@ void LLImageGL::destroyGLTexture()
             mTextureMemory = (S64Bytes)0;
         }
 
+        if (mBindlessHandle != 0)
+        {
+            deferReleaseBindlessHandle(mBindlessHandle);
+            mBindlessHandle = 0;
+            mBindlessTexName = 0;
+        }
+
         LLImageGL::deleteTextures(1, &mTexName);
         mCurrentDiscardLevel = -1 ; //invalidate mCurrentDiscardLevel.
         mTexName = 0;
@@ -2020,6 +2152,12 @@ void LLImageGL::forceToInvalidateGLTexture()
 
 void LLImageGL::setAddressMode(LLTexUnit::eTextureAddressMode mode)
 {
+    if (mBindlessHandle != 0 && mBindlessTexName == mTexName)
+    {
+        mAddressMode = mode;
+        return;
+    }
+
     if (mAddressMode != mode)
     {
         mTexOptionsDirty = true;
@@ -2036,6 +2174,12 @@ void LLImageGL::setAddressMode(LLTexUnit::eTextureAddressMode mode)
 
 void LLImageGL::setFilteringOption(LLTexUnit::eTextureFilterOptions option)
 {
+    if (mBindlessHandle != 0 && mBindlessTexName == mTexName)
+    {
+        mFilterOption = option;
+        return;
+    }
+
     if (mFilterOption != option)
     {
         mTexOptionsDirty = true;
@@ -2597,9 +2741,16 @@ bool LLImageGL::scaleDown(S32 desired_discard)
         const LLGLuint old_tex = mTexName;
         if (LLBC7Compressor::downscaleBC7(old_tex, new_tex, mMipLevels, mip, desired_width, desired_height, mHasMipMaps, dst_mips))
         {
+            if (mBindlessHandle != 0)
+            {
+                deferReleaseBindlessHandle(mBindlessHandle);
+                mBindlessHandle = 0;
+                mBindlessTexName = 0;
+            }
             free_tex_image(old_tex);
             LLImageGL::deleteTextures(1, &old_tex);
             mTexName = new_tex;
+            sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
             mMipLevels = dst_mips;
             mTexOptionsDirty = true;
             gGL.getTexUnit(0)->bind(this, false, true);
@@ -2628,6 +2779,19 @@ bool LLImageGL::scaleDown(S32 desired_discard)
 #endif
 
             free_tex_image(mTexName);
+            if (mBindlessHandle != 0)
+            {
+                LLGLuint old_tex = mTexName;
+                LLGLuint new_tex = 0;
+                LLImageGL::generateTextures(1, &new_tex);
+                deferReleaseBindlessHandle(mBindlessHandle);
+                mBindlessHandle = 0;
+                mBindlessTexName = 0;
+                LLImageGL::deleteTextures(1, &old_tex);
+                mTexName = new_tex;
+                sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
+                gGL.getTexUnit(0)->bindManual(mBindTarget, mTexName);
+            }
             glTexImage2D(mTarget, 0, mFormatInternal, desired_width, desired_height, 0, mFormatPrimary, mFormatType, nullptr);
             glCopyTexSubImage2D(mTarget, 0, 0, 0, 0, 0, desired_width, desired_height);
             alloc_tex_image(desired_width, desired_height, mFormatInternal, 1);
@@ -2673,6 +2837,21 @@ bool LLImageGL::scaleDown(S32 desired_discard)
         free_tex_image(mTexName);
 
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+
+        if (mBindlessHandle != 0)
+        {
+            LLGLuint old_tex = mTexName;
+            LLGLuint new_tex = 0;
+            LLImageGL::generateTextures(1, &new_tex);
+            deferReleaseBindlessHandle(mBindlessHandle);
+            mBindlessHandle = 0;
+            mBindlessTexName = 0;
+            LLImageGL::deleteTextures(1, &old_tex);
+            mTexName = new_tex;
+            mTexOptionsDirty = true;
+            sTextureMutateGen.fetch_add(1, std::memory_order_relaxed);
+            gGL.getTexUnit(0)->bindManual(mBindTarget, mTexName);
+        }
 
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, sScratchPBO);
         glTexImage2D(mTarget, 0, mFormatInternal, desired_width, desired_height, 0, mFormatPrimary, mFormatType, nullptr);

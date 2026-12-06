@@ -766,8 +766,37 @@ public:
         }
         return mImpostorCacheValue;
     }
+    enum : U8
+    {
+        CLASSIC_VIS_HEAD        = 1u << 0,
+        CLASSIC_VIS_UPPER       = 1u << 1,
+        CLASSIC_VIS_LOWER       = 1u << 2,
+        CLASSIC_VIS_SKIRT       = 1u << 3,
+        CLASSIC_VIS_HAIR        = 1u << 4,
+        CLASSIC_VIS_EYES        = 1u << 5,
+        CLASSIC_VIS_JELLY_UI    = 1u << 6,
+        CLASSIC_VIS_OPAQUE_MASK = CLASSIC_VIS_HEAD | CLASSIC_VIS_UPPER | CLASSIC_VIS_LOWER | CLASSIC_VIS_JELLY_UI,
+        CLASSIC_VIS_ALPHA_MASK  = CLASSIC_VIS_HEAD | CLASSIC_VIS_SKIRT | CLASSIC_VIS_HAIR  | CLASSIC_VIS_JELLY_UI
+    };
+    U8          getClassicVisMaskCached();
+    AvatarOverallAppearance getOverallAppearanceCached();
+    void        preEvaluateKeyframesParallel();
+    bool        idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_detailed_update);
+    void        idleUpdateParallelPassB();
+    void        idleUpdatePhase2(LLAgent& agent, const F64& time, bool detailed_update, bool finish_char = true);
+    void        updateAllCachedMatrixPalettesCPU();
     U32         mImpostorCacheFrame = 0xFFFFFFFFu;
     bool        mImpostorCacheValue = false;
+    U32         mClassicVisCacheFrame = 0xFFFFFFFFu;
+    U8          mClassicVisCacheMask = 0u;
+    U32         mOverallAppCacheFrame = 0xFFFFFFFFu;
+    AvatarOverallAppearance mOverallAppCacheValue = AOA_NORMAL;
+    U64         mPoseSerial = 1u;
+    bool        mPendingWasSitGroundConstrained = false;
+    LLVector3d  mLastGroundInPos;
+    LLVector3d  mLastGroundOutPos;
+    LLVector3   mLastGroundNorm;
+    U32         mLastGroundFrame = 0xFFFFFFFFu;
     bool        shouldImpostor(const F32 rank_factor = 1.0);
     bool        needsImpostorUpdate() const;
     const LLVector3& getImpostorOffset() const;
@@ -971,14 +1000,24 @@ public:
         // Byte offset in persistent bone UBO ring (UINT32_MAX if invalid / fallback)
         U32 mUboOffset;
 
-        // Generation / wrap epoch of the bone UBO ring when mUboOffset was written
+        // Ring generation when mUboOffset was written
         U32 mUboGen;
-        U32 mUboWrapEpoch;
 
-        // Cached LLJoint* pointers matching skin->mJointNums
+        // Monotonic byte cursor in ring when mUboOffset was written (eliminates global wrap cliff)
+        U64 mUboWrittenCursor;
+
+        // Avatar pose serial for which mGLMp (CPU) / mUboOffset (GPU) were computed
+        U64 mCpuPoseSerial;
+        U64 mUboPoseSerial;
+
+        // Last frame this skin was drawn (prunes detached skins from parallel precompute)
+        U32 mLastUsedFrame;
+
+        // Cached LLJoint* pointers & inverse bind matrices (owned per entry, 100% worker-thread safe)
         std::vector<LLJoint*> mCachedJoints;
+        std::vector<LLMatrix4a> mCachedInvBind;
 
-        // Fallback float array (only populated if GL 4.4 persistent buffer storage is unavailable)
+        // Packed 3x4 bone matrices in L1-cached CPU memory (single sequential memcpy to WC UBO)
         std::vector<F32> mGLMp;
 
         MatrixPaletteCache() :
@@ -987,7 +1026,10 @@ public:
             mCachedSkeletonSerial(0xFFFFFFFFu),
             mUboOffset(0xFFFFFFFFu),
             mUboGen(0),
-            mUboWrapEpoch(0)
+            mUboWrittenCursor(0),
+            mCpuPoseSerial(0),
+            mUboPoseSerial(0),
+            mLastUsedFrame(0)
         {
         }
     };
@@ -997,8 +1039,10 @@ public:
     // Will update said entry if it hasn't been updated yet this frame
     const MatrixPaletteCache& updateSkinInfoMatrixPalette(const LLMeshSkinInfo* skinInfo);
 
-    // Bind the persistent bone UBO range for this cached palette to UB_AVATAR_MATRIX_PALETTE
+    // Bind the persistent bone UBO/SSBO for this cached palette
     static void bindMatrixPaletteUBO(const MatrixPaletteCache& mpc);
+    static void bindBoneSSBO();
+    static inline U32 getBoneBaseInstance(const MatrixPaletteCache& mpc) { return (mpc.mUboOffset != 0xFFFFFFFFu) ? (mpc.mUboOffset >> 4) : 0u; }
     static void cleanupBoneUboRing();
 
     // Parallel flat arrays of LLMeshSkinInfo::mHash -> MatrixPaletteCache (L1-resident, zero hash-node chasing)

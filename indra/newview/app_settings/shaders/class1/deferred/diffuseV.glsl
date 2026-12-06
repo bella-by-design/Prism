@@ -45,7 +45,9 @@ uniform mat4 modelview_matrix;
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
 uniform mat4 projection_matrix;
-
+#ifdef HAS_RIGGED_BINDLESS
+flat out int vary_draw_id;
+#endif
 #endif
 
 void main()
@@ -56,6 +58,9 @@ void main()
     vary_position = pos.xyz;
     gl_Position = projection_matrix * pos;
     vary_normal = normalize(mat3(modelview_matrix) * (mat3(mat) * normal.xyz));
+#ifdef HAS_RIGGED_BINDLESS
+    vary_draw_id = gl_DrawIDARB;
+#endif
 #else
     vary_position = (modelview_matrix * vec4(position.xyz, 1.0)).xyz;
     gl_Position = modelview_projection_matrix * vec4(position.xyz, 1.0);

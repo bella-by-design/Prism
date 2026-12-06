@@ -129,7 +129,11 @@ public:
     // invokes the update handlers for each active motion
     // activates sequenced motions
     // deactivates terminated motions`
-    void updateMotions(bool force_update = false);
+    bool updateMotions(bool force_update = false, bool defer_blend = false);
+
+    // Worker-thread safe pre-evaluation of active keyframe motions and deferred pose blending.
+    void preEvaluateKeyframesParallel();
+    void finishDeferredBlend();
 
     // minimal update (e.g. while hidden)
     void updateMotionsMinimal();
@@ -231,6 +235,10 @@ protected:
     F32                 mLastInterp;
 
     U8                  mJointSignature[2][LL_CHARACTER_MAX_ANIMATED_JOINTS];
+    bool                mHasPreEvalTime = false;
+    F32                 mPreEvalCurTime = 0.f;
+    F32                 mPreEvalNextAnimTime = 0.f;
+    bool                mHasDeferredBlend = false;
 private:
     U32                 mLastCountAfterPurge; //for logging and debugging purposes
 };

@@ -62,6 +62,7 @@
 #include "llsky.h"
 #include "llspatialpartition.h"
 #include "lltexturefetch.h"
+#include "llmeshrepository.h"
 #include "llstartup.h"
 #include "llstartup.h"
 #include "lltooldraganddrop.h"
@@ -291,6 +292,15 @@ namespace
             return 1;
         }
         if (sBurstTimer.getElapsedTimeF32() < 15.f)
+        {
+            return 1;
+        }
+        if (LLMeshRepository::sLODPending > 32)
+        {
+            return 1;
+        }
+        LLTextureFetch* fetcher = LLAppViewer::getTextureFetch();
+        if (fetcher && fetcher->getNumRequests() > 128)
         {
             return 1;
         }
@@ -933,7 +943,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 ? llclamp(0.200f * gFrameIntervalSeconds.value(), 0.006f, 0.012f)
                 : ((stage == 1)
                     ? llclamp(0.100f * gFrameIntervalSeconds.value(), 0.002f, 0.004f)
-                    : (0.005f * 10.f * gFrameIntervalSeconds.value()));
+                    : llmax(0.002f, 0.005f * 10.f * gFrameIntervalSeconds.value()));
             gPipeline.createObjects(max_geom_update_time);
             gPipeline.processPartitionQ();
             gPipeline.updateGeom(max_geom_update_time);

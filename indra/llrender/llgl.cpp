@@ -952,6 +952,12 @@ PFNGLMULTIDRAWARRAYSINDIRECTCOUNTPROC    glMultiDrawArraysIndirectCount = nullpt
 PFNGLMULTIDRAWELEMENTSINDIRECTCOUNTPROC  glMultiDrawElementsIndirectCount = nullptr;
 PFNGLPOLYGONOFFSETCLAMPPROC              glPolygonOffsetClamp = nullptr;
 
+// GL_ARB_bindless_texture
+PFNGLGETTEXTUREHANDLEARBPROC             glGetTextureHandleARB = nullptr;
+PFNGLMAKETEXTUREHANDLERESIDENTARBPROC    glMakeTextureHandleResidentARB = nullptr;
+PFNGLMAKETEXTUREHANDLENONRESIDENTARBPROC glMakeTextureHandleNonResidentARB = nullptr;
+PFNGLISTEXTUREHANDLERESIDENTARBPROC      glIsTextureHandleResidentARB = nullptr;
+
 #endif
 
 LLGLManager gGLManager;
@@ -2348,6 +2354,28 @@ void LLGLManager::initExtensions()
     glGetnUniformuiv = (PFNGLGETNUNIFORMUIVPROC)LL_GET_PROC_ADDRESS("glGetnUniformuiv");
     glReadnPixels = (PFNGLREADNPIXELSPROC)LL_GET_PROC_ADDRESS("glReadnPixels");
     glTextureBarrier = (PFNGLTEXTUREBARRIERPROC)LL_GET_PROC_ADDRESS("glTextureBarrier");
+
+    if (mGLExtensions.contains("GL_ARB_bindless_texture"))
+    {
+        glGetTextureHandleARB = (PFNGLGETTEXTUREHANDLEARBPROC)LL_GET_PROC_ADDRESS("glGetTextureHandleARB");
+        glMakeTextureHandleResidentARB = (PFNGLMAKETEXTUREHANDLERESIDENTARBPROC)LL_GET_PROC_ADDRESS("glMakeTextureHandleResidentARB");
+        glMakeTextureHandleNonResidentARB = (PFNGLMAKETEXTUREHANDLENONRESIDENTARBPROC)LL_GET_PROC_ADDRESS("glMakeTextureHandleNonResidentARB");
+        glIsTextureHandleResidentARB = (PFNGLISTEXTUREHANDLERESIDENTARBPROC)LL_GET_PROC_ADDRESS("glIsTextureHandleResidentARB");
+    }
+
+    mHasBindlessTexture = !mIsApple
+        && mGLExtensions.contains("GL_ARB_bindless_texture")
+        && glGetTextureHandleARB != nullptr
+        && glMakeTextureHandleResidentARB != nullptr
+        && glMakeTextureHandleNonResidentARB != nullptr;
+    mHasRiggedSSBO = !mIsApple
+        && mGLVersion >= 4.29f
+        && glBindBufferBase != nullptr
+        && glDrawElementsInstancedBaseVertexBaseInstance != nullptr
+        && glMultiDrawElementsIndirect != nullptr
+        && glBufferStorage != nullptr
+        && glMapBufferRange != nullptr
+        && (mGLVersion >= 4.59f || mGLExtensions.contains("GL_ARB_shader_draw_parameters"));
 
     // GL_VERSION_4_6
     if (mGLVersion < 4.59f)

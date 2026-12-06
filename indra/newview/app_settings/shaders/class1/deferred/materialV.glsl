@@ -34,6 +34,9 @@ uniform mat4 modelview_projection_matrix;
 
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
+#ifdef HAS_RIGGED_BINDLESS
+flat out int vary_draw_id;
+#endif
 #else
 uniform mat3 normal_matrix;
 #endif
@@ -79,6 +82,9 @@ void main()
     vary_position = pos;
 
     gl_Position = projection_matrix * vec4(pos, 1.0);
+#ifdef HAS_RIGGED_BINDLESS
+    vary_draw_id = gl_DrawIDARB;
+#endif
 
 #else
     //transform vertex

@@ -303,6 +303,7 @@ public:
     std::vector<GLint> mAttribute; //lookup table of attribute enum to attribute channel
 #endif
     U32 mAttributeMask;  //mask of which reserved attributes are set (lines up with LLVertexBuffer::getTypeMask())
+    bool mHasRiggedBindless = false;
     std::vector<GLint> mUniform;   //lookup table of uniform enum to uniform location
     LLStaticStringTable<GLint> mUniformMap; //lookup map of uniform name to uniform location
     typedef std::unordered_map<GLint, LLVector4> uniform_value_map_t;

@@ -361,9 +361,9 @@ const S32 REQUEST_LOW_WATER_MAX = 75;
 // </FS:Ansariel> [UDP Assets]
 
 constexpr S32 REQUEST2_HIGH_WATER_MIN = 32;                 // Limits for GetMesh2 regions
-constexpr S32 REQUEST2_HIGH_WATER_MAX = 200;
+constexpr S32 REQUEST2_HIGH_WATER_MAX = 300;
 constexpr S32 REQUEST2_LOW_WATER_MIN = 16;
-constexpr S32 REQUEST2_LOW_WATER_MAX = 100;
+constexpr S32 REQUEST2_LOW_WATER_MAX = 150;
 
 constexpr U32 LARGE_MESH_FETCH_THRESHOLD = 1U << 21;        // Size at which requests goes to narrow/slow queue
 constexpr long SMALL_MESH_XFER_TIMEOUT = 120L;              // Seconds to complete xfer, small mesh downloads
@@ -4865,9 +4865,10 @@ void LLMeshRepository::notifyLoadedMeshes()
                 std::partial_sort(mPendingRequests.begin(), mPendingRequests.begin() + push_count,
                                   mPendingRequests.end(), PendingRequestBase::CompareScoreGreater());
             }
-            while (!mPendingRequests.empty() && push_count > 0)
+            const size_t to_push = llmin(mPendingRequests.size(), static_cast<size_t>(llmax(push_count, 0)));
+            for (size_t idx = 0; idx < to_push; ++idx)
             {
-                std::shared_ptr<PendingRequestBase>& req_p = mPendingRequests.front();
+                std::shared_ptr<PendingRequestBase>& req_p = mPendingRequests[idx];
                 // todo: check hasTrackedData here and erase request if none
                 // since this is supposed to mean that request was removed
                 switch (req_p->getRequestType())
@@ -4890,8 +4891,10 @@ void LLMeshRepository::notifyLoadedMeshes()
                     LL_ERRS() << "Unknown request type in LLMeshRepository::notifyLoadedMeshes" << LL_ENDL;
                     break;
                 }
-                mPendingRequests.erase(mPendingRequests.begin());
-                push_count--;
+            }
+            if (to_push > 0)
+            {
+                mPendingRequests.erase(mPendingRequests.begin(), mPendingRequests.begin() + static_cast<ptrdiff_t>(to_push));
             }
         }
 

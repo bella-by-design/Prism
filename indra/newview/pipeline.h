@@ -198,6 +198,8 @@ public:
 
     void        doOcclusion(LLCamera& camera);
     void        markNotCulled(LLSpatialGroup* group, LLCamera &camera);
+    void        markNotCulledShadow(LLSpatialGroup* group);
+    static bool sWorldCamDistActive;
     void        markMoved(LLDrawable *drawablep, bool damped_motion = false);
     void        markShift(LLDrawable *drawablep);
     void        markTextured(LLDrawable *drawablep);

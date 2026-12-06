@@ -35,6 +35,23 @@ uniform float minimum_alpha;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params;
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 void mirrorClip(vec3 pos);
 vec4 encodeNormal(vec3 n, float env, float gbuffer_flag);
 
@@ -42,12 +59,23 @@ void main()
 {
     mirrorClip(vary_position);
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
+    vec4 col = (use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy)) * vertex_color;
+    float min_a = use_bindless ? dd.params.x : minimum_alpha;
+    if (col.a < min_a)
+    {
+        discard;
+    }
+#else
     vec4 col = diffuseLookup(vary_texcoord0.xy) * vertex_color;
 
     if (col.a < minimum_alpha)
     {
         discard;
     }
+#endif
 
     frag_data[0] = vec4(col.rgb, 0.0);
     frag_data[1] = vec4(0,0,0,0);

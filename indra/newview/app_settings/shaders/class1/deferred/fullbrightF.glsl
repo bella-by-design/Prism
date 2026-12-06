@@ -35,6 +35,23 @@ in vec3 vary_position;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params;
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 vec3 srgb_to_linear(vec3 cs);
 vec3 linear_to_srgb(vec3 cl);
 
@@ -59,6 +76,23 @@ void main()
     waterClip(vary_position.xyz);
 #endif
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
+#ifdef HAS_DIFFUSE_LOOKUP
+    vec4 color = use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy);
+#else
+    vec4 color = use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
+#endif
+    float final_alpha = color.a * vertex_color.a;
+#ifdef HAS_ALPHA_MASK
+    float min_a = use_bindless ? dd.params.x : minimum_alpha;
+    if (color.a < min_a)
+    {
+        discard;
+    }
+#endif
+#else
 #ifdef HAS_DIFFUSE_LOOKUP
     vec4 color = diffuseLookup(vary_texcoord0.xy);
 #else
@@ -72,6 +106,7 @@ void main()
     {
         discard;
     }
+#endif
 #endif
 
     color.rgb *= vertex_color.rgb;

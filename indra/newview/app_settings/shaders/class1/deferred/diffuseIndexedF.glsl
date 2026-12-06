@@ -32,6 +32,23 @@ in vec4 vertex_color;
 in vec2 vary_texcoord0;
 in vec3 vary_position;
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params;
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 void mirrorClip(vec3 pos);
 vec4 encodeNormal(vec3 n, float env, float gbuffer_flag);
 
@@ -40,7 +57,12 @@ vec3 linear_to_srgb(vec3 c);
 void main()
 {
     mirrorClip(vary_position);
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+    uvec2 dh = draw_data[vary_draw_id].diffuseHandle;
+    vec3 col = vertex_color.rgb * (((dh.x | dh.y) != 0u) ? texture(sampler2D(dh), vary_texcoord0.xy).rgb : diffuseLookup(vary_texcoord0.xy).rgb);
+#else
     vec3 col = vertex_color.rgb * diffuseLookup(vary_texcoord0.xy).rgb;
+#endif
 
     vec3 spec;
     spec.rgb = vec3(vertex_color.a);

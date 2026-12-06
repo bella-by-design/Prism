@@ -46,6 +46,9 @@ out vec2 vary_texcoord0;
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
 uniform mat4 projection_matrix;
+#ifdef HAS_RIGGED_BINDLESS
+flat out int vary_draw_id;
+#endif
 #endif
 
 void main()
@@ -58,6 +61,9 @@ void main()
     mat4 mat = getObjectSkinnedTransform();
     vec4 pos = modelview_matrix * (mat * vert);
     gl_Position = projection_matrix * pos;
+#ifdef HAS_RIGGED_BINDLESS
+    vary_draw_id = gl_DrawIDARB;
+#endif
 #else
     vec4 pos = (modelview_matrix * vert);
     gl_Position = modelview_projection_matrix*vec4(position.xyz, 1.0);

@@ -26,6 +26,11 @@
 
 #include "llviewerprecompiledheaders.h"
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
 #include "llviewerobjectlist.h"
 
 #include "message.h"
@@ -1147,13 +1152,189 @@ void LLViewerObjectList::update(LLAgent &agent)
             }
         }
         // Pass 2: update avatars after their parent vehicles so seated avatars never lag 1 frame behind.
+        // Multi-threaded 8-worker pool runs keyframe curve evaluation, pose blending, world matrix propagation,
+        // and skinning matrix palette math in parallel across all active non-self avatars.
+        static std::vector<LLVOAvatar*> sParallelAvatars;
+        static std::vector<std::pair<LLVOAvatar*, bool>> sDeferredPassB;
+        sParallelAvatars.clear();
+        sDeferredPassB.clear();
+
         for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
-            idle_iter != idle_end; idle_iter++)
+            idle_iter != idle_end; ++idle_iter)
         {
             objectp = *idle_iter;
             if (objectp->isAvatar())
             {
-                objectp->idleUpdate(agent, frame_time);
+                LLVOAvatar* av = static_cast<LLVOAvatar*>(objectp);
+                if (!av->isSelf() && !av->isControlAvatar() && !av->isDead())
+                {
+                    sParallelAvatars.push_back(av);
+                }
+            }
+        }
+
+        if (sParallelAvatars.size() >= 4)
+        {
+            struct AvatarWorkerPool
+            {
+                enum : size_t { NUM_WORKERS = 7 }; // 7 workers + main thread = 8 cores
+                std::thread workers[NUM_WORKERS];
+                std::mutex mtx;
+                std::condition_variable cv_work;
+                std::atomic<U64> epoch{ 0 };
+                std::atomic<size_t> next_idx{ 0 };
+                std::atomic<size_t> active_done{ 0 };
+                std::atomic<int> sleeping{ 0 };
+                std::atomic<bool> stop{ false };
+                int mode = 0; // 0 = preEval keyframes, 1 = Pass B (blend + world mats + bone palettes)
+                LLVOAvatar* const* avs = nullptr;
+                const std::pair<LLVOAvatar*, bool>* pass_b_items = nullptr;
+                size_t total = 0;
+
+                void runWork()
+                {
+                    const size_t n = total;
+                    if (mode == 0)
+                    {
+                        for (;;)
+                        {
+                            const size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
+                            if (i >= n) break;
+                            avs[i]->preEvaluateKeyframesParallel();
+                        }
+                    }
+                    else
+                    {
+                        for (;;)
+                        {
+                            const size_t i = next_idx.fetch_add(1, std::memory_order_relaxed);
+                            if (i >= n) break;
+                            pass_b_items[i].first->idleUpdateParallelPassB();
+                        }
+                    }
+                }
+
+                AvatarWorkerPool()
+                {
+                    for (size_t t = 0; t < NUM_WORKERS; ++t)
+                    {
+                        workers[t] = std::thread([this]()
+                        {
+                            U64 last_epoch = 0;
+                            while (!stop.load(std::memory_order_acquire))
+                            {
+                                U64 cur = epoch.load(std::memory_order_acquire);
+                                if (cur == last_epoch)
+                                {
+                                    for (int spin = 0; spin < 256; ++spin)
+                                    {
+                                        cur = epoch.load(std::memory_order_acquire);
+                                        if (cur != last_epoch || stop.load(std::memory_order_relaxed)) break;
+                                        _mm_pause();
+                                    }
+                                    if (cur == last_epoch && !stop.load(std::memory_order_acquire))
+                                    {
+                                        std::unique_lock<std::mutex> lk(mtx);
+                                        sleeping.fetch_add(1, std::memory_order_relaxed);
+                                        cv_work.wait(lk, [&]() {
+                                            return epoch.load(std::memory_order_acquire) != last_epoch || stop.load(std::memory_order_acquire);
+                                        });
+                                        sleeping.fetch_sub(1, std::memory_order_relaxed);
+                                        cur = epoch.load(std::memory_order_acquire);
+                                    }
+                                }
+                                if (stop.load(std::memory_order_acquire)) break;
+                                last_epoch = cur;
+                                runWork();
+                                active_done.fetch_add(1, std::memory_order_release);
+                            }
+                        });
+                    }
+                }
+
+                ~AvatarWorkerPool()
+                {
+                    stop.store(true, std::memory_order_release);
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                    }
+                    cv_work.notify_all();
+                    for (size_t t = 0; t < NUM_WORKERS; ++t)
+                    {
+                        if (workers[t].joinable()) workers[t].join();
+                    }
+                }
+
+                void dispatch(int run_mode, size_t n, LLVOAvatar* const* av_ptr, const std::pair<LLVOAvatar*, bool>* pb_ptr)
+                {
+                    if (n == 0) return;
+                    mode = run_mode;
+                    total = n;
+                    avs = av_ptr;
+                    pass_b_items = pb_ptr;
+                    next_idx.store(0, std::memory_order_relaxed);
+                    active_done.store(0, std::memory_order_relaxed);
+                    epoch.fetch_add(1, std::memory_order_release);
+                    if (sleeping.load(std::memory_order_acquire) > 0)
+                    {
+                        std::lock_guard<std::mutex> lk(mtx);
+                        cv_work.notify_all();
+                    }
+                    runWork();
+                    while (active_done.load(std::memory_order_acquire) < NUM_WORKERS)
+                    {
+                        _mm_pause();
+                    }
+                }
+            };
+            static AvatarWorkerPool sAvatarPool;
+
+            // Parallel Pass A: pre-evaluate active LLKeyframeMotion curves across 8 threads
+            sAvatarPool.dispatch(0, sParallelAvatars.size(), sParallelAvatars.data(), nullptr);
+
+            // Main-thread Pass 2a: run self/control avatars synchronously, and Phase 1 for non-self avatars
+            for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
+                idle_iter != idle_end; ++idle_iter)
+            {
+                objectp = *idle_iter;
+                if (!objectp->isAvatar()) continue;
+                LLVOAvatar* av = static_cast<LLVOAvatar*>(objectp);
+                if (av->isSelf() || av->isControlAvatar() || av->isDead())
+                {
+                    av->idleUpdate(agent, frame_time);
+                }
+                else
+                {
+                    bool detailed = false;
+                    if (av->idleUpdatePhase1(agent, frame_time, detailed))
+                    {
+                        sDeferredPassB.emplace_back(av, detailed);
+                    }
+                }
+            }
+
+            // Parallel Pass B: pose blending + world matrix propagation + CPU bone matrix palette math across 8 threads
+            if (!sDeferredPassB.empty())
+            {
+                sAvatarPool.dispatch(1, sDeferredPassB.size(), nullptr, sDeferredPassB.data());
+
+                // Main-thread Pass 2b: finish head offset, footsteps, attachments, name tags
+                for (const auto& item : sDeferredPassB)
+                {
+                    item.first->idleUpdatePhase2(agent, frame_time, item.second);
+                }
+            }
+        }
+        else
+        {
+            for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
+                idle_iter != idle_end; ++idle_iter)
+            {
+                objectp = *idle_iter;
+                if (objectp->isAvatar())
+                {
+                    objectp->idleUpdate(agent, frame_time);
+                }
             }
         }
 

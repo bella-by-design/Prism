@@ -6887,6 +6887,10 @@ U32 LLVolumeGeometryManager::genDrawInfo(LLSpatialGroup* group, U32 mask, LLFace
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_VOLUME("genDrawInfo - allocate");
             buffer = new LLVertexBuffer(mask);
+            if (rigged && !hud_group && !flexi && geom_count > 0 && geom_count <= 65535 && index_count > 0)
+            {
+                buffer->enableMegaArena();
+            }
             if(!buffer->allocateBuffer(geom_count, index_count))
             {
                 LL_WARNS() << "Failed to allocate group Vertex Buffer to "

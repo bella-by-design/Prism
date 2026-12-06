@@ -33,14 +33,42 @@ in vec4 vertex_color;
 in vec2 vary_texcoord0;
 uniform float minimum_alpha;
 
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params;
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 void main()
 {
+#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
+    float alpha = (use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy)).a;
+    float min_a = use_bindless ? dd.params.x : minimum_alpha;
+    if (alpha < min_a)
+    {
+        discard;
+    }
+#else
     float alpha = diffuseLookup(vary_texcoord0.xy).a;
 
     if (alpha < minimum_alpha)
     {
         discard;
     }
+#endif
 
 #if !defined(IS_FULLBRIGHT)
     alpha *= vertex_color.a;

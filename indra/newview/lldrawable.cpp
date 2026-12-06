@@ -67,6 +67,7 @@ const F32 MAX_INTERPOLATE_DISTANCE_SQUARED = 10.f * 10.f;
 const F32 OBJECT_DAMPING_TIME_CONSTANT = 0.06f;
 
 extern bool gShiftFrame;
+extern bool gCubeSnapshot;
 
 
 ////////////////////////
@@ -1552,6 +1553,12 @@ public:
 
 void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* results, bool for_select)
 {
+    if (!for_select)
+    {
+        setVisibleBridge(camera_in, false);
+        return;
+    }
+
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWABLE;
 
     if (!gPipeline.hasRenderType(mDrawableType))
@@ -1559,36 +1566,21 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
         return;
     }
 
-
-    //HACK don't draw attachments for avatars that haven't been visible in more than a frame
     LLViewerObject *vobj = mDrawable->getVObj();
-    if (LLPipeline::sShadowRender)
-    {
-        if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW3 && vobj && vobj->isAttachment())
-        {
-            return;
-        }
-        if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW2 && mRadius > 0.f && mRadius < 1.5f)
-        {
-            return;
-        }
-    }
     if (vobj && vobj->isAttachment() && !vobj->isHUDAttachment())
     {
-        LLDrawable* av;
         LLDrawable* parent = mDrawable->getParent();
-
         if (parent)
         {
             LLViewerObject* objparent = parent->getVObj();
-            av = objparent->mDrawable;
-            LLSpatialGroup* group = av->getSpatialGroup();
+            LLDrawable* av = objparent->mDrawable;
+            LLSpatialGroup* av_group = av ? av->getSpatialGroup() : nullptr;
 
             bool impostor = false;
             bool loaded = false;
             if (objparent->isAvatar())
             {
-                LLVOAvatar* avatarp = (LLVOAvatar*) objparent;
+                LLVOAvatar* avatarp = (LLVOAvatar*)objparent;
                 if (avatarp->isVisible())
                 {
                     impostor = !LLPipeline::sImpostorRender && avatarp->isImpostorCached();
@@ -1600,7 +1592,7 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
                 }
             }
 
-            if (!group ||
+            if (!av_group ||
                 LLDrawable::getCurrentFrame() - av->getVisible() > 1 ||
                 impostor ||
                 !loaded)
@@ -1610,6 +1602,103 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
         }
     }
 
+    LLSpatialGroup* group = (LLSpatialGroup*) mOctree->getListener(0);
+    group->rebound();
+
+    LLVector4a center;
+    const LLVector4a* exts = getSpatialExtents();
+    center.setAdd(exts[0], exts[1]);
+    center.mul(0.5f);
+    LLVector4a size;
+    size.setSub(exts[1], exts[0]);
+    size.mul(0.5f);
+
+    if (camera_in.AABBInFrustumNoFarClip(center, size) &&
+        AABBSphereIntersect(exts[0], exts[1], camera_in.getOrigin(), camera_in.mFrustumCornerDist))
+    {
+        if (!LLPipeline::sImpostorRender &&
+            LLPipeline::calcPixelArea(center, size, camera_in) < FORCE_INVISIBLE_AREA)
+        {
+            return;
+        }
+
+        LLDrawable::setVisible(camera_in);
+
+        results->push_back(mDrawable);
+        if (mDrawable->getVObj())
+        {
+            LLViewerObject::const_child_list_t& child_list = mDrawable->getVObj()->getChildren();
+            for (LLViewerObject::child_list_t::const_iterator iter = child_list.begin();
+                 iter != child_list.end(); iter++)
+            {
+                LLViewerObject* child = *iter;
+                LLDrawable* drawable = child->mDrawable;
+                results->push_back(drawable);
+            }
+        }
+    }
+}
+
+void LLSpatialBridge::setVisibleBridge(LLCamera& camera_in, bool avatar_verified)
+{
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWABLE;
+
+    if (!gPipeline.hasRenderType(mDrawableType))
+    {
+        return;
+    }
+
+    if (LLPipeline::sShadowRender)
+    {
+        if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW2 && mRadius > 0.f && mRadius < 1.5f)
+        {
+            return;
+        }
+        if (!avatar_verified && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW3)
+        {
+            LLViewerObject* vobj = mDrawable->getVObj();
+            if (vobj && vobj->isAttachment())
+            {
+                return;
+            }
+        }
+    }
+
+    LLViewerObject *vobj = mDrawable->getVObj();
+    if (vobj && vobj->isAttachment() && !vobj->isHUDAttachment())
+    {
+        LLDrawable* parent = mDrawable->getParent();
+        if (parent)
+        {
+            LLViewerObject* objparent = parent->getVObj();
+            LLDrawable* av = objparent->mDrawable;
+            LLSpatialGroup* av_group = av ? av->getSpatialGroup() : nullptr;
+
+            bool impostor = false;
+            bool loaded = false;
+            if (objparent->isAvatar())
+            {
+                LLVOAvatar* avatarp = (LLVOAvatar*)objparent;
+                if (avatarp->isVisible())
+                {
+                    impostor = !avatar_verified && !LLPipeline::sImpostorRender && avatarp->isImpostorCached();
+                    loaded   = avatarp->isFullyLoaded();
+                }
+                else
+                {
+                    return;
+                }
+            }
+
+            if (!av_group ||
+                LLDrawable::getCurrentFrame() - av->getVisible() > 1 ||
+                impostor ||
+                !loaded)
+            {
+                return;
+            }
+        }
+    }
 
     LLSpatialGroup* group = (LLSpatialGroup*) mOctree->getListener(0);
     group->rebound();
@@ -1636,25 +1725,34 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
 
         LLDrawable::setVisible(camera_in);
 
-        if (for_select)
+        if (LLPipeline::sShadowRender)
         {
-            results->push_back(mDrawable);
-            if (mDrawable->getVObj())
+            if (mOctree->getChildCount() == 0)
             {
-                LLViewerObject::const_child_list_t& child_list = mDrawable->getVObj()->getChildren();
-                for (LLViewerObject::child_list_t::const_iterator iter = child_list.begin();
-                     iter != child_list.end(); iter++)
+                group->setVisible();
+                gPipeline.markNotCulledShadow(group);
+            }
+            else
+            {
+                const OctreeNode* stack[64];
+                int sp = 0;
+                stack[sp++] = mOctree;
+                while (sp > 0)
                 {
-                    LLViewerObject* child = *iter;
-                    LLDrawable* drawable = child->mDrawable;
-                    results->push_back(drawable);
+                    const OctreeNode* node = stack[--sp];
+                    LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                    ng->setVisible();
+                    gPipeline.markNotCulledShadow(ng);
+                    const S32 child_count = node->getChildCount();
+                    for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                    {
+                        stack[sp++] = node->getChild(ci);
+                    }
                 }
             }
         }
-        else if (LLPipeline::sShadowRender || LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD)
+        else if (LLViewerCamera::sCurCameraID != LLViewerCamera::CAMERA_WORLD || gCubeSnapshot)
         {
-            // Shadow/non-world markNotCulled never accesses camera; skip transformCamera()
-            // and virtual OctreeTraveler recursion completely.
             if (mOctree->getChildCount() == 0)
             {
                 group->setVisible();
@@ -1687,9 +1785,23 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
         }
         else
         {
+            // Inline iterative stack walk replaces virtual OctreeTraveler::traverse.
             LLCamera trans_camera = transformCamera(camera_in);
-            LLOctreeMarkNotCulled culler(&trans_camera);
-            culler.traverse(mOctree);
+            const OctreeNode* stack[64];
+            int sp = 0;
+            stack[sp++] = mOctree;
+            while (sp > 0)
+            {
+                const OctreeNode* node = stack[--sp];
+                LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                ng->setVisible();
+                gPipeline.markNotCulled(ng, trans_camera);
+                const S32 child_count = node->getChildCount();
+                for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                {
+                    stack[sp++] = node->getChild(ci);
+                }
+            }
         }
     }
 }

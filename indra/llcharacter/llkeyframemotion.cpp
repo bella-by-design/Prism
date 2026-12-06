@@ -151,52 +151,87 @@ LLKeyframeMotion::ScaleCurve::~ScaleCurve()
 //-----------------------------------------------------------------------------
 // getValue()
 //-----------------------------------------------------------------------------
-LLVector3 LLKeyframeMotion::ScaleCurve::getValue(F32 time, F32 duration)
+void LLKeyframeMotion::ScaleCurve::buildFlat()
 {
-    LLVector3 value;
-
-    if (mKeys.empty())
+    const size_t n = mKeys.size();
+    mFlatTimes.clear();
+    mFlatKeys.clear();
+    mFlatTimes.reserve(n);
+    mFlatKeys.reserve(n);
+    for (const auto& kv : mKeys)
     {
-        value.clearVec();
-        return value;
+        mFlatTimes.push_back(kv.first);
+        mFlatKeys.push_back(kv.second);
+    }
+}
+
+LLVector3 LLKeyframeMotion::ScaleCurve::getValue(F32 time, F32 duration, size_t& last_idx) const
+{
+    const size_t n = mFlatTimes.size();
+    if (n == 0)
+    {
+        if (mKeys.empty())
+        {
+            return LLVector3::zero;
+        }
+        auto right = mKeys.lower_bound(time);
+        if (right == mKeys.end()) { --right; return right->second.mScale; }
+        if (right == mKeys.begin() || right->first == time) { return right->second.mScale; }
+        auto left = right; --left;
+        const F32 u = (time - left->first) / (right->first - left->first);
+        return interp(u, left->second, right->second);
     }
 
-    key_map_t::iterator right = mKeys.lower_bound(time);
-    if (right == mKeys.end())
+    const F32* times = mFlatTimes.data();
+    if (time <= times[0])
     {
-        // Past last key
-        --right;
-        value = right->second.mScale;
+        last_idx = 0;
+        return mFlatKeys[0].mScale;
     }
-    else if (right == mKeys.begin() || right->first == time)
+    if (time >= times[n - 1])
     {
-        // Before first key or exactly on a key
-        value = right->second.mScale;
+        last_idx = n - 1;
+        return mFlatKeys[n - 1].mScale;
+    }
+
+    size_t right_idx;
+    if (last_idx + 1 < n && times[last_idx] <= time && time <= times[last_idx + 1])
+    {
+        right_idx = last_idx + 1;
+    }
+    else if (last_idx + 2 < n && times[last_idx + 1] <= time && time <= times[last_idx + 2])
+    {
+        right_idx = last_idx + 2;
     }
     else
     {
-        // Between two keys
-        key_map_t::iterator left = right; --left;
-        F32 index_before = left->first;
-        F32 index_after = right->first;
-        ScaleKey& scale_before = left->second;
-        ScaleKey& scale_after = right->second;
-        if (right == mKeys.end())
-        {
-            scale_after = mLoopInKey;
-            index_after = duration;
-        }
-
-        F32 u = (time - index_before) / (index_after - index_before);
-        value = interp(u, scale_before, scale_after);
+        const F32* it = std::lower_bound(times, times + n, time);
+        right_idx = static_cast<size_t>(it - times);
     }
-    return value;
+
+    if (right_idx == 0)
+    {
+        last_idx = 0;
+        return mFlatKeys[0].mScale;
+    }
+    if (times[right_idx] == time)
+    {
+        last_idx = right_idx;
+        return mFlatKeys[right_idx].mScale;
+    }
+
+    const size_t left_idx = right_idx - 1;
+    last_idx = left_idx;
+    const F32 index_before = times[left_idx];
+    const F32 index_after = times[right_idx];
+    const F32 u = (time - index_before) / (index_after - index_before);
+    return interp(u, mFlatKeys[left_idx], mFlatKeys[right_idx]);
 }
 
 //-----------------------------------------------------------------------------
 // interp()
 //-----------------------------------------------------------------------------
-LLVector3 LLKeyframeMotion::ScaleCurve::interp(F32 u, ScaleKey& before, ScaleKey& after)
+LLVector3 LLKeyframeMotion::ScaleCurve::interp(F32 u, const ScaleKey& before, const ScaleKey& after) const
 {
     switch (mInterpolationType)
     {
@@ -228,51 +263,60 @@ LLKeyframeMotion::RotationCurve::~RotationCurve()
     mNumKeys = 0;
 }
 
+void LLKeyframeMotion::RotationCurve::buildFlat()
+{
+    const size_t n = mKeys.size();
+    mFlatTimes.clear();
+    mFlatKeys.clear();
+    mFlatTimes.reserve(n);
+    mFlatKeys.reserve(n);
+    for (const auto& kv : mKeys)
+    {
+        mFlatTimes.push_back(kv.first);
+        mFlatKeys.push_back(kv.second);
+    }
+}
+
 //-----------------------------------------------------------------------------
 // RotationCurve::getValue()
 //-----------------------------------------------------------------------------
-LLQuaternion LLKeyframeMotion::RotationCurve::getValue(F32 time, F32 duration)
+LLQuaternion LLKeyframeMotion::RotationCurve::getValue(F32 time, F32 duration, size_t& last_idx) const
 {
-    const size_t n = mKeys.size();
+    const size_t n = mFlatTimes.size();
     if (n == 0)
     {
-        return LLQuaternion::DEFAULT;
-    }
-
-    if (mFlatTimes.size() != n)
-    {
-        mFlatTimes.clear();
-        mFlatKeys.clear();
-        mFlatTimes.reserve(n);
-        mFlatKeys.reserve(n);
-        for (const auto& kv : mKeys)
+        if (mKeys.empty())
         {
-            mFlatTimes.push_back(kv.first);
-            mFlatKeys.push_back(kv.second);
+            return LLQuaternion::DEFAULT;
         }
-        mLastIdx = 0;
+        auto right = mKeys.lower_bound(time);
+        if (right == mKeys.end()) { --right; return right->second.mRotation; }
+        if (right == mKeys.begin() || right->first == time) { return right->second.mRotation; }
+        auto left = right; --left;
+        const F32 u = (time - left->first) / (right->first - left->first);
+        return interp(u, left->second, right->second);
     }
 
     const F32* times = mFlatTimes.data();
     if (time <= times[0])
     {
-        mLastIdx = 0;
+        last_idx = 0;
         return mFlatKeys[0].mRotation;
     }
     if (time >= times[n - 1])
     {
-        mLastIdx = n - 1;
+        last_idx = n - 1;
         return mFlatKeys[n - 1].mRotation;
     }
 
     size_t right_idx;
-    if (mLastIdx + 1 < n && times[mLastIdx] <= time && time <= times[mLastIdx + 1])
+    if (last_idx + 1 < n && times[last_idx] <= time && time <= times[last_idx + 1])
     {
-        right_idx = mLastIdx + 1;
+        right_idx = last_idx + 1;
     }
-    else if (mLastIdx + 2 < n && times[mLastIdx + 1] <= time && time <= times[mLastIdx + 2])
+    else if (last_idx + 2 < n && times[last_idx + 1] <= time && time <= times[last_idx + 2])
     {
-        right_idx = mLastIdx + 2;
+        right_idx = last_idx + 2;
     }
     else
     {
@@ -282,12 +326,12 @@ LLQuaternion LLKeyframeMotion::RotationCurve::getValue(F32 time, F32 duration)
 
     if (right_idx == 0 || times[right_idx] == time)
     {
-        mLastIdx = right_idx;
+        last_idx = right_idx;
         return mFlatKeys[right_idx].mRotation;
     }
 
     const size_t left_idx = right_idx - 1;
-    mLastIdx = left_idx;
+    last_idx = left_idx;
     const F32 index_before = times[left_idx];
     const F32 index_after = times[right_idx];
     const F32 u = (time - index_before) / (index_after - index_before);
@@ -297,7 +341,7 @@ LLQuaternion LLKeyframeMotion::RotationCurve::getValue(F32 time, F32 duration)
 //-----------------------------------------------------------------------------
 // interp()
 //-----------------------------------------------------------------------------
-LLQuaternion LLKeyframeMotion::RotationCurve::interp(F32 u, RotationKey& before, RotationKey& after)
+LLQuaternion LLKeyframeMotion::RotationCurve::interp(F32 u, const RotationKey& before, const RotationKey& after) const
 {
     switch (mInterpolationType)
     {
@@ -330,51 +374,60 @@ LLKeyframeMotion::PositionCurve::~PositionCurve()
     mNumKeys = 0;
 }
 
+void LLKeyframeMotion::PositionCurve::buildFlat()
+{
+    const size_t n = mKeys.size();
+    mFlatTimes.clear();
+    mFlatKeys.clear();
+    mFlatTimes.reserve(n);
+    mFlatKeys.reserve(n);
+    for (const auto& kv : mKeys)
+    {
+        mFlatTimes.push_back(kv.first);
+        mFlatKeys.push_back(kv.second);
+    }
+}
+
 //-----------------------------------------------------------------------------
 // PositionCurve::getValue()
 //-----------------------------------------------------------------------------
-LLVector3 LLKeyframeMotion::PositionCurve::getValue(F32 time, F32 duration)
+LLVector3 LLKeyframeMotion::PositionCurve::getValue(F32 time, F32 duration, size_t& last_idx) const
 {
-    const size_t n = mKeys.size();
+    const size_t n = mFlatTimes.size();
     if (n == 0)
     {
-        return LLVector3::zero;
-    }
-
-    if (mFlatTimes.size() != n)
-    {
-        mFlatTimes.clear();
-        mFlatKeys.clear();
-        mFlatTimes.reserve(n);
-        mFlatKeys.reserve(n);
-        for (const auto& kv : mKeys)
+        if (mKeys.empty())
         {
-            mFlatTimes.push_back(kv.first);
-            mFlatKeys.push_back(kv.second);
+            return LLVector3::zero;
         }
-        mLastIdx = 0;
+        auto right = mKeys.lower_bound(time);
+        if (right == mKeys.end()) { --right; return right->second.mPosition; }
+        if (right == mKeys.begin() || right->first == time) { return right->second.mPosition; }
+        auto left = right; --left;
+        const F32 u = (time - left->first) / (right->first - left->first);
+        return interp(u, left->second, right->second);
     }
 
     const F32* times = mFlatTimes.data();
     if (time <= times[0])
     {
-        mLastIdx = 0;
+        last_idx = 0;
         return mFlatKeys[0].mPosition;
     }
     if (time >= times[n - 1])
     {
-        mLastIdx = n - 1;
+        last_idx = n - 1;
         return mFlatKeys[n - 1].mPosition;
     }
 
     size_t right_idx;
-    if (mLastIdx + 1 < n && times[mLastIdx] <= time && time <= times[mLastIdx + 1])
+    if (last_idx + 1 < n && times[last_idx] <= time && time <= times[last_idx + 1])
     {
-        right_idx = mLastIdx + 1;
+        right_idx = last_idx + 1;
     }
-    else if (mLastIdx + 2 < n && times[mLastIdx + 1] <= time && time <= times[mLastIdx + 2])
+    else if (last_idx + 2 < n && times[last_idx + 1] <= time && time <= times[last_idx + 2])
     {
-        right_idx = mLastIdx + 2;
+        right_idx = last_idx + 2;
     }
     else
     {
@@ -384,12 +437,12 @@ LLVector3 LLKeyframeMotion::PositionCurve::getValue(F32 time, F32 duration)
 
     if (right_idx == 0 || times[right_idx] == time)
     {
-        mLastIdx = right_idx;
+        last_idx = right_idx;
         return mFlatKeys[right_idx].mPosition;
     }
 
     const size_t left_idx = right_idx - 1;
-    mLastIdx = left_idx;
+    last_idx = left_idx;
     const F32 index_before = times[left_idx];
     const F32 index_after = times[right_idx];
     const F32 u = (time - index_before) / (index_after - index_before);
@@ -401,7 +454,7 @@ LLVector3 LLKeyframeMotion::PositionCurve::getValue(F32 time, F32 duration)
 //-----------------------------------------------------------------------------
 // interp()
 //-----------------------------------------------------------------------------
-LLVector3 LLKeyframeMotion::PositionCurve::interp(F32 u, PositionKey& before, PositionKey& after)
+LLVector3 LLKeyframeMotion::PositionCurve::interp(F32 u, const PositionKey& before, const PositionKey& after) const
 {
     switch (mInterpolationType)
     {
@@ -424,7 +477,7 @@ LLVector3 LLKeyframeMotion::PositionCurve::interp(F32 u, PositionKey& before, Po
 //-----------------------------------------------------------------------------
 // JointMotion::update()
 //-----------------------------------------------------------------------------
-void LLKeyframeMotion::JointMotion::update(LLJointState* joint_state, F32 time, F32 duration)
+void LLKeyframeMotion::JointMotion::update(LLJointState* joint_state, F32 time, F32 duration, JointCurveCursors& cursors) const
 {
     // this value being 0 is the cause of https://jira.lindenlab.com/browse/SL-22678 but I haven't
     // managed to get a stack to see how it got here. Testing for 0 here will stop the crash.
@@ -440,7 +493,7 @@ void LLKeyframeMotion::JointMotion::update(LLJointState* joint_state, F32 time, 
     //-------------------------------------------------------------------------
     if ((usage & LLJointState::SCALE) && mScaleCurve.mNumKeys)
     {
-        joint_state->setScale( mScaleCurve.getValue( time, duration ) );
+        joint_state->setScale( mScaleCurve.getValue( time, duration, cursors.mScaleIdx ) );
     }
 
     //-------------------------------------------------------------------------
@@ -448,7 +501,7 @@ void LLKeyframeMotion::JointMotion::update(LLJointState* joint_state, F32 time, 
     //-------------------------------------------------------------------------
     if ((usage & LLJointState::ROT) && mRotationCurve.mNumKeys)
     {
-        joint_state->setRotation( mRotationCurve.getValue( time, duration ) );
+        joint_state->setRotation( mRotationCurve.getValue( time, duration, cursors.mRotIdx ) );
     }
 
     //-------------------------------------------------------------------------
@@ -456,7 +509,7 @@ void LLKeyframeMotion::JointMotion::update(LLJointState* joint_state, F32 time, 
     //-------------------------------------------------------------------------
     if ((usage & LLJointState::POS) && mPositionCurve.mNumKeys)
     {
-        joint_state->setPosition( mPositionCurve.getValue( time, duration ) );
+        joint_state->setPosition( mPositionCurve.getValue( time, duration, cursors.mPosIdx ) );
     }
 }
 
@@ -721,6 +774,62 @@ bool LLKeyframeMotion::onActivate()
     return true;
 }
 
+void LLKeyframeMotion::preEvaluateKeyframes(F32 time)
+{
+    mPreEvalValid = false;
+    if (!mJointMotionList)
+    {
+        return;
+    }
+
+    const F32 clamped_time = llmax(0.f, time);
+    F32 looped_time = clamped_time;
+    if (mJointMotionList->mLoop)
+    {
+        if (mJointMotionList->mDuration == 0.0f)
+        {
+            looped_time = 0.0f;
+        }
+        else if (mStopped)
+        {
+            looped_time = llmin(mJointMotionList->mDuration, mLastLoopedTime + clamped_time - mLastUpdateTime);
+        }
+        else if (clamped_time > mJointMotionList->mLoopOutPoint)
+        {
+            if ((mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint) == 0.f)
+            {
+                looped_time = mJointMotionList->mLoopOutPoint;
+            }
+            else
+            {
+                looped_time = mJointMotionList->mLoopInPoint +
+                    fmod(clamped_time - mJointMotionList->mLoopOutPoint,
+                    mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint);
+            }
+        }
+    }
+
+    const U32 num_jm = mJointMotionList->getNumJointMotions();
+    if (num_jm > mJointStates.size())
+    {
+        return;
+    }
+    if (mCurveCursors.size() < num_jm)
+    {
+        mCurveCursors.resize(num_jm);
+    }
+
+    const F32 duration = mJointMotionList->mDuration;
+    for (U32 i = 0; i < num_jm; ++i)
+    {
+        mJointMotionList->getJointMotion(i)->update(mJointStates[i], looped_time, duration, mCurveCursors[i]);
+    }
+
+    mPreEvalInputTime = clamped_time;
+    mPreEvalLoopedTime = looped_time;
+    mPreEvalValid = true;
+}
+
 //-----------------------------------------------------------------------------
 // LLKeyframeMotion::onUpdate()
 //-----------------------------------------------------------------------------
@@ -730,43 +839,72 @@ bool LLKeyframeMotion::onUpdate(F32 time, U8* joint_mask)
     // llassert(time >= 0.f);       // This will fire
     time = llmax(0.f, time);
 
-    if (mJointMotionList->mLoop)
+    const bool used_preeval = (mPreEvalValid && mPreEvalInputTime == time);
+    mPreEvalValid = false;
+
+    if (used_preeval)
     {
-        if (mJointMotionList->mDuration == 0.0f)
+        mLastLoopedTime = mPreEvalLoopedTime;
+        static const std::string sHandPosePrioKey("Hand Pose Priority");
+        static const std::string sHandPoseKey("Hand Pose");
+        LLJoint::JointPriority* pose_priority = (LLJoint::JointPriority*)mCharacter->getAnimationData(sHandPosePrioKey);
+        if (pose_priority)
         {
-            time = 0.f;
-            mLastLoopedTime = 0.0f;
-        }
-        else if (mStopped)
-        {
-            mLastLoopedTime = llmin(mJointMotionList->mDuration, mLastLoopedTime + time - mLastUpdateTime);
-        }
-        else if (time > mJointMotionList->mLoopOutPoint)
-        {
-            if ((mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint) == 0.f)
+            if (mJointMotionList->mMaxPriority >= *pose_priority)
             {
-                mLastLoopedTime = mJointMotionList->mLoopOutPoint;
+                mCharacter->setAnimationData(sHandPoseKey, &mJointMotionList->mHandPose);
+                mCharacter->setAnimationData(sHandPosePrioKey, &mJointMotionList->mMaxPriority);
+            }
+        }
+        else
+        {
+            mCharacter->setAnimationData(sHandPoseKey, &mJointMotionList->mHandPose);
+            mCharacter->setAnimationData(sHandPosePrioKey, &mJointMotionList->mMaxPriority);
+        }
+    }
+    else
+    {
+        if (mJointMotionList->mLoop)
+        {
+            if (mJointMotionList->mDuration == 0.0f)
+            {
+                time = 0.f;
+                mLastLoopedTime = 0.0f;
+            }
+            else if (mStopped)
+            {
+                mLastLoopedTime = llmin(mJointMotionList->mDuration, mLastLoopedTime + time - mLastUpdateTime);
+            }
+            else if (time > mJointMotionList->mLoopOutPoint)
+            {
+                if ((mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint) == 0.f)
+                {
+                    mLastLoopedTime = mJointMotionList->mLoopOutPoint;
+                }
+                else
+                {
+                    mLastLoopedTime = mJointMotionList->mLoopInPoint +
+                        fmod(time - mJointMotionList->mLoopOutPoint,
+                        mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint);
+                }
             }
             else
             {
-                mLastLoopedTime = mJointMotionList->mLoopInPoint +
-                    fmod(time - mJointMotionList->mLoopOutPoint,
-                    mJointMotionList->mLoopOutPoint - mJointMotionList->mLoopInPoint);
+                mLastLoopedTime = time;
             }
         }
         else
         {
             mLastLoopedTime = time;
         }
+
+        applyKeyframes(mLastLoopedTime);
     }
-    else
+
+    if (!mConstraints.empty())
     {
-        mLastLoopedTime = time;
+        applyConstraints(mLastLoopedTime, joint_mask);
     }
-
-    applyKeyframes(mLastLoopedTime);
-
-    applyConstraints(mLastLoopedTime, joint_mask);
 
     mLastUpdateTime = time;
 
@@ -778,27 +916,35 @@ bool LLKeyframeMotion::onUpdate(F32 time, U8* joint_mask)
 //-----------------------------------------------------------------------------
 void LLKeyframeMotion::applyKeyframes(F32 time)
 {
-    llassert_always (mJointMotionList->getNumJointMotions() <= mJointStates.size());
-    for (U32 i=0; i<mJointMotionList->getNumJointMotions(); i++)
+    const U32 num_jm = mJointMotionList->getNumJointMotions();
+    llassert_always (num_jm <= mJointStates.size());
+    if (mCurveCursors.size() < num_jm)
+    {
+        mCurveCursors.resize(num_jm);
+    }
+    for (U32 i = 0; i < num_jm; i++)
     {
         mJointMotionList->getJointMotion(i)->update(mJointStates[i],
                                                       time,
-                                                      mJointMotionList->mDuration );
+                                                      mJointMotionList->mDuration,
+                                                      mCurveCursors[i]);
     }
 
-    LLJoint::JointPriority* pose_priority = (LLJoint::JointPriority* )mCharacter->getAnimationData("Hand Pose Priority");
+    static const std::string sHandPosePrioKey("Hand Pose Priority");
+    static const std::string sHandPoseKey("Hand Pose");
+    LLJoint::JointPriority* pose_priority = (LLJoint::JointPriority*)mCharacter->getAnimationData(sHandPosePrioKey);
     if (pose_priority)
     {
         if (mJointMotionList->mMaxPriority >= *pose_priority)
         {
-            mCharacter->setAnimationData("Hand Pose", &mJointMotionList->mHandPose);
-            mCharacter->setAnimationData("Hand Pose Priority", &mJointMotionList->mMaxPriority);
+            mCharacter->setAnimationData(sHandPoseKey, &mJointMotionList->mHandPose);
+            mCharacter->setAnimationData(sHandPosePrioKey, &mJointMotionList->mMaxPriority);
         }
     }
     else
     {
-        mCharacter->setAnimationData("Hand Pose", &mJointMotionList->mHandPose);
-        mCharacter->setAnimationData("Hand Pose Priority", &mJointMotionList->mMaxPriority);
+        mCharacter->setAnimationData(sHandPoseKey, &mJointMotionList->mHandPose);
+        mCharacter->setAnimationData(sHandPosePrioKey, &mJointMotionList->mMaxPriority);
     }
 }
 
@@ -1830,6 +1976,9 @@ bool LLKeyframeMotion::deserialize(LLDataPacker& dp, const LLUUID& asset_id, boo
         }
 
         joint_motion->mUsage = joint_state->getUsage();
+        joint_motion->mRotationCurve.buildFlat();
+        joint_motion->mPositionCurve.buildFlat();
+        joint_motion->mScaleCurve.buildFlat();
     }
 
     if (rotation_duplicates > 0)
@@ -2410,9 +2559,12 @@ void LLKeyframeMotion::setLoopIn(F32 in_point)
             rot_curve->mLoopInKey.mTime = mJointMotionList->mLoopInPoint;
             scale_curve->mLoopInKey.mTime = mJointMotionList->mLoopInPoint;
 
-            pos_curve->mLoopInKey.mPosition = pos_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration);
-            rot_curve->mLoopInKey.mRotation = rot_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration);
-            scale_curve->mLoopInKey.mScale = scale_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration);
+            size_t dummy_idx = 0;
+            pos_curve->mLoopInKey.mPosition = pos_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration, dummy_idx);
+            dummy_idx = 0;
+            rot_curve->mLoopInKey.mRotation = rot_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration, dummy_idx);
+            dummy_idx = 0;
+            scale_curve->mLoopInKey.mScale = scale_curve->getValue(mJointMotionList->mLoopInPoint, mJointMotionList->mDuration, dummy_idx);
         }
     }
 }
@@ -2439,9 +2591,12 @@ void LLKeyframeMotion::setLoopOut(F32 out_point)
             rot_curve->mLoopOutKey.mTime = mJointMotionList->mLoopOutPoint;
             scale_curve->mLoopOutKey.mTime = mJointMotionList->mLoopOutPoint;
 
-            pos_curve->mLoopOutKey.mPosition = pos_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration);
-            rot_curve->mLoopOutKey.mRotation = rot_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration);
-            scale_curve->mLoopOutKey.mScale = scale_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration);
+            size_t dummy_idx = 0;
+            pos_curve->mLoopOutKey.mPosition = pos_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration, dummy_idx);
+            dummy_idx = 0;
+            rot_curve->mLoopOutKey.mRotation = rot_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration, dummy_idx);
+            dummy_idx = 0;
+            scale_curve->mLoopOutKey.mScale = scale_curve->getValue(mJointMotionList->mLoopOutPoint, mJointMotionList->mDuration, dummy_idx);
         }
     }
 }

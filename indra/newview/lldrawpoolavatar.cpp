@@ -386,7 +386,7 @@ void LLDrawPoolAvatar::renderShadow(S32 pass)
     }
 
     LLVOAvatar::AvatarOverallAppearance oa = avatarp->getOverallAppearance();
-    bool impostor = !LLPipeline::sImpostorRender && avatarp->isImpostor();
+    bool impostor = !LLPipeline::sImpostorRender && avatarp->isImpostorCached();
     // no shadows if the shadows are causing this avatar to breach the limit.
     if (avatarp->isTooSlow() || impostor || (oa == LLVOAvatar::AOA_INVISIBLE))
     {
@@ -394,22 +394,25 @@ void LLDrawPoolAvatar::renderShadow(S32 pass)
         return;
     }
 
-    LLDrawPoolAvatar::sShadowPass = pass;
-
+    const U8 vis_mask = avatarp->getClassicVisMaskCached();
     if (pass == SHADOW_PASS_AVATAR_OPAQUE)
     {
+        if (!(vis_mask & LLVOAvatar::CLASSIC_VIS_OPAQUE_MASK))
+        {
+            return;
+        }
+        LLDrawPoolAvatar::sShadowPass = pass;
         LLDrawPoolAvatar::sSkipTransparent = true;
         avatarp->renderSkinned();
         LLDrawPoolAvatar::sSkipTransparent = false;
     }
-    else if (pass == SHADOW_PASS_AVATAR_ALPHA_BLEND)
+    else if (pass == SHADOW_PASS_AVATAR_ALPHA_BLEND || pass == SHADOW_PASS_AVATAR_ALPHA_MASK)
     {
-        LLDrawPoolAvatar::sSkipOpaque = true;
-        avatarp->renderSkinned();
-        LLDrawPoolAvatar::sSkipOpaque = false;
-    }
-    else if (pass == SHADOW_PASS_AVATAR_ALPHA_MASK)
-    {
+        if (!(vis_mask & LLVOAvatar::CLASSIC_VIS_ALPHA_MASK))
+        {
+            return;
+        }
+        LLDrawPoolAvatar::sShadowPass = pass;
         LLDrawPoolAvatar::sSkipOpaque = true;
         avatarp->renderSkinned();
         LLDrawPoolAvatar::sSkipOpaque = false;

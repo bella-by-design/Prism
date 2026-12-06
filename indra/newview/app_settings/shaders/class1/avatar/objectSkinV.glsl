@@ -22,17 +22,27 @@
  * $/LicenseInfo$
  */
 
+#ifdef HAS_RIGGED_SSBO
+#extension GL_ARB_shader_storage_buffer_object : enable
+#extension GL_ARB_shader_draw_parameters : enable
+#endif
+
 in vec4 weight4;
 
+#ifdef HAS_RIGGED_SSBO
+layout(std430, binding = 0) readonly buffer AvatarBonePaletteSSBO
+{
+    vec4 bone_rows[];
+};
+#else
 layout (std140) uniform AvatarMatrixPalette
 {
     mat3x4 matrixPalette[MAX_JOINTS_PER_MESH_OBJECT];
 };
+#endif
 
 mat4 getObjectSkinnedTransform()
 {
-    int i;
-
     vec4 w = fract(weight4);
     vec4 index = floor(weight4);
 
@@ -46,6 +56,24 @@ mat4 getObjectSkinnedTransform()
     int i3 = int(index.z);
     int i4 = int(index.w);
 
+#ifdef HAS_RIGGED_SSBO
+    uint base = uint(gl_BaseInstanceARB);
+    uint b1 = base + uint(i1) * 3u;
+    uint b2 = base + uint(i2) * 3u;
+    uint b3 = base + uint(i3) * 3u;
+    uint b4 = base + uint(i4) * 3u;
+
+    vec4 r0 = bone_rows[b1 + 0u] * w.x + bone_rows[b2 + 0u] * w.y + bone_rows[b3 + 0u] * w.z + bone_rows[b4 + 0u] * w.w;
+    vec4 r1 = bone_rows[b1 + 1u] * w.x + bone_rows[b2 + 1u] * w.y + bone_rows[b3 + 1u] * w.z + bone_rows[b4 + 1u] * w.w;
+    vec4 r2 = bone_rows[b1 + 2u] * w.x + bone_rows[b2 + 2u] * w.y + bone_rows[b3 + 2u] * w.z + bone_rows[b4 + 2u] * w.w;
+
+    mat4 ret;
+    ret[0] = vec4(r0.xyz, 0.0);
+    ret[1] = vec4(r1.xyz, 0.0);
+    ret[2] = vec4(r2.xyz, 0.0);
+    ret[3] = vec4(r0.w, r1.w, r2.w, 1.0);
+    return ret;
+#else
     mat3x4 m = matrixPalette[i1] * w.x;
     m += matrixPalette[i2] * w.y;
     m += matrixPalette[i3] * w.z;
@@ -64,6 +92,6 @@ mat4 getObjectSkinnedTransform()
    mat3x4 dummy1 = matrixPalette[0];
    mat3x4 dummy2 = matrixPalette[MAX_JOINTS_PER_MESH_OBJECT-1];
 #endif
-
+#endif
 }
 

@@ -3311,6 +3311,236 @@ void LLVOAvatar::idleUpdate(LLAgent &agent, const F64 &time)
     // store off last frame's root position to be consistent with camera position
     mLastRootPos = mRoot->getWorldPosition();
     bool detailed_update = updateCharacter(agent);
+    idleUpdatePhase2(agent, time, detailed_update, false);
+}
+
+void LLVOAvatar::preEvaluateKeyframesParallel()
+{
+    if (isDead() || !mIsBuilt || isSelf() || isUIAvatar() || !isVisible())
+    {
+        return;
+    }
+    mMotionController.preEvaluateKeyframesParallel();
+}
+
+bool LLVOAvatar::idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_detailed_update)
+{
+    out_detailed_update = false;
+    if (isDead())
+    {
+        LL_INFOS() << "Warning!  Idle on dead avatar" << LL_ENDL;
+        return false;
+    }
+
+    static LLCachedControl<bool> friends_only(gSavedSettings, "RenderAvatarFriendsOnly", false);
+    if (friends_only()
+        && !isUIAvatar()
+        && !isControlAvatar()
+        && !isSelf()
+        && !isBuddy())
+    {
+        if (mNameText)
+        {
+            mNameIsSet = false;
+            mNameText->markDead();
+            mNameText = NULL;
+            sNumVisibleChatBubbles--;
+        }
+        deleteParticleSource();
+        mVoiceVisualizer->setVoiceEnabled(false);
+        return false;
+    }
+
+    updateTooSlow();
+
+    static LLCachedControl<bool> disable_all_render_types(gSavedSettings, "DisableAllRenderTypes");
+    if (!(gPipeline.hasRenderType(mIsControlAvatar ? LLPipeline::RENDER_TYPE_CONTROL_AV : LLPipeline::RENDER_TYPE_AVATAR))
+        && !disable_all_render_types && !isSelf())
+    {
+        if (!mIsControlAvatar)
+        {
+            idleUpdateNameTag(idleCalcNameTagPosition(mLastRootPos));
+        }
+        return false;
+    }
+
+    static LLCachedControl<S32> refreshPeriod(gSavedSettings, "AvatarExtentRefreshPeriodBatch");
+    static LLCachedControl<S32> refreshMaxPerPeriod(gSavedSettings, "AvatarExtentRefreshMaxPerBatch");
+    static S32 upd_freq = refreshPeriod;
+    static S32 lastRecalibrationFrame{ 0 };
+
+    const S32 thisFrame = LLDrawable::getCurrentFrame();
+    if (thisFrame - lastRecalibrationFrame >= upd_freq)
+    {
+        upd_freq = (((gObjectList.getAvatarCount() - 1) / refreshMaxPerPeriod) + 1) * refreshPeriod;
+        lastRecalibrationFrame = thisFrame;
+    }
+
+    if ((mLastAnimExtents[0] == LLVector3()) ||
+        (mLastAnimExtents[1] == LLVector3()))
+    {
+        mNeedsExtentUpdate = true;
+    }
+    else
+    {
+        mNeedsExtentUpdate = ((thisFrame + mID.mData[0]) % upd_freq == 0);
+    }
+
+    checkTextureLoading();
+    setPixelAreaAndAngle(gAgent);
+
+    if (!isSelf())
+    {
+        F32 current_pixel_area = getPixelArea();
+        if (mLastCulledPixelArea >= 0.f)
+        {
+            F32 pixel_area_change = fabsf(current_pixel_area - mLastCulledPixelArea) / mLastCulledPixelArea;
+            if (pixel_area_change > 0.1f)
+            {
+                sAvatarCullNeedsUpdate = true;
+                mLastCulledPixelArea = current_pixel_area;
+            }
+        }
+        else
+        {
+            sAvatarCullNeedsUpdate = true;
+            mLastCulledPixelArea = current_pixel_area;
+        }
+    }
+
+    if (mDrawable.notNull())
+    {
+        if (isSitting() && getParent())
+        {
+            LLViewerObject* root_object = (LLViewerObject*)getRoot();
+            LLDrawable* drawablep = root_object->mDrawable;
+            if (drawablep)
+            {
+                if (root_object->isSelected())
+                {
+                    gPipeline.updateMoveNormalAsync(drawablep);
+                }
+                else
+                {
+                    gPipeline.updateMoveDampedAsync(drawablep);
+                }
+            }
+        }
+        else
+        {
+            gPipeline.updateMoveDampedAsync(mDrawable);
+        }
+    }
+
+    LLQuaternion rotation = getRotation();
+    LLViewerObject::idleUpdate(agent, time);
+    setRotation(rotation);
+
+    if (!mPendingAttachment.empty())
+    {
+        lazyAttach();
+    }
+
+    mLastRootPos = mRoot->getWorldPosition();
+
+    // Split updateCharacter: run main-thread portion now, defer blend + world matrices + skinning to Pass B
+    updateDebugText();
+    if (!mIsBuilt)
+    {
+        idleUpdatePhase2(agent, time, false, false);
+        return false;
+    }
+
+    bool visible = isVisible();
+    if (mDrawable.notNull() && !visible)
+    {
+        mTimeVisible.reset();
+    }
+
+    bool needs_update = computeNeedsUpdate();
+    if (!needs_update)
+    {
+        if (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 3) == 0)
+        {
+            updateMotions(LLCharacter::HIDDEN_UPDATE);
+        }
+        idleUpdatePhase2(agent, time, false, false);
+        return false;
+    }
+
+    updateOverallAppearance();
+
+    if (getParent() && !isSitting())
+    {
+        sitOnObject((LLViewerObject*)getParent());
+    }
+    else if (!getParent() && isSitting() && !isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED))
+    {
+        LLMotion* motionp = mMotionController.findMotion(ANIM_AGENT_SIT_GROUND_CONSTRAINED);
+        if (!motionp || !mMotionController.isMotionLoading(motionp))
+        {
+            setParent(NULL);
+        }
+    }
+
+    LLVector3 xyVel = getVelocity();
+    xyVel.mV[VZ] = 0.0f;
+    F32 speed = xyVel.length();
+    bool was_sit_ground_constrained = isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED);
+    mPendingWasSitGroundConstrained = was_sit_ground_constrained;
+
+    updateRootPositionAndRotation(agent, speed, was_sit_ground_constrained);
+    mSpeed = speed;
+
+    if (!visible)
+    {
+        updateMotions(LLCharacter::HIDDEN_UPDATE);
+    }
+    else if (mSpecialRenderMode == 1)
+    {
+        updateMotions(LLCharacter::FORCE_UPDATE, true);
+    }
+    else
+    {
+        updateMotions(LLCharacter::NORMAL_UPDATE, true);
+    }
+
+    out_detailed_update = visible;
+    return true;
+}
+
+void LLVOAvatar::idleUpdateParallelPassB()
+{
+    mMotionController.finishDeferredBlend();
+
+    if (!getParent() && (isSitting() || mPendingWasSitGroundConstrained))
+    {
+        F32 off_z = (F32)LLVector3d(getHoverOffset()).mdV[VZ];
+        if (off_z != 0.0f)
+        {
+            LLVector3 pos = mRoot->getWorldPosition();
+            pos.mV[VZ] += off_z;
+            mRoot->touch();
+            mRoot->setWorldPosition(pos);
+        }
+    }
+
+    mRoot->updateWorldMatrixChildren();
+    ++mPoseSerial;
+    updateAllCachedMatrixPalettesCPU();
+}
+
+void LLVOAvatar::idleUpdatePhase2(LLAgent& agent, const F64& time, bool detailed_update, bool finish_char)
+{
+    if (finish_char)
+    {
+        updateHeadOffset();
+        updateFootstepSounds();
+        if (detailed_update)
+        {
+            mNeedsSkin = true;
+        }
+    }
 
     static LLUICachedControl<bool> visualizers_in_calls("ShowVoiceVisualizersInCalls", false);
     bool voice_enabled = (visualizers_in_calls || LLVoiceClient::getInstance()->inProximalChannel()) &&
@@ -3319,29 +3549,24 @@ void LLVOAvatar::idleUpdate(LLAgent &agent, const F64 &time)
     LLVector3 hud_name_pos = idleCalcNameTagPosition(mLastRootPos);
 
     idleUpdateVoiceVisualizer(voice_enabled, hud_name_pos);
-    idleUpdateMisc( detailed_update );
+    idleUpdateMisc(detailed_update);
     idleUpdateAppearanceAnimation();
     if (detailed_update)
     {
-        idleUpdateLipSync( voice_enabled );
+        idleUpdateLipSync(voice_enabled);
         idleUpdateLoadingEffect();
-        idleUpdateBelowWater(); // wind effect uses this
+        idleUpdateBelowWater();
         idleUpdateWindEffect();
     }
 
     idleUpdateNameTag(hud_name_pos);
 
-    // Complexity has stale mechanics, but updates still can be very rapid
-    // so spread avatar complexity calculations over frames to lesen load from
-    // rapid updates and to make sure all avatars are not calculated at once.
     S32 compl_upd_freq = 20;
     if (isControlAvatar())
     {
-        // animeshes do not (or won't) have impostors nor change outfis,
-        // no need for high frequency
         compl_upd_freq = 100;
     }
-    else if (mLastRezzedStatus <= 0) //cloud or  init
+    else if (mLastRezzedStatus <= 0)
     {
         compl_upd_freq = 60;
     }
@@ -3349,21 +3574,17 @@ void LLVOAvatar::idleUpdate(LLAgent &agent, const F64 &time)
     {
         compl_upd_freq = 5;
     }
-    else if (mLastRezzedStatus == 1) //'grey', not fully loaded
+    else if (mLastRezzedStatus == 1)
     {
         compl_upd_freq = 40;
     }
-    else if (isInMuteList()) //cheap, buffers value from search
+    else if (isInMuteList())
     {
         compl_upd_freq = 100;
     }
 
     if ((LLFrameTimer::getFrameCount() + mID.mData[0]) % compl_upd_freq == 0)
     {
-        // DEPRECATED
-        // replace with LLPipeline::profileAvatar?
-        // Avatar profile takes ~ 0.5ms while idleUpdateRenderComplexity takes ~5ms
-        // (both are unacceptably costly)
         idleUpdateRenderComplexity();
     }
     idleUpdateDebugInfo();
@@ -3486,6 +3707,7 @@ static void override_bbox(LLDrawable* drawable, LLVector4a* extents)
 void LLVOAvatar::idleUpdateMisc(bool detailed_update)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
+    LLJoint::sDebugJointStats = LLVOAvatar::sJointDebug;
     if (LLVOAvatar::sJointDebug)
     {
         LL_INFOS() << getDebugName() << ": joint touches: " << LLJoint::sNumTouches << " updates: " << LLJoint::sNumUpdates << LL_ENDL;
@@ -3526,17 +3748,13 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
                 {
                     //override rigged attachments' octree spatial extents with this avatar's bounding box
                     bool rigged = false;
-                    if (bridge)
+                    if (bridge && attached_object->mDrawable->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD))
                     {
+                        rigged = true;
                         //transform avatar bounding box into attachment's coordinate frame
                         LLVector4a extents[2];
                         bridge->transformExtents(mDrawable->getSpatialExtents(), extents);
-
-                        if (attached_object->mDrawable->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD))
-                        {
-                            rigged = true;
-                            override_bbox(attached_object->mDrawable, extents);
-                        }
+                        override_bbox(attached_object->mDrawable, extents);
                     }
 
                     // if selecting any attachments, update all of them as non-damped
@@ -3585,7 +3803,7 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
 
     mNeedsAnimUpdate = false;
 
-    if (isImpostor() && !mNeedsImpostorUpdate)
+    if (isImpostorCached() && !mNeedsImpostorUpdate)
     {
         LLVector4a ext[2];
         F32 distance;
@@ -5666,7 +5884,23 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
         root_pos.mdV[VZ] += getVisualParamWeight(AVATAR_HOVER);
 
         LLVector3 normal;
-        resolveHeightGlobal(root_pos, ground_under_pelvis, normal);
+        if (!isSelf()
+            && getVelocity().isExactlyZero()
+            && mLastGroundFrame != 0xFFFFFFFFu
+            && (gFrameCount - mLastGroundFrame) < 32u
+            && (root_pos - mLastGroundInPos).magVecSquared() < 0.0004)
+        {
+            ground_under_pelvis = mLastGroundOutPos;
+            normal = mLastGroundNorm;
+        }
+        else
+        {
+            resolveHeightGlobal(root_pos, ground_under_pelvis, normal);
+            mLastGroundInPos = root_pos;
+            mLastGroundOutPos = ground_under_pelvis;
+            mLastGroundNorm = normal;
+            mLastGroundFrame = gFrameCount;
+        }
         F32 foot_to_ground = (F32) (root_pos.mdV[VZ] - mPelvisToFoot - ground_under_pelvis.mdV[VZ]);
         bool in_air = ((!LLWorld::getInstance()->getRegionFromPosGlobal(ground_under_pelvis)) ||
                         foot_to_ground > FOOT_GROUND_COLLISION_TOLERANCE);
@@ -5718,7 +5952,7 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
         //                      << LL_ENDL;
         // }
 
-        LLControlAvatar *cav = dynamic_cast<LLControlAvatar*>(this);
+        LLControlAvatar *cav = mIsControlAvatar ? static_cast<LLControlAvatar*>(this) : nullptr;
         if (cav)
         {
             // SL-1350: Moved to LLDrawable::updateXform()
@@ -5950,6 +6184,7 @@ bool LLVOAvatar::updateCharacter(LLAgent &agent)
 
     // Update child joints as needed.
     mRoot->updateWorldMatrixChildren();
+    ++mPoseSerial;
 
     if (visible)
     {
@@ -6058,6 +6293,7 @@ void LLVOAvatar::debugBodySize() const
 void LLVOAvatar::postPelvisSetRecalc()
 {
     mRoot->updateWorldMatrixChildren();
+    ++mPoseSerial;
     computeBodySize();
     dirtyMesh(2);
 }
@@ -6218,6 +6454,48 @@ bool LLVOAvatar::shouldAlphaMask()
 //-----------------------------------------------------------------------------
 // renderSkinned()
 //-----------------------------------------------------------------------------
+U8 LLVOAvatar::getClassicVisMaskCached()
+{
+    if (mClassicVisCacheFrame == gFrameCount)
+    {
+        return mClassicVisCacheMask;
+    }
+
+    U8 mask = 0u;
+    const AvatarOverallAppearance oa = getOverallAppearance();
+    if (isUIAvatar() || (oa == AOA_JELLYDOLL && !isControlAvatar()))
+    {
+        mask |= CLASSIC_VIS_JELLY_UI;
+    }
+    if (isTextureVisible(TEX_HEAD_BAKED))  mask |= CLASSIC_VIS_HEAD;
+    if (isTextureVisible(TEX_UPPER_BAKED)) mask |= CLASSIC_VIS_UPPER;
+    if (isTextureVisible(TEX_LOWER_BAKED)) mask |= CLASSIC_VIS_LOWER;
+    if (isWearingWearableType(LLWearableType::WT_SKIRT) && (isUIAvatar() || isTextureVisible(TEX_SKIRT_BAKED)))
+    {
+        mask |= CLASSIC_VIS_SKIRT;
+    }
+    if (isTextureVisible(TEX_HAIR_BAKED) && oa != AOA_JELLYDOLL)
+    {
+        mask |= CLASSIC_VIS_HAIR;
+    }
+    if (isTextureVisible(TEX_EYES_BAKED))  mask |= CLASSIC_VIS_EYES;
+
+    mClassicVisCacheMask = mask;
+    mClassicVisCacheFrame = gFrameCount;
+    return mask;
+}
+
+LLVOAvatar::AvatarOverallAppearance LLVOAvatar::getOverallAppearanceCached()
+{
+    if (mOverallAppCacheFrame == gFrameCount)
+    {
+        return mOverallAppCacheValue;
+    }
+    mOverallAppCacheValue = getOverallAppearance();
+    mOverallAppCacheFrame = gFrameCount;
+    return mOverallAppCacheValue;
+}
+
 U32 LLVOAvatar::renderSkinned()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
@@ -6234,9 +6512,26 @@ U32 LLVOAvatar::renderSkinned()
         return num_indices;
     }
 
-    LLFace* face = mDrawable->getFace(0);
+    if (isSelf() && !gAgent.needsRenderAvatar())
+    {
+        return num_indices;
+    }
 
+    const U8 vis_mask = getClassicVisMaskCached();
+    const bool want_opaque = !LLDrawPoolAvatar::sSkipOpaque && ((vis_mask & CLASSIC_VIS_OPAQUE_MASK) != 0u || (isUIAvatar() && mIsDummy));
+    const bool want_trans  = (!LLDrawPoolAvatar::sSkipTransparent || LLPipeline::sImpostorRender) && ((vis_mask & CLASSIC_VIS_ALPHA_MASK) != 0u);
+
+    LLFace* face = mDrawable->getFace(0);
     bool needs_rebuild = !face || !face->getVertexBuffer() || mDrawable->isState(LLDrawable::REBUILD_GEOMETRY);
+
+    if (!want_opaque && !want_trans)
+    {
+        if (needs_rebuild)
+        {
+            updateMeshData();
+        }
+        return num_indices;
+    }
 
     if (needs_rebuild || mDirtyMesh)
     {   //LOD changed or new mesh created, allocate new vertex buffer if needed
@@ -6349,7 +6644,7 @@ U32 LLVOAvatar::renderSkinned()
     //--------------------------------------------------------------------
 
         bool first_pass = true;
-        if (!LLDrawPoolAvatar::sSkipOpaque)
+        if (want_opaque)
         {
             if (isUIAvatar() && mIsDummy)
             {
@@ -6362,8 +6657,7 @@ U32 LLVOAvatar::renderSkinned()
             }
             if (!isSelf() || gAgent.needsRenderHead() || LLPipeline::sShadowRender)
             {
-
-                if (isTextureVisible(TEX_HEAD_BAKED) || (getOverallAppearance() == AOA_JELLYDOLL && !isControlAvatar()) || isUIAvatar())
+                if (vis_mask & (CLASSIC_VIS_HEAD | CLASSIC_VIS_JELLY_UI))
                 {
                     LLViewerJoint* head_mesh = getViewerJoint(MESH_ID_HEAD);
                     if (head_mesh)
@@ -6373,7 +6667,7 @@ U32 LLVOAvatar::renderSkinned()
                     first_pass = false;
                 }
             }
-            if (isTextureVisible(TEX_UPPER_BAKED) || (getOverallAppearance() == AOA_JELLYDOLL && !isControlAvatar()) || isUIAvatar())
+            if (vis_mask & (CLASSIC_VIS_UPPER | CLASSIC_VIS_JELLY_UI))
             {
                 LLViewerJoint* upper_mesh = getViewerJoint(MESH_ID_UPPER_BODY);
                 if (upper_mesh)
@@ -6383,7 +6677,7 @@ U32 LLVOAvatar::renderSkinned()
                 first_pass = false;
             }
 
-            if (isTextureVisible(TEX_LOWER_BAKED) || (getOverallAppearance() == AOA_JELLYDOLL && !isControlAvatar()) || isUIAvatar())
+            if (vis_mask & (CLASSIC_VIS_LOWER | CLASSIC_VIS_JELLY_UI))
             {
                 LLViewerJoint* lower_mesh = getViewerJoint(MESH_ID_LOWER_BODY);
                 if (lower_mesh)
@@ -6394,7 +6688,7 @@ U32 LLVOAvatar::renderSkinned()
             }
         }
 
-        if (!LLDrawPoolAvatar::sSkipTransparent || LLPipeline::sImpostorRender)
+        if (want_trans)
         {
             LLGLState blend(GL_BLEND, !mIsDummy);
             num_indices += renderTransparent(first_pass);
@@ -6407,7 +6701,8 @@ U32 LLVOAvatar::renderTransparent(bool first_pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR; // <FS:Beq/> Tracy accounting for render tracking
     U32 num_indices = 0;
-    if( isWearingWearableType( LLWearableType::WT_SKIRT ) && (isUIAvatar() || isTextureVisible(TEX_SKIRT_BAKED)) )
+    const U8 vis_mask = getClassicVisMaskCached();
+    if (vis_mask & CLASSIC_VIS_SKIRT)
     {
         gGL.flush();
         LLViewerJoint* skirt_mesh = getViewerJoint(MESH_ID_SKIRT);
@@ -6426,7 +6721,7 @@ U32 LLVOAvatar::renderTransparent(bool first_pass)
             gGL.flush();
         }
 
-        if (isTextureVisible(TEX_HEAD_BAKED))
+        if (vis_mask & CLASSIC_VIS_HEAD)
         {
             LLViewerJoint* eyelash_mesh = getViewerJoint(MESH_ID_EYELASH);
             if (eyelash_mesh)
@@ -6435,7 +6730,7 @@ U32 LLVOAvatar::renderTransparent(bool first_pass)
             }
             first_pass = false;
         }
-        if (isTextureVisible(TEX_HAIR_BAKED) && (getOverallAppearance() != AOA_JELLYDOLL))
+        if (vis_mask & CLASSIC_VIS_HAIR)
         {
             LLViewerJoint* hair_mesh = getViewerJoint(MESH_ID_HAIR);
             if (hair_mesh)
@@ -11463,17 +11758,19 @@ LLViewerTexture* LLVOAvatar::getBakedTexture(const U8 te)
 
 namespace
 {
-    constexpr U32 kBoneUboRingBytes = 32u * 1024u * 1024u; // 32 MB persistent coherent UBO ring
+    constexpr U32 kBoneUboRingBytes = 128u * 1024u * 1024u; // 128 MB persistent coherent UBO ring
+    constexpr U32 kBoneUboSafetyMargin = 16u * 1024u * 1024u; // 16 MB safety guard before ring overwrite
     constexpr U32 kBoneUboBlockSize = LL_MAX_JOINTS_PER_MESH_OBJECT * 12u * sizeof(F32); // 5,280 bytes
 
     GLuint sBoneUbo = 0;
     U8* sBoneUboMapped = nullptr;
     U32 sBoneUboAlign = 256u;
     U32 sBoneUboHead = 0u;
+    U64 sBoneUboTotalWritten = 0u;
     U32 sBoneUboGen = 1u;
-    U32 sBoneUboWrapEpoch = 1u;
     U32 sLastBoundBoneUboOffset = 0xFFFFFFFFu;
     bool sBoneUboInitAttempted = false;
+    bool sBoneSsboBound = false;
 
     void ensureBoneUboRing()
     {
@@ -11483,30 +11780,86 @@ namespace
         }
         sBoneUboInitAttempted = true;
 
-        GLint align = 256;
-        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
-        sBoneUboAlign = (align > 16) ? static_cast<U32>(align) : 16u;
+        if (gGLManager.mHasRiggedSSBO)
+        {
+            // std430 vec4[] only requires 16-byte alignment; 64-byte aligns to GPU cache lines while cutting ring churn 4x.
+            sBoneUboAlign = 64u;
+        }
+        else
+        {
+            GLint align = 256;
+            glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &align);
+            sBoneUboAlign = (align > 16) ? static_cast<U32>(align) : 16u;
+        }
 
         glGenBuffers(1, &sBoneUbo);
         if (!sBoneUbo)
         {
             return;
         }
-        glBindBuffer(GL_UNIFORM_BUFFER, sBoneUbo);
+        const GLenum target = gGLManager.mHasRiggedSSBO ? GL_SHADER_STORAGE_BUFFER : GL_UNIFORM_BUFFER;
+        glBindBuffer(target, sBoneUbo);
         if (glBufferStorage)
         {
             const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-            glBufferStorage(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kBoneUboRingBytes), nullptr, flags);
-            sBoneUboMapped = static_cast<U8*>(glMapBufferRange(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(kBoneUboRingBytes), flags));
+            glBufferStorage(target, static_cast<GLsizeiptr>(kBoneUboRingBytes), nullptr, flags);
+            sBoneUboMapped = static_cast<U8*>(glMapBufferRange(target, 0, static_cast<GLsizeiptr>(kBoneUboRingBytes), flags));
         }
         if (!sBoneUboMapped)
         {
-            // Fallback for OpenGL < 4.4 contexts: single-palette dynamic UBO
-            glBufferData(GL_UNIFORM_BUFFER, static_cast<GLsizeiptr>(kBoneUboBlockSize), nullptr, GL_STREAM_DRAW);
+            // Fallback for OpenGL < 4.4 contexts: single-palette dynamic buffer
+            glBufferData(target, static_cast<GLsizeiptr>(kBoneUboBlockSize), nullptr, GL_STREAM_DRAW);
         }
-        glBindBuffer(GL_UNIFORM_BUFFER, 0);
+        glBindBuffer(target, 0);
         sBoneUboHead = 0u;
+        sBoneUboTotalWritten = 0u;
         sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+        sBoneSsboBound = false;
+        if (gGLManager.mHasRiggedSSBO && glBindBufferBase)
+        {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, sBoneUbo);
+            sBoneSsboBound = true;
+            LLVertexBuffer::resetBindlessDrawData();
+        }
+    }
+
+    inline void packMatrixPaletteCPU(F32* mp, const LLMatrix4a* invBind, LLJoint* const* joints, U32 count)
+    {
+        for (U32 i = 0; i < count; ++i)
+        {
+            LLMatrix4a res;
+            LLJoint* joint = joints[i];
+            if (joint)
+            {
+                matMulUnsafe(invBind[i], joint->getWorldMatrix4a(), res);
+            }
+            else
+            {
+                res = invBind[i];
+            }
+
+            const U32 idx = i * 12;
+#if defined(_MSC_VER) || defined(__SSE__)
+            const __m128 c0 = _mm_load_ps(res.mMatrix[0].getF32ptr());
+            const __m128 c1 = _mm_load_ps(res.mMatrix[1].getF32ptr());
+            const __m128 c2 = _mm_load_ps(res.mMatrix[2].getF32ptr());
+            const __m128 c3 = _mm_load_ps(res.mMatrix[3].getF32ptr());
+            const __m128 t0 = _mm_shuffle_ps(c0, c3, _MM_SHUFFLE(0, 0, 2, 2));
+            const __m128 r0 = _mm_shuffle_ps(c0, t0, _MM_SHUFFLE(2, 0, 1, 0));
+            const __m128 t1 = _mm_shuffle_ps(c1, c3, _MM_SHUFFLE(1, 1, 2, 2));
+            const __m128 r1 = _mm_shuffle_ps(c1, t1, _MM_SHUFFLE(2, 0, 1, 0));
+            const __m128 t2 = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(2, 2, 2, 2));
+            const __m128 r2 = _mm_shuffle_ps(c2, t2, _MM_SHUFFLE(2, 0, 1, 0));
+            _mm_storeu_ps(mp + idx + 0, r0);
+            _mm_storeu_ps(mp + idx + 4, r1);
+            _mm_storeu_ps(mp + idx + 8, r2);
+#else
+            const F32* m = res.mMatrix[0].getF32ptr();
+            mp[idx + 0] = m[0];  mp[idx + 1] = m[1];  mp[idx + 2] = m[2];   mp[idx + 3] = m[12];
+            mp[idx + 4] = m[4];  mp[idx + 5] = m[5];  mp[idx + 6] = m[6];   mp[idx + 7] = m[13];
+            mp[idx + 8] = m[8];  mp[idx + 9] = m[9];  mp[idx + 10] = m[10]; mp[idx + 11] = m[14];
+#endif
+        }
     }
 }
 
@@ -11516,19 +11869,58 @@ void LLVOAvatar::cleanupBoneUboRing()
     {
         if (sBoneUboMapped)
         {
-            glBindBuffer(GL_UNIFORM_BUFFER, sBoneUbo);
-            glUnmapBuffer(GL_UNIFORM_BUFFER);
-            glBindBuffer(GL_UNIFORM_BUFFER, 0);
+            const GLenum target = gGLManager.mHasRiggedSSBO ? GL_SHADER_STORAGE_BUFFER : GL_UNIFORM_BUFFER;
+            glBindBuffer(target, sBoneUbo);
+            glUnmapBuffer(target);
+            glBindBuffer(target, 0);
             sBoneUboMapped = nullptr;
         }
         glDeleteBuffers(1, &sBoneUbo);
         sBoneUbo = 0;
     }
     sBoneUboInitAttempted = false;
+    sBoneSsboBound = false;
     sBoneUboHead = 0u;
+    sBoneUboTotalWritten = 0u;
     ++sBoneUboGen;
-    ++sBoneUboWrapEpoch;
     sLastBoundBoneUboOffset = 0xFFFFFFFFu;
+    LLVertexBuffer::sCurrentBoneBaseInstance = 0u;
+}
+
+void LLVOAvatar::bindBoneSSBO()
+{
+    ensureBoneUboRing();
+    if (gGLManager.mHasRiggedSSBO && sBoneUbo && !sBoneSsboBound && glBindBufferBase)
+    {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, sBoneUbo);
+        sBoneSsboBound = true;
+    }
+    LLVertexBuffer::resetBindlessDrawData();
+}
+
+void LLVOAvatar::updateAllCachedMatrixPalettesCPU()
+{
+    const U32 cur_frame = gFrameCount;
+    const U32 skel_serial = mSkeletonSerialNum;
+    const U64 pose_serial = mPoseSerial;
+    for (MatrixPaletteCache& entry : mMatrixPaletteCache)
+    {
+        if (entry.mJointCount == 0
+            || entry.mCachedSkeletonSerial != skel_serial
+            || entry.mCachedJoints.size() != entry.mJointCount
+            || entry.mCachedInvBind.size() != entry.mJointCount
+            || entry.mCpuPoseSerial == pose_serial
+            || (cur_frame - entry.mLastUsedFrame) > 120u)
+        {
+            continue;
+        }
+        if (entry.mGLMp.size() != entry.mJointCount * 12u)
+        {
+            entry.mGLMp.resize(entry.mJointCount * 12u);
+        }
+        packMatrixPaletteCPU(entry.mGLMp.data(), entry.mCachedInvBind.data(), entry.mCachedJoints.data(), entry.mJointCount);
+        entry.mCpuPoseSerial = pose_serial;
+    }
 }
 
 void LLVOAvatar::bindMatrixPaletteUBO(const MatrixPaletteCache& mpc)
@@ -11536,6 +11928,28 @@ void LLVOAvatar::bindMatrixPaletteUBO(const MatrixPaletteCache& mpc)
     ensureBoneUboRing();
     if (!sBoneUbo || mpc.mJointCount == 0)
     {
+        return;
+    }
+
+    if (gGLManager.mHasRiggedSSBO)
+    {
+        if (!sBoneSsboBound && glBindBufferBase)
+        {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, sBoneUbo);
+            sBoneSsboBound = true;
+        }
+        if (sBoneUboMapped && mpc.mUboOffset != 0xFFFFFFFFu)
+        {
+            // Zero GL API calls: pass vec4 offset directly via gl_BaseInstanceARB!
+            LLVertexBuffer::sCurrentBoneBaseInstance = mpc.mUboOffset >> 4;
+        }
+        else if (!mpc.mGLMp.empty())
+        {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, sBoneUbo);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(mpc.mJointCount * 12u * sizeof(F32)), mpc.mGLMp.data());
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+            LLVertexBuffer::sCurrentBoneBaseInstance = 0u;
+        }
         return;
     }
 
@@ -11586,16 +12000,24 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
         mMatrixPaletteCache.emplace_back();
     }
     MatrixPaletteCache& entry = mMatrixPaletteCache[idx_entry];
+    entry.mLastUsedFrame = gFrameCount;
 
-    const U32 period = (!isSelf() && mUpdatePeriod > 1) ? static_cast<U32>(mUpdatePeriod) : 1u;
-    const bool ubo_stale = (sBoneUboMapped != nullptr)
-        && (entry.mUboOffset == 0xFFFFFFFFu || entry.mUboGen != sBoneUboGen || entry.mUboWrapEpoch != sBoneUboWrapEpoch);
-    if (entry.mJointCount == 0 || ubo_stale || (gFrameCount - entry.mFrame) >= period)
+    const bool skel_changed = (entry.mJointCount == 0 || entry.mCachedSkeletonSerial != mSkeletonSerialNum);
+    const bool ring_stale = (sBoneUboMapped != nullptr)
+        && (entry.mUboOffset == 0xFFFFFFFFu
+            || entry.mUboGen != sBoneUboGen
+            || (sBoneUboTotalWritten - entry.mUboWrittenCursor) >= static_cast<U64>(kBoneUboRingBytes - kBoneUboSafetyMargin));
+    const bool pose_changed = (entry.mUboPoseSerial != mPoseSerial);
+
+    if (!skel_changed && !ring_stale && !pose_changed)
     {
-        LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
+        return entry;
+    }
 
-        entry.mFrame = gFrameCount;
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
 
+    if (skel_changed)
+    {
         LLSkinningUtil::initJointNums(const_cast<LLMeshSkinInfo*>(skin), this);
         const U32 count = LLSkinningUtil::getMeshJointCount(skin);
         if (count == 0 || skin->mInvBindMatrix.size() < count)
@@ -11606,82 +12028,54 @@ const LLVOAvatar::MatrixPaletteCache& LLVOAvatar::updateSkinInfoMatrixPalette(co
             return entry;
         }
 
-        if (entry.mCachedSkeletonSerial != mSkeletonSerialNum || entry.mCachedJoints.size() != count)
+        entry.mCachedJoints.resize(count);
+        entry.mCachedInvBind.resize(count);
+        const S32* jointNums = skin->mJointNums.data();
+        LLJoint** cached = entry.mCachedJoints.data();
+        for (U32 j = 0; j < count; ++j)
         {
-            entry.mCachedJoints.resize(count);
-            const S32* jointNums = skin->mJointNums.data();
-            LLJoint** cached = entry.mCachedJoints.data();
-            for (U32 j = 0; j < count; ++j)
-            {
-                cached[j] = getJoint(jointNums[j]);
-            }
-            entry.mCachedSkeletonSerial = mSkeletonSerialNum;
+            cached[j] = getJoint(jointNums[j]);
+            entry.mCachedInvBind[j] = skin->mInvBindMatrix[j];
         }
-
         entry.mJointCount = count;
+        entry.mCachedSkeletonSerial = mSkeletonSerialNum;
+        entry.mCpuPoseSerial = 0u;
+    }
 
-        F32* mp = nullptr;
-        if (sBoneUboMapped)
+    const U32 count = entry.mJointCount;
+    if (entry.mCpuPoseSerial != mPoseSerial || entry.mGLMp.size() != count * 12u)
+    {
+        entry.mGLMp.resize(count * 12u);
+        packMatrixPaletteCPU(entry.mGLMp.data(), entry.mCachedInvBind.data(), entry.mCachedJoints.data(), count);
+        entry.mCpuPoseSerial = mPoseSerial;
+    }
+
+    entry.mFrame = gFrameCount;
+
+    if (sBoneUboMapped)
+    {
+        const U32 raw_bytes = count * 12u * sizeof(F32);
+        const U32 aligned_bytes = (raw_bytes + sBoneUboAlign - 1u) & ~(sBoneUboAlign - 1u);
+        if (sBoneUboHead + kBoneUboBlockSize > kBoneUboRingBytes)
         {
-            const U32 raw_bytes = count * 12u * sizeof(F32);
-            const U32 aligned_bytes = (raw_bytes + sBoneUboAlign - 1u) & ~(sBoneUboAlign - 1u);
-            if (sBoneUboHead + kBoneUboBlockSize > kBoneUboRingBytes)
-            {
-                sBoneUboHead = 0u;
-                ++sBoneUboWrapEpoch;
-                sLastBoundBoneUboOffset = 0xFFFFFFFFu;
-            }
-            entry.mUboOffset = sBoneUboHead;
-            entry.mUboGen = sBoneUboGen;
-            entry.mUboWrapEpoch = sBoneUboWrapEpoch;
-            mp = reinterpret_cast<F32*>(sBoneUboMapped + sBoneUboHead);
-            sBoneUboHead += aligned_bytes;
+            const U32 skip = kBoneUboRingBytes - sBoneUboHead;
+            sBoneUboTotalWritten += skip;
+            sBoneUboHead = 0u;
+            sLastBoundBoneUboOffset = 0xFFFFFFFFu;
         }
-        else
-        {
-            entry.mUboOffset = 0xFFFFFFFFu;
-            entry.mGLMp.resize(count * 12);
-            mp = entry.mGLMp.data();
-        }
-
-        const LLMatrix4a* invBind = skin->mInvBindMatrix.data();
-        LLJoint* const* joints = entry.mCachedJoints.data();
-
-        for (U32 i = 0; i < count; ++i)
-        {
-            LLMatrix4a res;
-            LLJoint* joint = joints[i];
-            if (joint)
-            {
-                matMulUnsafe(invBind[i], joint->getWorldMatrix4a(), res);
-            }
-            else
-            {
-                res = invBind[i];
-            }
-
-            const U32 idx = i * 12;
-#if defined(_MSC_VER) || defined(__SSE__)
-            const __m128 c0 = _mm_load_ps(res.mMatrix[0].getF32ptr());
-            const __m128 c1 = _mm_load_ps(res.mMatrix[1].getF32ptr());
-            const __m128 c2 = _mm_load_ps(res.mMatrix[2].getF32ptr());
-            const __m128 c3 = _mm_load_ps(res.mMatrix[3].getF32ptr());
-            const __m128 t0 = _mm_shuffle_ps(c0, c3, _MM_SHUFFLE(0, 0, 2, 2));
-            const __m128 r0 = _mm_shuffle_ps(c0, t0, _MM_SHUFFLE(2, 0, 1, 0));
-            const __m128 t1 = _mm_shuffle_ps(c1, c3, _MM_SHUFFLE(1, 1, 2, 2));
-            const __m128 r1 = _mm_shuffle_ps(c1, t1, _MM_SHUFFLE(2, 0, 1, 0));
-            const __m128 t2 = _mm_shuffle_ps(c2, c3, _MM_SHUFFLE(2, 2, 2, 2));
-            const __m128 r2 = _mm_shuffle_ps(c2, t2, _MM_SHUFFLE(2, 0, 1, 0));
-            _mm_storeu_ps(mp + idx + 0, r0);
-            _mm_storeu_ps(mp + idx + 4, r1);
-            _mm_storeu_ps(mp + idx + 8, r2);
-#else
-            const F32* m = res.mMatrix[0].getF32ptr();
-            mp[idx + 0] = m[0];  mp[idx + 1] = m[1];  mp[idx + 2] = m[2];   mp[idx + 3] = m[12];
-            mp[idx + 4] = m[4];  mp[idx + 5] = m[5];  mp[idx + 6] = m[6];   mp[idx + 7] = m[13];
-            mp[idx + 8] = m[8];  mp[idx + 9] = m[9];  mp[idx + 10] = m[10]; mp[idx + 11] = m[14];
-#endif
-        }
+        entry.mUboOffset = sBoneUboHead;
+        entry.mUboGen = sBoneUboGen;
+        entry.mUboWrittenCursor = sBoneUboTotalWritten;
+        entry.mUboPoseSerial = mPoseSerial;
+        // Single sequential memcpy from L1-cached CPU buffer into Write-Combined UBO memory
+        memcpy(sBoneUboMapped + sBoneUboHead, entry.mGLMp.data(), raw_bytes);
+        sBoneUboHead += aligned_bytes;
+        sBoneUboTotalWritten += aligned_bytes;
+    }
+    else
+    {
+        entry.mUboOffset = 0xFFFFFFFFu;
+        entry.mUboPoseSerial = mPoseSerial;
     }
 
     return entry;
@@ -12754,7 +13148,7 @@ void LLVOAvatar::idleUpdateRenderComplexity()
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
     if (isControlAvatar())
     {
-        LLControlAvatar *cav = dynamic_cast<LLControlAvatar*>(this);
+        LLControlAvatar *cav = mIsControlAvatar ? static_cast<LLControlAvatar*>(this) : nullptr;
         bool is_attachment = cav && cav->mRootVolp && cav->mRootVolp->isAttachment(); // For attached animated objects
         if (is_attachment)
         {

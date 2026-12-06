@@ -28,6 +28,9 @@ uniform mat4 texture_matrix0;
 uniform mat4 modelview_matrix;
 uniform mat4 projection_matrix;
 mat4 getObjectSkinnedTransform();
+#ifdef HAS_RIGGED_BINDLESS
+flat out int vary_draw_id;
+#endif
 #else
 uniform mat4 modelview_projection_matrix;
 #endif
@@ -53,6 +56,9 @@ void main()
     mat4 mat = getObjectSkinnedTransform();
     vec4 pos = modelview_matrix * (mat * pre_pos);
     pos = projection_matrix * pos;
+#ifdef HAS_RIGGED_BINDLESS
+    vary_draw_id = gl_DrawIDARB;
+#endif
 #else
     vec4 pre_pos = vec4(position.xyz, 1.0);
     vec4 pos = modelview_projection_matrix * pre_pos;

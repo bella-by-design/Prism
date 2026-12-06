@@ -170,12 +170,13 @@ void LLCharacter::requestStopMotion( LLMotion* motion)
 //-----------------------------------------------------------------------------
 // updateMotions()
 //-----------------------------------------------------------------------------
-void LLCharacter::updateMotions(e_update_t update_type)
+bool LLCharacter::updateMotions(e_update_t update_type, bool defer_blend)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
     if (update_type == HIDDEN_UPDATE)
     {
         mMotionController.updateMotionsMinimal();
+        return false;
     }
     else
     {
@@ -185,9 +186,7 @@ void LLCharacter::updateMotions(e_update_t update_type)
             mMotionController.unpauseAllMotions();
         }
         bool force_update = (update_type == FORCE_UPDATE);
-        {
-            mMotionController.updateMotions(force_update);
-        }
+        return mMotionController.updateMotions(force_update, defer_blend);
     }
 }
 
@@ -237,7 +236,7 @@ void LLCharacter::dumpCharacter( LLJoint* joint )
 //-----------------------------------------------------------------------------
 // setAnimationData()
 //-----------------------------------------------------------------------------
-void LLCharacter::setAnimationData(std::string name, void *data)
+void LLCharacter::setAnimationData(const std::string& name, void *data)
 {
     mAnimationData[name] = data;
 }
@@ -245,7 +244,7 @@ void LLCharacter::setAnimationData(std::string name, void *data)
 //-----------------------------------------------------------------------------
 // getAnimationData()
 //-----------------------------------------------------------------------------
-void* LLCharacter::getAnimationData(std::string name)
+void* LLCharacter::getAnimationData(const std::string& name)
 {
     return get_if_there(mAnimationData, name, (void*)NULL);
 }
@@ -253,7 +252,7 @@ void* LLCharacter::getAnimationData(std::string name)
 //-----------------------------------------------------------------------------
 // removeAnimationData()
 //-----------------------------------------------------------------------------
-void LLCharacter::removeAnimationData(std::string name)
+void LLCharacter::removeAnimationData(const std::string& name)
 {
     mAnimationData.erase(name);
 }

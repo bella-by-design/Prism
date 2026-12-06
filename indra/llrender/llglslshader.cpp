@@ -385,6 +385,7 @@ void LLGLSLShader::unloadInternal()
 
         mProgramObject = 0;
     }
+    mHasRiggedBindless = false;
 
     if (mTimerQuery)
     {
@@ -1024,6 +1025,11 @@ bool LLGLSLShader::mapUniforms()
             glUniformBlockBinding(mProgramObject, UBOBlockIndex, i);
         }
     }
+
+    mHasRiggedBindless = gGLManager.mHasRiggedSSBO
+        && gGLManager.mHasBindlessTexture
+        && glGetProgramResourceIndex != nullptr
+        && (glGetProgramResourceIndex(mProgramObject, GL_SHADER_STORAGE_BLOCK, "RiggedDrawDataSSBO") != GL_INVALID_INDEX);
 
     unbind();
 
@@ -2090,7 +2096,7 @@ LLUUID LLGLSLShader::hash()
     hash_obj.update(gGLManager.mGLVendor);
     hash_obj.update(gGLManager.mGLRenderer);
     hash_obj.update(gGLManager.mGLVersionString);
-    static const std::string sShaderCacheSalt("bella-firestorm-r10");
+    static const std::string sShaderCacheSalt("bella-firestorm-r12");
     hash_obj.update(sShaderCacheSalt);
     return hash_obj.digest();
 }

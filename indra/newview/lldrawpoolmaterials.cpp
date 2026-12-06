@@ -188,6 +188,317 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
     bool skipLastSkin = false;
     LLVertexBuffer* lastVB = nullptr;
 
+    if (rigged && gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && LLVertexBuffer::isMegaArenaActive())
+    {
+        const bool use_bindless = LLGLSLShader::sCurBoundShaderPtr && LLGLSLShader::sCurBoundShaderPtr->mHasRiggedBindless;
+        if (use_bindless)
+        {
+            auto resolveTexHandle = [](LLTexture* tex) -> U64 {
+                if (!tex)
+                {
+                    tex = LLViewerFetchedTexture::sWhiteImagep.get();
+                    if (!tex) return 0;
+                }
+                LLImageGL* gl_tex = tex->getGLTexture();
+                if (!gl_tex || gl_tex->getTexName() == 0 || gl_tex->getTarget() != LLTexUnit::TT_TEXTURE)
+                {
+                    return 0;
+                }
+                tex->setActive();
+                return gl_tex->getBindlessHandle();
+            };
+
+            static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sBindlessMatCmds;
+            static std::vector<LLVertexBuffer::RiggedDrawData> sBindlessMatData;
+            static std::vector<LLDrawInfo*> sFallbackMatDraws;
+            sBindlessMatCmds.clear();
+            sBindlessMatData.clear();
+            sFallbackMatDraws.clear();
+
+            const LLVOAvatar* megaLastAvatar = nullptr;
+            U64 megaLastMeshId = 0;
+            bool megaLastValid = false;
+            U32 megaLastBaseInst = 0u;
+
+            for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+            {
+                LLDrawInfo* info = *i;
+                LLCullResult::increment_iterator(i, end);
+                if (!info || !info->mCount)
+                {
+                    continue;
+                }
+                LLVertexBuffer* vb = info->mVertexBuffer.get();
+                if (vb && vb->isMegaArena() && info->mModelMatrix == nullptr && info->mTextureMatrix == nullptr && info->mAvatar && info->mSkinInfo)
+                {
+                    const U64 dh = resolveTexHandle(info->mTexture.get());
+                    const U64 nh = (normChannel > -1) ? resolveTexHandle(info->mNormalMap) : 0;
+                    const U64 sh = (specChannel > -1) ? resolveTexHandle(info->mSpecularMap) : 0;
+                    if (dh != 0 && (normChannel == -1 || nh != 0) && (specChannel == -1 || sh != 0))
+                    {
+                        if (info->mAvatar != megaLastAvatar || info->mSkinInfo->mHash != megaLastMeshId)
+                        {
+                            const LLVOAvatar::MatrixPaletteCache& mpc = info->mAvatar->updateSkinInfoMatrixPalette(info->mSkinInfo);
+                            megaLastAvatar = info->mAvatar;
+                            megaLastMeshId = info->mSkinInfo->mHash;
+                            megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
+                            megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                        }
+                        if (megaLastValid)
+                        {
+                            if (vb->isMapped())
+                            {
+                                vb->unmapBuffer();
+                            }
+                            LLVertexBuffer::RiggedDrawData dd{};
+                            dd.diffuseLo = static_cast<U32>(dh & 0xFFFFFFFFull);
+                            dd.diffuseHi = static_cast<U32>(dh >> 32);
+                            dd.normLo = static_cast<U32>(nh & 0xFFFFFFFFull);
+                            dd.normHi = static_cast<U32>(nh >> 32);
+                            dd.specLo = static_cast<U32>(sh & 0xFFFFFFFFull);
+                            dd.specHi = static_cast<U32>(sh >> 32);
+                            const LLVector4& sc = info->mSpecColor;
+                            dd.specColor[0] = sc.mV[0];
+                            dd.specColor[1] = sc.mV[1];
+                            dd.specColor[2] = sc.mV[2];
+                            dd.specColor[3] = sc.mV[3];
+                            dd.params[0] = (minAlpha > -1) ? info->mAlphaMaskCutoff : 0.f;
+                            dd.params[1] = (intensity != -1) ? info->mEnvIntensity : 0.f;
+                            dd.params[2] = (brightness > -1) ? (info->mFullbright ? 1.f : 0.f) : 0.f;
+                            dd.params[3] = 0.f;
+
+                            const U32 first_idx = vb->getMegaFirstIndex() + info->mOffset;
+                            const S32 base_vert = vb->getMegaBaseVertex();
+                            bool merged = false;
+                            if (!sBindlessMatCmds.empty())
+                            {
+                                auto& prev_c = sBindlessMatCmds.back();
+                                const auto& prev_d = sBindlessMatData.back();
+                                if (prev_c.baseVertex == base_vert
+                                    && prev_c.baseInstance == megaLastBaseInst
+                                    && prev_c.firstIndex + prev_c.count == first_idx
+                                    && memcmp(&prev_d, &dd, sizeof(dd)) == 0)
+                                {
+                                    prev_c.count += info->mCount;
+                                    merged = true;
+                                }
+                            }
+                            if (!merged)
+                            {
+                                sBindlessMatCmds.push_back({ info->mCount, 1u, first_idx, base_vert, megaLastBaseInst });
+                                sBindlessMatData.push_back(dd);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                sFallbackMatDraws.push_back(info);
+            }
+
+            if (!sBindlessMatCmds.empty())
+            {
+                LLVOAvatar::bindBoneSSBO();
+                LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask);
+                applyModelMatrix(static_cast<const LLMatrix4*>(nullptr));
+                gGL.syncMatrices();
+                LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                    sBindlessMatCmds.data(), sBindlessMatData.data(), static_cast<U32>(sBindlessMatCmds.size()));
+                LLVertexBuffer::resetBindlessDrawData();
+            }
+
+            if (sFallbackMatDraws.empty())
+            {
+                return;
+            }
+            begin = sFallbackMatDraws.data();
+            end = sFallbackMatDraws.data() + sFallbackMatDraws.size();
+        }
+        else
+        {
+        struct MegaMatDraw
+        {
+            LLTexture* normMap;
+            LLTexture* specMap;
+            LLTexture* diffuse;
+            F32 minAlphaVal;
+            F32 fullbrightVal;
+            F32 envIntensityVal;
+            LLVector4 specColorVal;
+            S32 baseVertex;
+            U32 firstIndex;
+            U32 count;
+            U32 baseInstance;
+        };
+        static std::vector<MegaMatDraw> sMegaMatDraws;
+        static std::vector<LLDrawInfo*> sFallbackMatDraws;
+        static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sMegaCmds;
+        sMegaMatDraws.clear();
+        sFallbackMatDraws.clear();
+
+        const LLVOAvatar* megaLastAvatar = nullptr;
+        U64 megaLastMeshId = 0;
+        bool megaLastValid = false;
+        U32 megaLastBaseInst = 0u;
+
+        for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+        {
+            LLDrawInfo* info = *i;
+            LLCullResult::increment_iterator(i, end);
+            if (!info || !info->mCount)
+            {
+                continue;
+            }
+            LLVertexBuffer* vb = info->mVertexBuffer.get();
+            if (vb && vb->isMegaArena() && info->mModelMatrix == nullptr && info->mTextureMatrix == nullptr && info->mAvatar && info->mSkinInfo)
+            {
+                if (info->mAvatar != megaLastAvatar || info->mSkinInfo->mHash != megaLastMeshId)
+                {
+                    const LLVOAvatar::MatrixPaletteCache& mpc = info->mAvatar->updateSkinInfoMatrixPalette(info->mSkinInfo);
+                    megaLastAvatar = info->mAvatar;
+                    megaLastMeshId = info->mSkinInfo->mHash;
+                    megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
+                    megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                }
+                if (megaLastValid)
+                {
+                    if (vb->isMapped())
+                    {
+                        vb->unmapBuffer();
+                    }
+                    sMegaMatDraws.push_back({
+                        (normChannel > -1) ? info->mNormalMap : nullptr,
+                        (specChannel > -1) ? info->mSpecularMap : nullptr,
+                        info->mTexture.get(),
+                        (minAlpha > -1) ? info->mAlphaMaskCutoff : 0.f,
+                        (brightness > -1) ? (info->mFullbright ? 1.f : 0.f) : 0.f,
+                        (intensity != -1) ? info->mEnvIntensity : 0.f,
+                        (specular > -1) ? info->mSpecColor : LLVector4(0.f, 0.f, 0.f, 0.f),
+                        vb->getMegaBaseVertex(),
+                        vb->getMegaFirstIndex() + info->mOffset,
+                        info->mCount,
+                        megaLastBaseInst
+                    });
+                }
+                continue;
+            }
+            sFallbackMatDraws.push_back(info);
+        }
+
+        if (!sMegaMatDraws.empty())
+        {
+            if (sMegaMatDraws.size() > 1)
+            {
+                std::sort(sMegaMatDraws.begin(), sMegaMatDraws.end(), [](const MegaMatDraw& a, const MegaMatDraw& b) {
+                    if (a.normMap != b.normMap) return a.normMap < b.normMap;
+                    if (a.specMap != b.specMap) return a.specMap < b.specMap;
+                    if (a.diffuse != b.diffuse) return a.diffuse < b.diffuse;
+                    if (a.minAlphaVal != b.minAlphaVal) return a.minAlphaVal < b.minAlphaVal;
+                    if (a.fullbrightVal != b.fullbrightVal) return a.fullbrightVal < b.fullbrightVal;
+                    if (a.envIntensityVal != b.envIntensityVal) return a.envIntensityVal < b.envIntensityVal;
+                    for (int c = 0; c < 4; ++c)
+                    {
+                        if (a.specColorVal.mV[c] != b.specColorVal.mV[c]) return a.specColorVal.mV[c] < b.specColorVal.mV[c];
+                    }
+                    if (a.baseVertex != b.baseVertex) return a.baseVertex < b.baseVertex;
+                    return a.firstIndex < b.firstIndex;
+                });
+            }
+
+            LLVOAvatar::bindBoneSSBO();
+            LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask);
+            applyModelMatrix(static_cast<const LLMatrix4*>(nullptr));
+            gGL.syncMatrices();
+
+            const size_t n_mega = sMegaMatDraws.size();
+            for (size_t idx = 0; idx < n_mega; )
+            {
+                const MegaMatDraw& g0 = sMegaMatDraws[idx];
+                if (specular > -1 && g0.specColorVal != lastSpecular)
+                {
+                    lastSpecular = g0.specColorVal;
+                    glUniform4fv(specular, 1, lastSpecular.mV);
+                }
+                if (intensity != -1 && lastIntensity != g0.envIntensityVal)
+                {
+                    lastIntensity = g0.envIntensityVal;
+                    glUniform1f(intensity, lastIntensity);
+                }
+                if (minAlpha > -1 && lastMinimumAlpha != g0.minAlphaVal)
+                {
+                    lastMinimumAlpha = g0.minAlphaVal;
+                    glUniform1f(minAlpha, lastMinimumAlpha);
+                }
+                if (brightness > -1 && lastFullbright != g0.fullbrightVal)
+                {
+                    lastFullbright = g0.fullbrightVal;
+                    glUniform1f(brightness, lastFullbright);
+                }
+                if (normChannel > -1 && g0.normMap != lastNormalMap)
+                {
+                    lastNormalMap = g0.normMap;
+                    llassert(lastNormalMap);
+                    gGL.getTexUnit(normChannel)->bindFast(lastNormalMap);
+                }
+                if (specChannel > -1 && g0.specMap != lastSpecMap)
+                {
+                    lastSpecMap = g0.specMap;
+                    llassert(lastSpecMap);
+                    gGL.getTexUnit(specChannel)->bindFast(lastSpecMap);
+                }
+                if (g0.diffuse != lastDiffuse)
+                {
+                    lastDiffuse = g0.diffuse;
+                    if (lastDiffuse)
+                    {
+                        gGL.getTexUnit(diffuseChannel)->bindFast(lastDiffuse);
+                    }
+                    else
+                    {
+                        gGL.getTexUnit(diffuseChannel)->unbindFast(LLTexUnit::TT_TEXTURE);
+                    }
+                }
+
+                sMegaCmds.clear();
+                while (idx < n_mega)
+                {
+                    const MegaMatDraw& d = sMegaMatDraws[idx];
+                    if (d.normMap != g0.normMap
+                        || d.specMap != g0.specMap
+                        || d.diffuse != g0.diffuse
+                        || d.minAlphaVal != g0.minAlphaVal
+                        || d.fullbrightVal != g0.fullbrightVal
+                        || d.envIntensityVal != g0.envIntensityVal
+                        || d.specColorVal != g0.specColorVal)
+                    {
+                        break;
+                    }
+                    ++idx;
+                    if (!sMegaCmds.empty())
+                    {
+                        auto& prev = sMegaCmds.back();
+                        if (prev.baseVertex == d.baseVertex
+                            && prev.baseInstance == d.baseInstance
+                            && prev.firstIndex + prev.count == d.firstIndex)
+                        {
+                            prev.count += d.count;
+                            continue;
+                        }
+                    }
+                    sMegaCmds.push_back({ d.count, 1u, d.firstIndex, d.baseVertex, d.baseInstance });
+                }
+                LLVertexBuffer::submitMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT, sMegaCmds.data(), static_cast<U32>(sMegaCmds.size()));
+            }
+        }
+
+        if (sFallbackMatDraws.empty())
+        {
+            return;
+        }
+        begin = sFallbackMatDraws.data();
+        end = sFallbackMatDraws.data() + sFallbackMatDraws.size();
+        }
+    }
+
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_MATERIAL("materials draw loop");
@@ -335,87 +646,24 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
 
             if (batch_n == 1)
             {
-                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
-            }
-            else if (glMultiDrawElementsIndirect)
-            {
-                struct DrawElementsIndirectCmd {
-                    GLuint count;
-                    GLuint instanceCount;
-                    GLuint firstIndex;
-                    GLint  baseVertex;
-                    GLuint baseInstance;
-                };
-                static GLuint sMatIndirectBO = 0;
-                static DrawElementsIndirectCmd* sMatMappedRing = nullptr;
-                static bool sMatPersistent = false;
-                static constexpr size_t RING_CAPACITY = 131072;
-                static constexpr GLsizeiptr RING_BYTES = static_cast<GLsizeiptr>(RING_CAPACITY * sizeof(DrawElementsIndirectCmd));
-                static size_t sMatCursor = 0;
-
-                if (sMatIndirectBO == 0)
-                {
-                    glGenBuffers(1, &sMatIndirectBO);
-                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sMatIndirectBO);
-                    if (glBufferStorage && glMapBufferRange)
-                    {
-                        const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
-                        glBufferStorage(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, flags);
-                        sMatMappedRing = static_cast<DrawElementsIndirectCmd*>(
-                            glMapBufferRange(GL_DRAW_INDIRECT_BUFFER, 0, RING_BYTES, flags));
-                        sMatPersistent = (sMatMappedRing != nullptr);
-                    }
-                    if (!sMatPersistent)
-                    {
-                        glBufferData(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, GL_STREAM_DRAW);
-                    }
-                }
-                else
-                {
-                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, sMatIndirectBO);
-                    if (sMatCursor + static_cast<size_t>(batch_n) > RING_CAPACITY)
-                    {
-                        if (!sMatPersistent)
-                        {
-                            glBufferData(GL_DRAW_INDIRECT_BUFFER, RING_BYTES, nullptr, GL_STREAM_DRAW);
-                        }
-                        sMatCursor = 0;
-                    }
-                }
-
-                const size_t shift = (idx_stride == 4) ? 2 : 1;
-                const GLintptr byte_off = static_cast<GLintptr>(sMatCursor * sizeof(DrawElementsIndirectCmd));
-                if (sMatPersistent)
-                {
-                    DrawElementsIndirectCmd* dst = sMatMappedRing + sMatCursor;
-                    for (GLsizei k = 0; k < batch_n; ++k)
-                    {
-                        dst[k].count = static_cast<GLuint>(counts[k]);
-                        dst[k].instanceCount = 1;
-                        dst[k].firstIndex = static_cast<GLuint>(reinterpret_cast<uintptr_t>(offsets[k]) >> shift);
-                        dst[k].baseVertex = 0;
-                        dst[k].baseInstance = 0;
-                    }
-                }
-                else
-                {
-                    DrawElementsIndirectCmd cmds[MAX_MULTI_DRAW];
-                    for (GLsizei k = 0; k < batch_n; ++k)
-                    {
-                        cmds[k].count = static_cast<GLuint>(counts[k]);
-                        cmds[k].instanceCount = 1;
-                        cmds[k].firstIndex = static_cast<GLuint>(reinterpret_cast<uintptr_t>(offsets[k]) >> shift);
-                        cmds[k].baseVertex = 0;
-                        cmds[k].baseInstance = 0;
-                    }
-                    glBufferSubData(GL_DRAW_INDIRECT_BUFFER, byte_off, batch_n * sizeof(DrawElementsIndirectCmd), cmds);
-                }
-                glMultiDrawElementsIndirect(GL_TRIANGLES, idx_type, reinterpret_cast<const void*>(byte_off), batch_n, 0);
-                sMatCursor += static_cast<size_t>(batch_n);
+                vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), params.mOffset);
             }
             else
             {
-                glMultiDrawElements(GL_TRIANGLES, counts, idx_type, offsets, batch_n);
+                LLVertexBuffer::DrawElementsIndirectCommand cmds[MAX_MULTI_DRAW];
+                const size_t shift = (idx_stride == 4) ? 2 : 1;
+                const S32 base_vert = vb->getMegaBaseVertex();
+                const U32 first_idx_base = vb->getMegaFirstIndex();
+                const U32 base_inst = (rigged && gGLManager.mHasRiggedSSBO) ? LLVertexBuffer::sCurrentBoneBaseInstance : 0u;
+                for (GLsizei k = 0; k < batch_n; ++k)
+                {
+                    cmds[k].count = static_cast<U32>(counts[k]);
+                    cmds[k].instanceCount = 1u;
+                    cmds[k].firstIndex = first_idx_base + static_cast<U32>(reinterpret_cast<uintptr_t>(offsets[k]) >> shift);
+                    cmds[k].baseVertex = base_vert;
+                    cmds[k].baseInstance = base_inst;
+                }
+                LLVertexBuffer::submitMultiDrawIndirect(LLRender::TRIANGLES, idx_type, cmds, static_cast<U32>(batch_n));
             }
         }
         else

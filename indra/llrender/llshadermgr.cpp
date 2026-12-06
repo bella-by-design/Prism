@@ -586,6 +586,18 @@ GLuint LLShaderMgr::loadShaderFile(const std::string& filename, S32 & shader_lev
             {
                 shader_code_text[shader_code_count++] = strdup("#version 400\n");
             }
+            if (gGLManager.mHasRiggedSSBO && gGLManager.mHasBindlessTexture)
+            {
+                shader_code_text[shader_code_count++] = strdup("#extension GL_ARB_shader_storage_buffer_object : enable\n");
+                if (type == GL_VERTEX_SHADER)
+                {
+                    shader_code_text[shader_code_count++] = strdup("#extension GL_ARB_shader_draw_parameters : enable\n");
+                }
+                else if (type == GL_FRAGMENT_SHADER)
+                {
+                    shader_code_text[shader_code_count++] = strdup("#extension GL_ARB_bindless_texture : enable\n");
+                }
+            }
         }
         else if (major_version == 3)
         {
@@ -651,6 +663,15 @@ GLuint LLShaderMgr::loadShaderFile(const std::string& filename, S32 & shader_lev
     if( gGLManager.mIsAMD )
     {
         extra_code_text[extra_code_count++] = strdup( "#define IS_AMD_CARD 1\n" );
+    }
+
+    if (gGLManager.mHasRiggedSSBO)
+    {
+        extra_code_text[extra_code_count++] = strdup("#define HAS_RIGGED_SSBO 1\n");
+        if (gGLManager.mHasBindlessTexture)
+        {
+            extra_code_text[extra_code_count++] = strdup("#define HAS_RIGGED_BINDLESS 1\n");
+        }
     }
 
     if (texture_index_channels > 0 && type == GL_FRAGMENT_SHADER)

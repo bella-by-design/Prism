@@ -1139,31 +1139,8 @@ void LLViewerObjectList::update(LLAgent &agent)
     }
     else
     {
-        struct ObjUpdDiag
-        {
-            F64 tNonAv = 0.0, tPassA = 0.0, tPhase1 = 0.0, tPassB = 0.0, tPhase2 = 0.0, tPost = 0.0;
-            U64 nonAvCount = 0;
-            U32 frames = 0;
-            void maybeLog()
-            {
-                if (++frames < 120u) return;
-                const F64 inv = 1.0 / static_cast<F64>(frames);
-                LL_INFOS("PerfBreakdown")
-                    << llformat("ObjUpd split(ms avg/%u): NonAv=%.2f(n=%.0f) PassA=%.2f Phase1=%.2f PassB=%.2f Phase2=%.2f Post=%.2f",
-                        frames, tNonAv * inv, static_cast<F64>(nonAvCount) * inv,
-                        tPassA * inv, tPhase1 * inv, tPassB * inv, tPhase2 * inv, tPost * inv)
-                    << LL_ENDL;
-                tNonAv = tPassA = tPhase1 = tPassB = tPhase2 = tPost = 0.0;
-                nonAvCount = 0;
-                frames = 0;
-            }
-        };
-        static ObjUpdDiag sObjUpdDiag;
-        const U64 t_ou0 = LLTimer::getTotalTime().value();
-
         // Pass 1: update non-avatar active objects (vehicles / root prims) first so
         // parent transforms are extrapolated to the current frame before seated avatars read them.
-        U64 non_av_cnt = 0;
         for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
             idle_iter != idle_end; idle_iter++)
         {
@@ -1171,13 +1148,9 @@ void LLViewerObjectList::update(LLAgent &agent)
             llassert(objectp->isActive());
             if (!objectp->isAvatar())
             {
-                ++non_av_cnt;
                 objectp->idleUpdate(agent, frame_time);
             }
         }
-        const U64 t_ou1 = LLTimer::getTotalTime().value();
-        sObjUpdDiag.tNonAv += static_cast<F64>(t_ou1 - t_ou0) * 1e-3;
-        sObjUpdDiag.nonAvCount += non_av_cnt;
         // Pass 2: update avatars after their parent vehicles so seated avatars never lag 1 frame behind.
         // Multi-threaded 8-worker pool runs keyframe curve evaluation, pose blending, world matrix propagation,
         // and skinning matrix palette math in parallel across all active non-self avatars.
@@ -1320,10 +1293,7 @@ void LLViewerObjectList::update(LLAgent &agent)
             static AvatarWorkerPool sAvatarPool;
 
             // Parallel Pass A: pre-evaluate active LLKeyframeMotion curves across 8 threads
-            const U64 t_pa0 = LLTimer::getTotalTime().value();
             sAvatarPool.dispatch(0, sParallelAvatars.size(), sParallelAvatars.data(), nullptr);
-            const U64 t_pa1 = LLTimer::getTotalTime().value();
-            sObjUpdDiag.tPassA += static_cast<F64>(t_pa1 - t_pa0) * 1e-3;
 
             // Main-thread Pass 2a: run self/control avatars synchronously, and Phase 1 for non-self avatars
             for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
@@ -1345,23 +1315,17 @@ void LLViewerObjectList::update(LLAgent &agent)
                     }
                 }
             }
-            const U64 t_p1e = LLTimer::getTotalTime().value();
-            sObjUpdDiag.tPhase1 += static_cast<F64>(t_p1e - t_pa1) * 1e-3;
 
             // Parallel Pass B: pose blending + world matrix propagation + CPU bone matrix palette math across 8 threads
             if (!sDeferredPassB.empty())
             {
                 sAvatarPool.dispatch(1, sDeferredPassB.size(), nullptr, sDeferredPassB.data());
-                const U64 t_pbe = LLTimer::getTotalTime().value();
-                sObjUpdDiag.tPassB += static_cast<F64>(t_pbe - t_p1e) * 1e-3;
 
                 // Main-thread Pass 2b: finish head offset, footsteps, attachments, name tags
                 for (const auto& item : sDeferredPassB)
                 {
                     item.first->idleUpdatePhase2(agent, frame_time, item.second);
                 }
-                const U64 t_p2e = LLTimer::getTotalTime().value();
-                sObjUpdDiag.tPhase2 += static_cast<F64>(t_p2e - t_pbe) * 1e-3;
             }
         }
         else
@@ -1377,7 +1341,6 @@ void LLViewerObjectList::update(LLAgent &agent)
             }
         }
 
-        const U64 t_post0 = LLTimer::getTotalTime().value();
         //update flexible objects
         LLVolumeImplFlexible::updateClass();
 
@@ -1386,9 +1349,6 @@ void LLViewerObjectList::update(LLAgent &agent)
         {
             LLViewerTextureAnim::updateClass();
         }
-        const U64 t_post1 = LLTimer::getTotalTime().value();
-        sObjUpdDiag.tPost += static_cast<F64>(t_post1 - t_post0) * 1e-3;
-        sObjUpdDiag.maybeLog();
     }
 
 

@@ -2784,7 +2784,6 @@ static bool sCurShadowSubTexelEnabled = false;
 static F32 sCurShadowOrthoMinRadius = 0.f;
 static F32 sCurShadowPerspMinScale = 0.f;
 static LLVector3 sCurShadowCamOrigin;
-static U64 sShadowSubTexelCulledFrame = 0;
 
 static inline bool isSubTexelShadowSphere(const LLVector4a& center, F32 radius)
 {
@@ -2807,147 +2806,6 @@ static inline bool isSubTexelShadowSphere(const LLVector4a& center, F32 radius)
     }
     return false;
 }
-
-// Zero-stall 4-frame ring GL_TIMESTAMP profiler for Shadow cascades & sub-passes.
-struct ShadowGpuDiag
-{
-    enum : U32 { kRing = 4, kPasses = 6, kStamps = 5 }; // passes: C0,C1,C2,C3,Spot0,Spot1; stamps: start,opaqStatic,opaqRig,geom,end
-    bool inited = false;
-    GLuint q[kRing][kPasses][kStamps]{};
-    bool passUsed[kRing][kPasses]{};
-    bool frameUsed[kRing]{};
-    U32 slot = 0;
-    S32 activePass = -1;
-    bool activeFrame = false;
-    U32 samples = 0;
-    U32 skipC2Count = 0;
-    U32 skipC3Count = 0;
-    U32 skipSpotCount = 0;
-    U32 spotCheckCount = 0;
-    U64 subTexCulledTotal = 0;
-    F64 gPass[kPasses]{};
-    F64 gOpaqStatic = 0.0, gOpaqRig = 0.0, gGeom = 0.0, gAlphaMask = 0.0;
-
-    void ensure()
-    {
-        if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
-        glGenQueries(kRing * kPasses * kStamps, &q[0][0][0]);
-        for (U32 r = 0; r < kRing; ++r)
-        {
-            frameUsed[r] = false;
-            for (U32 p = 0; p < kPasses; ++p) passUsed[r][p] = false;
-        }
-        inited = true;
-    }
-
-    void beginFrame(bool enable)
-    {
-        activeFrame = false;
-        activePass = -1;
-        if (!enable) return;
-        ensure();
-        if (!inited) return;
-
-        // Harvest oldest completed ring slot without stalling.
-        const U32 old = (slot + 1u) & (kRing - 1u);
-        if (frameUsed[old])
-        {
-            S32 last_p = -1;
-            for (S32 p = static_cast<S32>(kPasses) - 1; p >= 0; --p)
-            {
-                if (passUsed[old][p]) { last_p = p; break; }
-            }
-            bool ready = true;
-            if (last_p >= 0)
-            {
-                GLuint avail = 0;
-                glGetQueryObjectuiv(q[old][last_p][kStamps - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-                ready = (avail != 0);
-            }
-            if (ready)
-            {
-                auto ms = [](GLuint64 a, GLuint64 b) -> F64 { return (b > a) ? static_cast<F64>(b - a) * 1e-6 : 0.0; };
-                for (U32 p = 0; p < kPasses; ++p)
-                {
-                    if (!passUsed[old][p]) continue;
-                    GLuint64 ts[kStamps]{};
-                    for (U32 s = 0; s < kStamps; ++s) glGetQueryObjectui64v(q[old][p][s], GL_QUERY_RESULT, &ts[s]);
-                    gPass[p]    += ms(ts[0], ts[4]);
-                    gOpaqStatic += ms(ts[0], ts[1]);
-                    gOpaqRig    += ms(ts[1], ts[2]);
-                    gGeom       += ms(ts[2], ts[3]);
-                    gAlphaMask  += ms(ts[3], ts[4]);
-                    passUsed[old][p] = false;
-                }
-                frameUsed[old] = false;
-                if (++samples >= 120u)
-                {
-                    const F64 inv = 1.0 / static_cast<F64>(samples);
-                    const F64 skip_c2_pct = 100.0 * static_cast<F64>(skipC2Count) * inv;
-                    const F64 skip_c3_pct = 100.0 * static_cast<F64>(skipC3Count) * inv;
-                    const F64 skip_sp_pct = (spotCheckCount > 0u) ? (100.0 * static_cast<F64>(skipSpotCount) / static_cast<F64>(spotCheckCount)) : 0.0;
-                    LL_INFOS("PerfBreakdown")
-                        << llformat("GPU Shadow split(ms avg/%u): C0=%.2f C1=%.2f C2=%.2f C3=%.2f Spot=%.2f | OpaqStatic=%.2f OpaqRig=%.2f Geom=%.2f AlphaMask=%.2f | skipC2=%.0f%% skipC3=%.0f%% skipSpot=%.0f%% subTexCull=%.0f",
-                            samples,
-                            gPass[0] * inv, gPass[1] * inv, gPass[2] * inv, gPass[3] * inv, (gPass[4] + gPass[5]) * inv,
-                            gOpaqStatic * inv, gOpaqRig * inv, gGeom * inv, gAlphaMask * inv,
-                            skip_c2_pct, skip_c3_pct, skip_sp_pct,
-                            static_cast<F64>(subTexCulledTotal) * inv)
-                        << LL_ENDL;
-                    samples = 0;
-                    skipC2Count = skipC3Count = skipSpotCount = spotCheckCount = 0;
-                    subTexCulledTotal = 0;
-                    for (U32 p = 0; p < kPasses; ++p) gPass[p] = 0.0;
-                    gOpaqStatic = gOpaqRig = gGeom = gAlphaMask = 0.0;
-                }
-            }
-        }
-
-        if (!frameUsed[slot])
-        {
-            for (U32 p = 0; p < kPasses; ++p) passUsed[slot][p] = false;
-            activeFrame = true;
-            sShadowSubTexelCulledFrame = 0;
-        }
-    }
-
-    inline void beginPass(S32 pass_idx)
-    {
-        activePass = -1;
-        if (!activeFrame || pass_idx < 0 || pass_idx >= static_cast<S32>(kPasses)) return;
-        activePass = pass_idx;
-        passUsed[slot][pass_idx] = true;
-        glQueryCounter(q[slot][pass_idx][0], GL_TIMESTAMP);
-    }
-
-    inline void stampPass(U32 stage_idx)
-    {
-        if (activePass >= 0 && stage_idx > 0 && stage_idx < kStamps)
-        {
-            glQueryCounter(q[slot][activePass][stage_idx], GL_TIMESTAMP);
-        }
-    }
-
-    inline void endPass()
-    {
-        if (activePass >= 0)
-        {
-            glQueryCounter(q[slot][activePass][kStamps - 1], GL_TIMESTAMP);
-            activePass = -1;
-        }
-    }
-
-    void endFrame()
-    {
-        if (!activeFrame) return;
-        subTexCulledTotal += sShadowSubTexelCulledFrame;
-        frameUsed[slot] = true;
-        slot = (slot + 1u) & (kRing - 1u);
-        activeFrame = false;
-        activePass = -1;
-    }
-};
-static ShadowGpuDiag sShadowGpuDiag;
 
 void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
 {
@@ -2972,7 +2830,6 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
         }
         if (isSubTexelShadowSphere(group->getBounds()[0], group->mRadius))
         {
-            ++sShadowSubTexelCulledFrame;
             return;
         }
     }
@@ -3069,7 +2926,6 @@ void LLPipeline::markNotCulledShadow(LLSpatialGroup* group)
         }
         if (isSubTexelShadowSphere(group->getBounds()[0], group->mRadius))
         {
-            ++sShadowSubTexelCulledFrame;
             return;
         }
     }
@@ -3478,7 +3334,6 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
 
             if (sShadowRender && !is_rigged_bridge && isSubTexelShadowSphere(center, bridge->mRadius))
             {
-                ++sShadowSubTexelCulledFrame;
                 continue;
             }
 
@@ -5400,84 +5255,6 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
 
         U32 cur_type = 0;
 
-        struct GBufPoolDiag
-        {
-            enum : U32 { kRing = 4, kMaxPools = 16 };
-            bool inited = false;
-            GLuint q[kRing][kMaxPools * 2]{};
-            U32 poolType[kRing][kMaxPools]{};
-            U32 count[kRing]{};
-            bool used[kRing]{};
-            U32 slot = 0;
-            U32 samples = 0;
-            F64 msSimple = 0, msMat = 0, msAlphaMask = 0, msGLTF = 0, msAvatar = 0, msTerrain = 0, msOther = 0;
-
-            void ensure()
-            {
-                if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
-                glGenQueries(kRing * kMaxPools * 2, &q[0][0]);
-                for (U32 i = 0; i < kRing; ++i) { used[i] = false; count[i] = 0; }
-                inited = true;
-            }
-            void harvestAndMaybeLog()
-            {
-                if (!inited) return;
-                const U32 old = (slot + 1) & (kRing - 1);
-                if (!used[old] || count[old] == 0) return;
-                GLuint avail = 0;
-                glGetQueryObjectuiv(q[old][count[old] * 2 - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-                if (!avail) return;
-                for (U32 k = 0; k < count[old]; ++k)
-                {
-                    GLuint64 t0 = 0, t1 = 0;
-                    glGetQueryObjectui64v(q[old][k * 2], GL_QUERY_RESULT, &t0);
-                    glGetQueryObjectui64v(q[old][k * 2 + 1], GL_QUERY_RESULT, &t1);
-                    const F64 d = (t1 > t0) ? static_cast<F64>(t1 - t0) * 1e-6 : 0.0;
-                    switch (poolType[old][k])
-                    {
-                    case LLDrawPool::POOL_SIMPLE:
-                    case LLDrawPool::POOL_FULLBRIGHT:
-                    case LLDrawPool::POOL_BUMP:
-                        msSimple += d; break;
-                    case LLDrawPool::POOL_MATERIALS:
-                        msMat += d; break;
-                    case LLDrawPool::POOL_ALPHA_MASK:
-                    case LLDrawPool::POOL_FULLBRIGHT_ALPHA_MASK:
-                    case LLDrawPool::POOL_GLTF_PBR_ALPHA_MASK:
-                        msAlphaMask += d; break;
-                    case LLDrawPool::POOL_GLTF_PBR:
-                        msGLTF += d; break;
-                    case LLDrawPool::POOL_AVATAR:
-                    case LLDrawPool::POOL_CONTROL_AV:
-                        msAvatar += d; break;
-                    case LLDrawPool::POOL_TERRAIN:
-                        msTerrain += d; break;
-                    default:
-                        msOther += d; break;
-                    }
-                }
-                used[old] = false;
-                if (++samples >= 120)
-                {
-                    const F64 inv = 1.0 / static_cast<F64>(samples);
-                    LL_INFOS("PerfBreakdown")
-                        << llformat("GPU GBuf split(ms avg/%u): Simple=%.2f Mat=%.2f AlphaMask=%.2f GLTF=%.2f Avatar=%.2f Terrain=%.2f Other=%.2f",
-                            samples, msSimple * inv, msMat * inv, msAlphaMask * inv, msGLTF * inv, msAvatar * inv, msTerrain * inv, msOther * inv)
-                        << LL_ENDL;
-                    samples = 0;
-                    msSimple = msMat = msAlphaMask = msGLTF = msAvatar = msTerrain = msOther = 0.0;
-                }
-            }
-        };
-        static GBufPoolDiag sGBufDiag;
-        const bool gb_diag = !gCubeSnapshot && !gRestoreGL && gFrameCount > 60;
-        if (gb_diag)
-        {
-            sGBufDiag.ensure();
-            sGBufDiag.harvestAndMaybeLog();
-            sGBufDiag.count[sGBufDiag.slot] = 0;
-        }
-
         gGL.setColorMask(true, true);
 
         pool_set_t::iterator iter1 = mPools.begin();
@@ -5502,14 +5279,6 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
 
-                const bool track_this = gb_diag && sGBufDiag.inited && sGBufDiag.count[sGBufDiag.slot] < GBufPoolDiag::kMaxPools;
-                const U32 slot_idx = track_this ? sGBufDiag.count[sGBufDiag.slot] : 0u;
-                if (track_this)
-                {
-                    sGBufDiag.poolType[sGBufDiag.slot][slot_idx] = cur_type;
-                    glQueryCounter(sGBufDiag.q[sGBufDiag.slot][slot_idx * 2], GL_TIMESTAMP);
-                }
-
                 gGLLastMatrix = NULL;
                 gGL.loadMatrix(gGLModelView);
 
@@ -5532,12 +5301,6 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
 
                     LLGLState::checkStates();
                 }
-
-                if (track_this)
-                {
-                    glQueryCounter(sGBufDiag.q[sGBufDiag.slot][slot_idx * 2 + 1], GL_TIMESTAMP);
-                    sGBufDiag.count[sGBufDiag.slot] = slot_idx + 1u;
-                }
             }
             else
             {
@@ -5553,12 +5316,6 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             }
             iter1 = iter2;
             stop_glerror();
-        }
-
-        if (gb_diag && sGBufDiag.inited && sGBufDiag.count[sGBufDiag.slot] > 0)
-        {
-            sGBufDiag.used[sGBufDiag.slot] = true;
-            sGBufDiag.slot = (sGBufDiag.slot + 1) & (GBufPoolDiag::kRing - 1);
         }
 
         gGLLastMatrix = NULL;
@@ -5628,110 +5385,6 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     done_atmospherics = done_atmospherics || low_detail_probe;
     done_water_haze   = done_water_haze || low_detail_probe;
 
-    struct PostDefGpuDiag
-    {
-        enum : U32 { kRing = 4, kBuckets = 7, kMaxSpans = 16 }; // 0:Atmos+Haze, 1:Sky, 2:Water, 3:Glow, 4:AlphaPreW, 5:AlphaPostW, 6:Other
-        bool inited = false;
-        GLuint qBegin[kRing][kMaxSpans]{};
-        GLuint qEnd[kRing][kMaxSpans]{};
-        U32 spanBucket[kRing][kMaxSpans]{};
-        U32 spanCount[kRing]{};
-        bool frameUsed[kRing]{};
-        U32 slot = 0;
-        U32 samples = 0;
-        F64 gBucket[kBuckets]{};
-        bool active = false;
-        S32 activeSpan = -1;
-
-        void ensure()
-        {
-            if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
-            glGenQueries(kRing * kMaxSpans, &qBegin[0][0]);
-            glGenQueries(kRing * kMaxSpans, &qEnd[0][0]);
-            for (U32 r = 0; r < kRing; ++r) { frameUsed[r] = false; spanCount[r] = 0; }
-            inited = true;
-        }
-        void beginFrame(bool enable)
-        {
-            active = false;
-            activeSpan = -1;
-            if (!enable) return;
-            ensure();
-            if (!inited) return;
-            const U32 old = (slot + 1u) & (kRing - 1u);
-            if (frameUsed[old])
-            {
-                const U32 cnt = spanCount[old];
-                bool ready = true;
-                if (cnt > 0u)
-                {
-                    GLuint avail = 0;
-                    glGetQueryObjectuiv(qEnd[old][cnt - 1u], GL_QUERY_RESULT_AVAILABLE, &avail);
-                    ready = (avail != 0);
-                }
-                if (ready)
-                {
-                    for (U32 s = 0; s < cnt; ++s)
-                    {
-                        GLuint64 t0 = 0, t1 = 0;
-                        glGetQueryObjectui64v(qBegin[old][s], GL_QUERY_RESULT, &t0);
-                        glGetQueryObjectui64v(qEnd[old][s], GL_QUERY_RESULT, &t1);
-                        if (t1 > t0 && spanBucket[old][s] < kBuckets)
-                        {
-                            gBucket[spanBucket[old][s]] += static_cast<F64>(t1 - t0) * 1e-6;
-                        }
-                    }
-                    spanCount[old] = 0;
-                    frameUsed[old] = false;
-                    if (++samples >= 120u)
-                    {
-                        const F64 inv = 1.0 / static_cast<F64>(samples);
-                        LL_INFOS("PerfBreakdown")
-                            << llformat("GPU PostDef split(ms avg/%u): Atmos+Haze=%.2f Sky=%.2f Water=%.2f Glow=%.2f AlphaPreW=%.2f AlphaPostW=%.2f Other=%.2f",
-                                samples,
-                                gBucket[0] * inv, gBucket[1] * inv, gBucket[2] * inv, gBucket[3] * inv,
-                                gBucket[4] * inv, gBucket[5] * inv, gBucket[6] * inv)
-                            << LL_ENDL;
-                        samples = 0;
-                        for (U32 b = 0; b < kBuckets; ++b) gBucket[b] = 0.0;
-                    }
-                }
-            }
-            if (!frameUsed[slot])
-            {
-                spanCount[slot] = 0;
-                active = true;
-            }
-        }
-        inline void beginSpan(U32 bucket)
-        {
-            activeSpan = -1;
-            if (!active || spanCount[slot] >= kMaxSpans) return;
-            const U32 idx = spanCount[slot]++;
-            spanBucket[slot][idx] = bucket;
-            activeSpan = static_cast<S32>(idx);
-            glQueryCounter(qBegin[slot][idx], GL_TIMESTAMP);
-        }
-        inline void endSpan()
-        {
-            if (activeSpan >= 0)
-            {
-                glQueryCounter(qEnd[slot][activeSpan], GL_TIMESTAMP);
-                activeSpan = -1;
-            }
-        }
-        void endFrame()
-        {
-            if (!active) return;
-            frameUsed[slot] = true;
-            slot = (slot + 1u) & (kRing - 1u);
-            active = false;
-            activeSpan = -1;
-        }
-    };
-    static PostDefGpuDiag sPostDefDiag;
-    sPostDefDiag.beginFrame(!gCubeSnapshot && !sRenderingHUDs && !gRestoreGL && gFrameCount > 60);
-
     while ( iter1 != mPools.end() )
     {
         LLDrawPool *poolp = *iter1;
@@ -5740,25 +5393,19 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
 
         if (cur_type >= water_exclusion_pass && !done_water_exclusion)
         { // do water exclusion against depth buffer before rendering alpha
-            sPostDefDiag.beginSpan(0);
             doWaterExclusionMask();
-            sPostDefDiag.endSpan();
             done_water_exclusion = true;
         }
 
         if (cur_type >= atmospherics_pass && !done_atmospherics)
         { // do atmospherics against depth buffer before rendering alpha
-            sPostDefDiag.beginSpan(0);
             doAtmospherics();
-            sPostDefDiag.endSpan();
             done_atmospherics = true;
         }
 
         if (cur_type >= water_haze_pass && !done_water_haze)
         { // do water haze against depth buffer before rendering alpha
-            sPostDefDiag.beginSpan(0);
             doWaterHaze();
-            sPostDefDiag.endSpan();
             done_water_haze = true;
         }
 
@@ -5766,14 +5413,6 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
         if (hasRenderType(poolp->getType()) && poolp->getNumPostDeferredPasses() > 0)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred poolrender");
-
-            U32 pd_bucket = 6u;
-            if (cur_type == LLDrawPool::POOL_SKY || cur_type == LLDrawPool::POOL_WL_SKY) pd_bucket = 1u;
-            else if (cur_type == LLDrawPool::POOL_WATER || cur_type == LLDrawPool::POOL_VOIDWATER) pd_bucket = 2u;
-            else if (cur_type == LLDrawPool::POOL_GLOW) pd_bucket = 3u;
-            else if (cur_type == LLDrawPool::POOL_ALPHA_PRE_WATER) pd_bucket = 4u;
-            else if (cur_type == LLDrawPool::POOL_ALPHA_POST_WATER) pd_bucket = 5u;
-            sPostDefDiag.beginSpan(pd_bucket);
 
             gGLLastMatrix = NULL;
             gGL.loadMatrix(gGLModelView);
@@ -5800,7 +5439,6 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
                     LLGLState::checkStates(GL_FALSE);
                 }
             }
-            sPostDefDiag.endSpan();
         }
         else
         {
@@ -5825,14 +5463,11 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     if (!gCubeSnapshot)
     {
         // debug displays
-        sPostDefDiag.beginSpan(6);
         renderHighlights();
         mHighlightFaces.clear();
 
         renderDebug();
-        sPostDefDiag.endSpan();
     }
-    sPostDefDiag.endFrame();
 
     if (gUseWireframe)
     {
@@ -11293,65 +10928,6 @@ void LLPipeline::renderDeferredLighting()
     LLRenderTarget *screen_target         = &mRT->screen;
     LLRenderTarget* deferred_light_target = &mRT->deferredLight;
 
-    struct DefLightGpuDiag
-    {
-        enum : U32 { kRing = 4, kStamps = 6 };
-        bool inited = false;
-        GLuint q[kRing][kStamps]{};
-        bool used[kRing]{};
-        U32 slot = 0;
-        U32 samples = 0;
-        F64 gSun = 0, gBlur = 0, gSoften = 0, gLights = 0, gPostDef = 0;
-
-        void ensure()
-        {
-            if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
-            glGenQueries(kRing * kStamps, &q[0][0]);
-            for (U32 i = 0; i < kRing; ++i) used[i] = false;
-            inited = true;
-        }
-        inline void stamp(U32 idx)
-        {
-            if (inited) glQueryCounter(q[slot][idx], GL_TIMESTAMP);
-        }
-        void harvestAndMaybeLog()
-        {
-            if (!inited) return;
-            const U32 old = (slot + 1) & (kRing - 1);
-            if (!used[old]) return;
-            GLuint avail = 0;
-            glGetQueryObjectuiv(q[old][kStamps - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
-            if (!avail) return;
-            GLuint64 ts[kStamps]{};
-            for (U32 i = 0; i < kStamps; ++i) glGetQueryObjectui64v(q[old][i], GL_QUERY_RESULT, &ts[i]);
-            used[old] = false;
-            auto ms = [](GLuint64 a, GLuint64 b) -> F64 { return (b > a) ? static_cast<F64>(b - a) * 1e-6 : 0.0; };
-            gSun     += ms(ts[0], ts[1]);
-            gBlur    += ms(ts[1], ts[2]);
-            gSoften  += ms(ts[2], ts[3]);
-            gLights  += ms(ts[3], ts[4]);
-            gPostDef += ms(ts[4], ts[5]);
-            if (++samples >= 120)
-            {
-                const F64 inv = 1.0 / static_cast<F64>(samples);
-                LL_INFOS("PerfBreakdown")
-                    << llformat("GPU DefLight split(ms avg/%u): Sun+SSAO=%.2f Blur=%.2f Soften+SSR=%.2f LocalLights=%.2f PostDef(Alpha/Water/Sky)=%.2f",
-                        samples, gSun * inv, gBlur * inv, gSoften * inv, gLights * inv, gPostDef * inv)
-                    << LL_ENDL;
-                samples = 0;
-                gSun = gBlur = gSoften = gLights = gPostDef = 0.0;
-            }
-        }
-    };
-    static DefLightGpuDiag sDefLightDiag;
-    const bool dl_diag = !gCubeSnapshot && !gRestoreGL && gFrameCount > 60;
-    if (dl_diag)
-    {
-        sDefLightDiag.ensure();
-        sDefLightDiag.harvestAndMaybeLog();
-        sDefLightDiag.stamp(0);
-    }
-
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("deferred");
         LLViewerCamera *camera = LLViewerCamera::getInstance();
@@ -11406,7 +10982,6 @@ void LLPipeline::renderDeferredLighting()
             }
             deferred_light_target->flush();
         }
-        if (dl_diag) sDefLightDiag.stamp(1);
 
         if (RenderDeferredSSAO && !gCubeSnapshot)
         {
@@ -11466,7 +11041,6 @@ void LLPipeline::renderDeferredLighting()
             deferred_light_target->flush();
             unbindDeferredShader(gDeferredBlurLightProgram);
         }
-        if (dl_diag) sDefLightDiag.stamp(2);
 
         screen_target->bindTarget();
 
@@ -11509,7 +11083,6 @@ void LLPipeline::renderDeferredLighting()
             glClearColor(0, 0, 0, 0);
             screen_target->clear(GL_COLOR_BUFFER_BIT);
         }
-        if (dl_diag) sDefLightDiag.stamp(3);
 
         static LLCachedControl<S32> local_light_count(gSavedSettings, "RenderLocalLightCount", 256);
         static LLCachedControl<S32> probe_level(gSavedSettings, "RenderReflectionProbeLevel", 0);
@@ -11830,18 +11403,11 @@ void LLPipeline::renderDeferredLighting()
                           LLPipeline::RENDER_TYPE_WATEREXCLUSION,
                           END_RENDER_TYPES);
 
-        if (dl_diag) sDefLightDiag.stamp(4);
         renderGeomPostDeferred(*LLViewerCamera::getInstance());
         popRenderTypeMask();
     }
 
     screen_target->flush();
-    if (dl_diag)
-    {
-        sDefLightDiag.stamp(5);
-        sDefLightDiag.used[sDefLightDiag.slot] = true;
-        sDefLightDiag.slot = (sDefLightDiag.slot + 1) & (DefLightGpuDiag::kRing - 1);
-    }
 
     if (!gCubeSnapshot)
     {
@@ -12488,7 +12054,6 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         bool rigged = j == 1;
         if (rigged && sCurSunShadowCascade >= 3)
         {
-            sShadowGpuDiag.stampPass(2u);
             continue;
         }
         gDeferredShadowProgram.bind(rigged);
@@ -12516,7 +12081,6 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         renderGLTFObjects(LLRenderPass::PASS_GLTF_PBR, false, rigged);
 
         gGL.getTexUnit(0)->enable(LLTexUnit::TT_TEXTURE);
-        sShadowGpuDiag.stampPass(rigged ? 2u : 1u);
     }
 
     if (LLPipeline::sUseOcclusion > 1)
@@ -12529,7 +12093,6 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow geom");
         renderGeomShadow(shadow_cam);
     }
-    sShadowGpuDiag.stampPass(3u);
 
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha");
@@ -13144,13 +12707,11 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
     }
     else
     {
-        sShadowGpuDiag.beginFrame(!gCubeSnapshot && !gRestoreGL && gFrameCount > 60);
         static LLCachedControl<bool> shadow_static_cache(gSavedSettings, "RenderShadowStaticCascadeCache", true);
         static bool sCascadeValid[4] = { false, false, false, false };
         static LLVector3 sLastCascadeCamOrigin[4];
         static LLVector3 sLastCascadeCamAt[4];
         static LLVector3 sLastCascadeSunDir[4];
-        static U64 sLastCascadeStaticSerial[4] = { 0, 0, 0, 0 };
         static const glm::mat4 sShadowTrans(
             0.5f, 0.0f, 0.0f, 0.0f,
             0.0f, 0.5f, 0.0f, 0.0f,
@@ -13175,10 +12736,11 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
         }
         else
         {
-            // Strict dirty-caching for static cascades (C2/C3 contain zero avatar attachments):
+            // Collision-free staggered shadow schedule for far cascades (C2/C3 contain zero avatar attachments):
             //   Cascade 0 & 1: every frame (full rate near/mid shadows)
-            //   Cascades 2 & 3: skip redraw when camera frustum, sun direction, and static scene serial are unchanged;
-            //   immediately re-render on any sun change, static geometry rebuild/move, or camera move/turn past frustum pad.
+            //   Cascades 2 & 3: staggered periodic refresh (C2 every 8 frames, C3 every 16 frames, non-colliding slots)
+            //   plus immediate refresh on teleport jump or sun direction change, and max ONE far cascade per frame
+            //   on camera move/turn past frustum pad.
             static U32 sLastFarCascadeFrame = 0;
             bool updated_far_cascade_this_frame = false;
             const F32 cascade_dist_sq[4] = { 0.f, 16.f, 144.f, 900.f }; // 0m, 4m, 12m, 30m
@@ -13192,18 +12754,15 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                 const bool pos_refresh = (moved_sq > cascade_dist_sq[j]);
                 const bool rot_refresh = (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > cascade_rot_sq[j])
                     && ((gFrameCount - sLastFarCascadeFrame) >= 3u);
-                const bool sun_changed = (dist_vec_squared(lightDir, sLastCascadeSunDir[j]) > 1e-6f);
-                const bool static_changed = (sLastCascadeStaticSerial[j] != sStaticShadowSceneSerial);
-                const bool should_update = teleport_jump || sun_changed || static_changed
-                    || (!updated_far_cascade_this_frame && (pos_refresh || rot_refresh));
+                const bool sun_changed = (dist_vec_squared(lightDir, sLastCascadeSunDir[j]) > 1e-5f);
+                const bool scheduled_slot =
+                    (j == 2 && (gFrameCount & 7u) == 2u)
+                    || (j == 3 && (gFrameCount & 15u) == 6u);
+                const bool should_update = teleport_jump || sun_changed
+                    || (!updated_far_cascade_this_frame && (pos_refresh || rot_refresh || scheduled_slot));
                 if (!should_update)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
-                    if (sShadowGpuDiag.activeFrame)
-                    {
-                        if (j == 2) ++sShadowGpuDiag.skipC2Count;
-                        else if (j == 3) ++sShadowGpuDiag.skipC3Count;
-                    }
                     continue;
                 }
                 updated_far_cascade_this_frame = true;
@@ -13215,7 +12774,6 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                 sLastCascadeCamOrigin[j] = cur_cam_orig;
                 sLastCascadeCamAt[j] = cur_cam_at;
                 sLastCascadeSunDir[j] = lightDir;
-                sLastCascadeStaticSerial[j] = sStaticShadowSceneSerial;
             }
 
             if (!hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA) && !gCubeSnapshot)
@@ -13577,9 +13135,7 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             {
                 static LLCullResult result[4];
                 sCurSunShadowCascade = j;
-                sShadowGpuDiag.beginPass(j);
                 renderShadow(view[j], proj[j], shadow_cam, result[j], true);
-                sShadowGpuDiag.endPass();
                 sCurSunShadowCascade = -1;
             }
 
@@ -13742,11 +13298,8 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                     || sLastSpotDrawable[i] != drawable
                     || dist_vec_squared(center, sLastSpotCenter[i]) > 0.25f;
 
-                if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.spotCheckCount;
-
                 if (!spot_jumped && ((gFrameCount & 1u) != static_cast<U32>(1 - i)))
                 {
-                    if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.skipSpotCount;
                     continue;
                 }
 
@@ -13776,7 +13329,6 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                     }
                     if (!any_avatar_in_spot && !sSpotHadAvatars[i])
                     {
-                        if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.skipSpotCount;
                         continue;
                     }
                 }
@@ -13805,9 +13357,7 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
                 RenderSpotLight = drawable;
 
-                sShadowGpuDiag.beginPass(4 + i);
                 renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
-                sShadowGpuDiag.endPass();
 
                 RenderSpotLight = nullptr;
 
@@ -13846,7 +13396,6 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
     {
         gAgentAvatarp->updateAttachmentVisibility(gAgentCamera.getCameraMode());
     }
-    sShadowGpuDiag.endFrame();
 }
 
 void LLPipeline::renderGroups(LLRenderPass* pass, U32 type, bool texture)

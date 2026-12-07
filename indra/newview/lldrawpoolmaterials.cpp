@@ -69,133 +69,11 @@ namespace
         LLRenderPass::PASS_NORMSPEC_MASK,
         LLRenderPass::PASS_NORMSPEC_EMISSIVE,
     };
-
-    inline bool isMatPassAlphaMask(S32 local_pass)
-    {
-        return (local_pass == 1 || local_pass == 4 || local_pass == 7 || local_pass == 10);
-    }
-
-    struct MatGpuDiag
-    {
-        enum : U32 { RING = 4, PASSES = 24 };
-        GLuint qStart[RING][PASSES]{};
-        GLuint qEnd[RING][PASSES]{};
-        U32    usedMask[RING]{};
-        bool   inited = false;
-        U32    slot = 0;
-        U32    frames = 0;
-        U32    logFrames = 0;
-        F64    bucketMs[4]{}; // 0: StaticOpaq, 1: StaticMask, 2: RigOpaq, 3: RigMask
-        U64    bindlessCmds = 0;
-        U64    fallbackDraws = 0;
-        U64    fbNotMega = 0;
-        U64    fbModelMat = 0;
-        U64    fbTexMat = 0;
-        U64    fbNoHandle = 0;
-        U64    fbNoRig = 0;
-
-        void init()
-        {
-            if (inited || !glQueryCounter) return;
-            for (U32 r = 0; r < RING; ++r)
-            {
-                glGenQueries(PASSES, qStart[r]);
-                glGenQueries(PASSES, qEnd[r]);
-            }
-            inited = true;
-        }
-
-        void beginFrame()
-        {
-            init();
-            if (!inited) return;
-            if (frames >= RING)
-            {
-                const U32 harvest = slot;
-                const U32 mask = usedMask[harvest];
-                if (mask != 0u)
-                {
-                    bool ready = true;
-                    for (U32 p = 0; p < PASSES; ++p)
-                    {
-                        if (!(mask & (1u << p))) continue;
-                        GLuint avail = 0;
-                        glGetQueryObjectuiv(qEnd[harvest][p], GL_QUERY_RESULT_AVAILABLE, &avail);
-                        if (!avail) { ready = false; break; }
-                    }
-                    if (ready)
-                    {
-                        for (U32 p = 0; p < PASSES; ++p)
-                        {
-                            if (!(mask & (1u << p))) continue;
-                            GLuint64 t0 = 0, t1 = 0;
-                            glGetQueryObjectui64v(qStart[harvest][p], GL_QUERY_RESULT, &t0);
-                            glGetQueryObjectui64v(qEnd[harvest][p], GL_QUERY_RESULT, &t1);
-                            const U32 b = (p >= 12 ? 2u : 0u) + (isMatPassAlphaMask(static_cast<S32>(p % 12)) ? 1u : 0u);
-                            if (t1 >= t0) bucketMs[b] += static_cast<F64>(t1 - t0) * 1e-6;
-                        }
-                        ++logFrames;
-                        if (logFrames >= 120u)
-                        {
-                            const F64 inv = 1.0 / static_cast<F64>(logFrames);
-                            U32 ruv = 0, rcv = 0, rui = 0, rci = 0;
-                            U64 rfv = 0, rfi = 0;
-                            LLVertexBuffer::getMegaArenaStats(LLVertexBuffer::MEGA_RIGGED, ruv, rcv, rui, rci, rfv, rfi);
-                            LL_INFOS("PerfBreakdown")
-                                << llformat("GPU Mat split(ms avg/%u): StaticOpaq=%.2f StaticMask=%.2f RigOpaq=%.2f RigMask=%.2f | BindlessCmds=%.0f Fallback=%.0f(notMega=%.0f model=%.0f texMat=%.0f noH=%.0f noRig=%.0f) | RigArena V=%.2fM/%.2fM I=%.2fM/%.2fM failV=%llu failI=%llu",
-                                    logFrames,
-                                    bucketMs[0] * inv, bucketMs[1] * inv, bucketMs[2] * inv, bucketMs[3] * inv,
-                                    static_cast<F64>(bindlessCmds) * inv, static_cast<F64>(fallbackDraws) * inv,
-                                    static_cast<F64>(fbNotMega) * inv, static_cast<F64>(fbModelMat) * inv,
-                                    static_cast<F64>(fbTexMat) * inv, static_cast<F64>(fbNoHandle) * inv,
-                                    static_cast<F64>(fbNoRig) * inv,
-                                    static_cast<F64>(ruv) * 1e-6, static_cast<F64>(rcv) * 1e-6,
-                                    static_cast<F64>(rui) * 1e-6, static_cast<F64>(rci) * 1e-6,
-                                    static_cast<unsigned long long>(rfv), static_cast<unsigned long long>(rfi))
-                                << LL_ENDL;
-                            bucketMs[0] = bucketMs[1] = bucketMs[2] = bucketMs[3] = 0.0;
-                            bindlessCmds = 0;
-                            fallbackDraws = 0;
-                            fbNotMega = fbModelMat = fbTexMat = fbNoHandle = fbNoRig = 0;
-                            logFrames = 0;
-                        }
-                    }
-                }
-            }
-            usedMask[slot] = 0u;
-        }
-
-        void stampStart(S32 pass)
-        {
-            if (!inited || pass < 0 || pass >= static_cast<S32>(PASSES)) return;
-            usedMask[slot] |= (1u << static_cast<U32>(pass));
-            glQueryCounter(qStart[slot][pass], GL_TIMESTAMP);
-        }
-
-        void stampEnd(S32 pass)
-        {
-            if (!inited || pass < 0 || pass >= static_cast<S32>(PASSES)) return;
-            glQueryCounter(qEnd[slot][pass], GL_TIMESTAMP);
-        }
-
-        void endFrame()
-        {
-            if (!inited) return;
-            slot = (slot + 1u) % RING;
-            ++frames;
-        }
-    };
-    static MatGpuDiag sMatGpuDiag;
 }
 
 void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_MATERIAL;
-
-    if (pass == 0 && !gCubeSnapshot)
-    {
-        sMatGpuDiag.beginFrame();
-    }
 
     bool rigged = false;
     S32 local_pass = pass;
@@ -243,10 +121,6 @@ void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
     }
 
     gPipeline.bindDeferredShader(*mShader);
-    if (!gCubeSnapshot)
-    {
-        sMatGpuDiag.stampStart(pass);
-    }
 }
 
 void LLDrawPoolMaterials::endDeferredPass(S32 pass)
@@ -255,20 +129,7 @@ void LLDrawPoolMaterials::endDeferredPass(S32 pass)
 
     if (!mShader)
     {
-        if (pass == 23 && !gCubeSnapshot)
-        {
-            sMatGpuDiag.endFrame();
-        }
         return;
-    }
-
-    if (!gCubeSnapshot)
-    {
-        sMatGpuDiag.stampEnd(pass);
-        if (pass == 23)
-        {
-            sMatGpuDiag.endFrame();
-        }
     }
 
     mShader->unbind();
@@ -493,17 +354,6 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
                         }
                         continue;
                     }
-                    else if (!gCubeSnapshot)
-                    {
-                        ++sMatGpuDiag.fbNoHandle;
-                    }
-                }
-                else if (!gCubeSnapshot)
-                {
-                    if (!vb || vb->getMegaArenaKind() != want_kind) ++sMatGpuDiag.fbNotMega;
-                    else if (rigged && info->mModelMatrix != nullptr) ++sMatGpuDiag.fbModelMat;
-                    else if (info->mTextureMatrix != nullptr) ++sMatGpuDiag.fbTexMat;
-                    else ++sMatGpuDiag.fbNoRig;
                 }
                 sFallbackMatDraws.push_back(info);
             }
@@ -519,10 +369,6 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
                 {
                     const auto& bucket = sBindlessMatBuckets[b];
                     if (bucket.cmds.empty()) continue;
-                    if (!gCubeSnapshot)
-                    {
-                        sMatGpuDiag.bindlessCmds += bucket.cmds.size();
-                    }
                     applyModelMatrix(bucket.modelMat);
                     gGL.syncMatrices();
                     LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
@@ -534,10 +380,6 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
             if (sFallbackMatDraws.empty())
             {
                 return;
-            }
-            if (!gCubeSnapshot)
-            {
-                sMatGpuDiag.fallbackDraws += sFallbackMatDraws.size();
             }
             begin = sFallbackMatDraws.data();
             end = sFallbackMatDraws.data() + sFallbackMatDraws.size();

@@ -605,7 +605,22 @@ F32 calculate_score(LLVOVolume* object)
                     radius *= 0.9f;
                 }
             }
-            return radius / llmax(av_drawable->mDistanceWRTCamera, 1.f);
+            if (!avatar->isSelf() && !avatar->isControlAvatar() && isAgentAvatarValid())
+            {
+                static LLCachedControl<F32> max_av_load_dist(gSavedSettings, "RenderAvatarMaxLoadDistance", 0.f);
+                const F32 max_d = max_av_load_dist();
+                if (max_d > 0.f)
+                {
+                    const F32 dist_sq = dist_vec_squared(avatar->getRenderPosition(), gAgentAvatarp->getRenderPosition());
+                    if (dist_sq > max_d * max_d)
+                    {
+                        return 0.f;
+                    }
+                }
+            }
+            // Cap distance divisor at 32m for avatar meshes so nearby avatars still load first
+            // without starving distant avatars behind a 20-50x distance penalty in crowded regions.
+            return radius / llclamp(av_drawable->mDistanceWRTCamera, 1.f, 32.f);
         }
     }
     return drawable->getRadius() / llmax(drawable->mDistanceWRTCamera, 1.f);

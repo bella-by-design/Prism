@@ -25,6 +25,7 @@
 
 uniform mat4 projection_matrix;
 uniform mat4 modelview_matrix;
+invariant gl_Position;
 
 in vec3 position;
 
@@ -33,8 +34,7 @@ mat4 getObjectSkinnedTransform();
 void main()
 {
     mat4 mat = getObjectSkinnedTransform();
-    mat = modelview_matrix * mat;
-    vec3 pos = (mat*vec4(position.xyz, 1.0)).xyz;
-    gl_Position = projection_matrix*vec4(pos, 1.0);
+    vec3 pos = (modelview_matrix * (mat * vec4(position.xyz, 1.0))).xyz;
+    gl_Position = projection_matrix * vec4(pos, 1.0);
 }
 

@@ -24,6 +24,7 @@
  */
 
 uniform mat4 modelview_projection_matrix;
+invariant gl_Position;
 
 in vec3 position;
 

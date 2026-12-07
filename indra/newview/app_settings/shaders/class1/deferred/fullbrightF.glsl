@@ -35,7 +35,7 @@ in vec3 vary_position;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD)
 struct RiggedDrawData
 {
     uvec2 diffuseHandle;
@@ -76,7 +76,7 @@ void main()
     waterClip(vary_position.xyz);
 #endif
 
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD)
     RiggedDrawData dd = draw_data[vary_draw_id];
     bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
 #ifdef HAS_DIFFUSE_LOOKUP

@@ -1,0 +1,263 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes" ?>
+<panel
+ border="true"
+ follows="all"
+ height="514"
+ layout="topleft"
+ left="1"
+ top="1"
+ width="540"
+ label="Prism"
+ name="prism">
+
+<tab_container
+ label="Prism Prefs"
+ layout="topleft"
+ follows="all"
+ top="5"
+ bottom="-1"
+ left="1"
+ right="-1"
+ name="tabs"
+ tab_min_width="60"
+ tab_position="top">
+
+    <panel
+     top_pad="5"
+     bottom="-1"
+     left="1"
+     right="-1"
+     follows="all"
+     label="HUD &amp; UI"
+     name="tab-hud-ui">
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="12"
+         name="prism_autohide_header"
+         top_pad="8"
+         width="480"
+         font="SansSerifBold">
+            Taskbar-Style Auto-Hide HUD &amp; UI
+        </text>
+
+        <check_box
+         control_name="PrismAutoHideEnabled"
+         follows="left|top"
+         height="20"
+         label="Enable auto-hide (reveal when cursor enters chosen screen corner or edge)"
+         layout="topleft"
+         left="12"
+         name="prism_autohide_enabled"
+         top_pad="6"
+         width="490"
+         tool_tip="Automatically hides selected HUDs and/or viewer UI after inactivity in the 3D world, and reveals them when you move your mouse into the trigger corner or edge." />
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="16"
+         layout="topleft"
+         left="28"
+         name="prism_autohide_scope_label"
+         top_pad="8"
+         width="460"
+         text_color="LtGray">
+            What to Auto-Hide:
+        </text>
+
+        <check_box
+         control_name="PrismAutoHideHUDs"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="LSL HUD attachments (respects RLVa locked HUDs)"
+         layout="topleft"
+         left="36"
+         name="prism_autohide_huds"
+         top_pad="4"
+         width="440"
+         tool_tip="Automatically hide and reveal worn LSL HUD attachments." />
+
+        <check_box
+         control_name="PrismAutoHideUI"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="Viewer UI, toolbars, and floaters"
+         layout="topleft"
+         left="36"
+         name="prism_autohide_ui"
+         top_pad="4"
+         width="440"
+         tool_tip="Automatically hide and reveal viewer toolbars, status bar, and floaters. Preferences always keeps UI visible while open." />
+
+        <check_box
+         control_name="PrismAutoHideKeepChatVisible"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="Keep chat bar and chat/IM windows on screen when UI auto-hides"
+         layout="topleft"
+         left="52"
+         name="prism_autohide_keep_chat"
+         top_pad="3"
+         width="440"
+         tool_tip="Leaves the Nearby Chat bar and any open Nearby Chat or IM/Conversations windows visible while the rest of the UI auto-hides." />
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="16"
+         layout="topleft"
+         left="28"
+         name="prism_autohide_trigger_label"
+         top_pad="12"
+         width="165">
+            Reveal trigger zone:
+        </text>
+
+        <combo_box
+         control_name="PrismAutoHideTriggerZone"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="23"
+         layout="topleft"
+         left_pad="8"
+         name="prism_autohide_trigger_combo"
+         top_delta="-3"
+         width="190"
+         tool_tip="Choose which screen corner or full screen edge reveals the hidden HUD/UI when hovered.">
+            <combo_box.item label="Top-Left Corner" name="top_left" value="0" />
+            <combo_box.item label="Top-Right Corner" name="top_right" value="1" />
+            <combo_box.item label="Bottom-Left Corner" name="bottom_left" value="2" />
+            <combo_box.item label="Bottom-Right Corner" name="bottom_right" value="3" />
+            <combo_box.item label="Top Edge" name="top_edge" value="4" />
+            <combo_box.item label="Bottom Edge" name="bottom_edge" value="5" />
+            <combo_box.item label="Left Edge" name="left_edge" value="6" />
+            <combo_box.item label="Right Edge" name="right_edge" value="7" />
+        </combo_box>
+
+        <slider
+         control_name="PrismAutoHideZoneSize"
+         decimal_digits="0"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="16"
+         increment="4"
+         initial_value="32"
+         label="Trigger zone size (px):"
+         label_width="165"
+         layout="topleft"
+         left="28"
+         max_val="128"
+         min_val="8"
+         name="prism_autohide_zone_size"
+         show_text="true"
+         top_pad="12"
+         width="380"
+         tool_tip="Corner square size or edge strip thickness in pixels." />
+
+        <slider
+         control_name="PrismAutoHideRevealDelay"
+         decimal_digits="2"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="16"
+         increment="0.05"
+         initial_value="0.15"
+         label="Reveal hover delay (s):"
+         label_width="165"
+         layout="topleft"
+         left="28"
+         max_val="1.5"
+         min_val="0.0"
+         name="prism_autohide_reveal_delay"
+         show_text="true"
+         top_pad="8"
+         width="380"
+         tool_tip="How long the cursor must stay in the trigger zone before revealing (0.0 for instant)." />
+
+        <slider
+         control_name="PrismAutoHideHideDelay"
+         decimal_digits="1"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="16"
+         increment="0.5"
+         initial_value="3.0"
+         label="Auto-hide delay (s):"
+         label_width="165"
+         layout="topleft"
+         left="28"
+         max_val="15.0"
+         min_val="0.5"
+         name="prism_autohide_hide_delay"
+         show_text="true"
+         top_pad="8"
+         width="380"
+         tool_tip="Seconds to wait after the cursor leaves the UI, HUDs, and trigger zone before hiding again." />
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="16"
+         layout="topleft"
+         left="28"
+         name="prism_autohide_behavior_label"
+         top_pad="14"
+         width="460"
+         text_color="LtGray">
+            Behavior &amp; Visuals:
+        </text>
+
+        <check_box
+         control_name="PrismAutoHideStayOpenOnHover"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="Stay visible while hovering UI/HUDs, dragging, or typing"
+         layout="topleft"
+         left="36"
+         name="prism_autohide_stay_open"
+         top_pad="4"
+         width="450"
+         tool_tip="Keeps HUDs and UI revealed as long as your mouse is over a floater, toolbar, or HUD attachment, or while typing in a text field." />
+
+        <check_box
+         control_name="PrismAutoHideAnimate"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="Smoothly animate transitions (UI fade &amp; HUD slide)"
+         layout="topleft"
+         left="36"
+         name="prism_autohide_animate"
+         top_pad="4"
+         width="450"
+         tool_tip="Smoothly fade viewer UI and slide LSL HUD attachments off-screen instead of toggling instantaneously." />
+
+        <check_box
+         control_name="PrismAutoHideShowIndicator"
+         enabled_control="PrismAutoHideEnabled"
+         follows="left|top"
+         height="18"
+         label="Show subtle corner/edge indicator when hidden"
+         layout="topleft"
+         left="36"
+         name="prism_autohide_indicator"
+         top_pad="4"
+         width="450"
+         tool_tip="Draws a faint translucent strip at the active trigger corner or edge while HUD/UI is hidden." />
+
+    </panel>
+
+</tab_container>
+</panel>

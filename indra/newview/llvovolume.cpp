@@ -6714,6 +6714,11 @@ U32 LLVolumeGeometryManager::genDrawInfo(LLSpatialGroup* group, U32 mask, LLFace
     }
 
     bool hud_group = group->isHUDGroup() ;
+    static LLCachedControl<bool> sUseStaticMegaArena(gSavedSettings, "RenderUseStaticMegaArena", true);
+    const bool allow_static_mega = !rigged && !hud_group && !distance_sort
+        && !group->getSpatialPartition()->asBridge()
+        && sUseStaticMegaArena
+        && gGLManager.mHasRiggedSSBO;
     LLFace** face_iter = faces;
     LLFace** end_faces = faces+face_count;
 
@@ -6721,7 +6726,7 @@ U32 LLVolumeGeometryManager::genDrawInfo(LLSpatialGroup* group, U32 mask, LLFace
 
     LLViewerTexture* last_tex = NULL;
 
-    S32 texture_index_channels = LLGLSLShader::sIndexedTextureChannels;
+    S32 texture_index_channels = (allow_static_mega && gGLManager.mHasBindlessTexture) ? 1 : LLGLSLShader::sIndexedTextureChannels;
 
     bool flexi = false;
 
@@ -6889,7 +6894,11 @@ U32 LLVolumeGeometryManager::genDrawInfo(LLSpatialGroup* group, U32 mask, LLFace
             buffer = new LLVertexBuffer(mask);
             if (rigged && !hud_group && !flexi && geom_count > 0 && geom_count <= 65535 && index_count > 0)
             {
-                buffer->enableMegaArena();
+                buffer->enableMegaArena(LLVertexBuffer::MEGA_RIGGED);
+            }
+            else if (allow_static_mega && !flexi && geom_count > 0 && geom_count <= 65535 && index_count > 0)
+            {
+                buffer->enableMegaArena(LLVertexBuffer::MEGA_STATIC);
             }
             if(!buffer->allocateBuffer(geom_count, index_count))
             {

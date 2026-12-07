@@ -25,6 +25,9 @@
 
 uniform mat4 texture_matrix0;
 uniform mat4 modelview_projection_matrix;
+#ifdef HAS_RIGGED_BINDLESS
+flat out int vary_draw_id;
+#endif
 
 in vec3 position;
 in vec2 texcoord0;
@@ -35,6 +38,9 @@ void main()
 {
     //transform vertex
     gl_Position = modelview_projection_matrix*vec4(position.xyz, 1.0);
+#ifdef HAS_RIGGED_BINDLESS
+    vary_draw_id = gl_DrawIDARB;
+#endif
 
     vary_texcoord0 = (texture_matrix0 * vec4(texcoord0,0,1)).xy;
 }

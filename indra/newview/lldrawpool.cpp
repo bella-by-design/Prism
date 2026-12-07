@@ -465,8 +465,18 @@ namespace
         const LLVOAvatar*& lastAvatar,
         U64& lastMeshId,
         bool& lastValid,
-        U32& lastBaseInstance)
+        U32& lastBaseInstance,
+        const LLVertexBuffer* vb = nullptr)
     {
+        if (vb && LLVertexBuffer::isRiggedPreSkinActive())
+        {
+            if (vb->isPreSkinnedThisFrame(gFrameCount))
+            {
+                lastBaseInstance = 0xFFFFFFFFu;
+                return true;
+            }
+            return false;
+        }
         if (!avatar || !skinInfo)
         {
             return false;
@@ -563,6 +573,87 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
     {
         auto* begin = gPipeline.beginRenderMap(type);
         auto* end = gPipeline.endRenderMap(type);
+
+        if (gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect
+            && LLVertexBuffer::isStaticMegaArenaActive()
+            && LLGLSLShader::sCurBoundShaderPtr
+            && LLGLSLShader::sCurBoundShaderPtr->mHasRiggedBindless)
+        {
+            struct StaticBindlessBucket
+            {
+                const LLMatrix4* modelMat = nullptr;
+                std::vector<LLVertexBuffer::DrawElementsIndirectCommand> cmds;
+                std::vector<LLVertexBuffer::RiggedDrawData> data;
+            };
+            static std::vector<StaticBindlessBucket> sStaticBindlessBuckets;
+            static std::vector<LLDrawInfo*> sStaticFallbackDraws;
+            size_t activeBuckets = 0;
+            sStaticFallbackDraws.clear();
+
+            auto getBucket = [&](const LLMatrix4* m) -> StaticBindlessBucket& {
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    if (sStaticBindlessBuckets[b].modelMat == m) return sStaticBindlessBuckets[b];
+                }
+                if (activeBuckets == sStaticBindlessBuckets.size()) sStaticBindlessBuckets.emplace_back();
+                auto& nb = sStaticBindlessBuckets[activeBuckets++];
+                nb.modelMat = m;
+                nb.cmds.clear();
+                nb.data.clear();
+                return nb;
+            };
+
+            for (LLCullResult::drawinfo_iterator it = begin; it != end; )
+            {
+                LLDrawInfo* info = *it;
+                LLCullResult::increment_iterator(it, end);
+                if (!info || !info->mCount)
+                {
+                    continue;
+                }
+                LLVertexBuffer* vb = info->mVertexBuffer.get();
+                if (vb && vb->isStaticMegaArena()
+                    && info->mTextureMatrix == nullptr
+                    && (!batch_textures || info->mTextureList.size() <= 1))
+                {
+                    const U64 tex_h = resolveBindlessTexHandle(info->mTexture.get());
+                    if (tex_h != 0)
+                    {
+                        if (vb->isMapped())
+                        {
+                            vb->unmapBuffer();
+                        }
+                        auto& bucket = getBucket(info->mModelMatrix);
+                        pushCoalescedBindlessCmd(bucket.cmds, bucket.data,
+                            info->mCount, vb->getMegaFirstIndex() + info->mOffset, vb->getMegaBaseVertex(), 0u, tex_h);
+                        continue;
+                    }
+                }
+                sStaticFallbackDraws.push_back(info);
+            }
+
+            if (activeBuckets > 0)
+            {
+                LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, LLVertexBuffer::MEGA_STATIC);
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    const auto& bucket = sStaticBindlessBuckets[b];
+                    if (bucket.cmds.empty()) continue;
+                    applyModelMatrix(bucket.modelMat);
+                    gGL.syncMatrices();
+                    LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                        bucket.cmds.data(), bucket.data.data(), static_cast<U32>(bucket.cmds.size()));
+                }
+                LLVertexBuffer::resetBindlessDrawData();
+            }
+
+            if (sStaticFallbackDraws.empty())
+            {
+                return;
+            }
+            begin = sStaticFallbackDraws.data();
+            end = sStaticFallbackDraws.data() + sStaticFallbackDraws.size();
+        }
 
         struct BatchSortKey
         {
@@ -715,11 +806,12 @@ void LLRenderPass::pushBatches(U32 type, bool texture, bool batch_textures)
 
             if (batch_n == 1)
             {
-                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+                vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), first->mOffset);
             }
             else
             {
-                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                    vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
             }
         }
     }
@@ -830,11 +922,12 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
 
         if (batch_n == 1)
         {
-            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), first->mOffset);
         }
         else
         {
-            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
         }
     }
 }
@@ -866,6 +959,27 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
         if (!rigged)
         {
             sStaticKeys.clear();
+            const bool use_static_mega = gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && LLVertexBuffer::isStaticMegaArenaActive();
+            struct StaticUntexBucket
+            {
+                const LLMatrix4* modelMat = nullptr;
+                std::vector<LLVertexBuffer::DrawElementsIndirectCommand> cmds;
+            };
+            static std::vector<StaticUntexBucket> sStaticMegaBuckets;
+            size_t activeBuckets = 0;
+
+            auto getUntexBucket = [&](const LLMatrix4* m) -> StaticUntexBucket& {
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    if (sStaticMegaBuckets[b].modelMat == m) return sStaticMegaBuckets[b];
+                }
+                if (activeBuckets == sStaticMegaBuckets.size()) sStaticMegaBuckets.emplace_back();
+                auto& nb = sStaticMegaBuckets[activeBuckets++];
+                nb.modelMat = m;
+                nb.cmds.clear();
+                return nb;
+            };
+
             for (size_t t = 0; t < num_types; ++t)
             {
                 auto* begin = gPipeline.beginRenderMap(types[t]);
@@ -882,13 +996,37 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
                     LLCullResult::increment_iterator(i, end);
                     if (info && info->mCount && info->mVertexBuffer)
                     {
+                        LLVertexBuffer* vb = info->mVertexBuffer.get();
+                        if (use_static_mega && vb->isStaticMegaArena())
+                        {
+                            if (vb->isMapped())
+                            {
+                                vb->unmapBuffer();
+                            }
+                            auto& bucket = getUntexBucket(info->mModelMatrix);
+                            pushCoalescedMegaCmd(bucket.cmds, info->mCount, vb->getMegaFirstIndex() + info->mOffset, vb->getMegaBaseVertex(), 0u);
+                            continue;
+                        }
                         sStaticKeys.push_back({
-                            reinterpret_cast<uintptr_t>(info->mVertexBuffer.get()),
+                            reinterpret_cast<uintptr_t>(vb),
                             reinterpret_cast<uintptr_t>(info->mModelMatrix),
                             info->mOffset,
                             info
                         });
                     }
+                }
+            }
+
+            if (activeBuckets > 0)
+            {
+                LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, LLVertexBuffer::MEGA_STATIC);
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    const auto& bucket = sStaticMegaBuckets[b];
+                    if (bucket.cmds.empty()) continue;
+                    applyModelMatrix(bucket.modelMat);
+                    gGL.syncMatrices();
+                    LLVertexBuffer::submitMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT, bucket.cmds.data(), static_cast<U32>(bucket.cmds.size()));
                 }
             }
 
@@ -977,11 +1115,12 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
 
                 if (batch_n == 1)
                 {
-                    glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+                    vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), first->mOffset);
                 }
                 else
                 {
-                    submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+                    submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                        vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
                 }
             }
             return;
@@ -1012,7 +1151,7 @@ void LLRenderPass::pushUntexturedBatches(U32 type)
                 LLVertexBuffer* vb = info->mVertexBuffer.get();
                 if (use_mega_ssbo && vb->isMegaArena() && info->mModelMatrix == nullptr)
                 {
-                    if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst))
+                    if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst, vb))
                     {
                         if (vb->isMapped())
                         {
@@ -1195,7 +1334,7 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
                         const U64 tex_h = resolveBindlessTexHandle(info->mTexture.get());
                         if (tex_h != 0)
                         {
-                            if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst))
+                            if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst, vb))
                             {
                                 if (vb->isMapped())
                                 {
@@ -1263,7 +1402,7 @@ void LLRenderPass::pushRiggedBatches(U32 type, bool texture, bool batch_textures
                     && info->mTextureMatrix == nullptr
                     && (!batch_textures || info->mTextureList.size() <= 1))
                 {
-                    if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst))
+                    if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst, vb))
                     {
                         if (vb->isMapped())
                         {
@@ -1492,6 +1631,88 @@ void LLRenderPass::pushMaskBatches(U32 type, bool texture, bool batch_textures)
 
     auto* begin = gPipeline.beginRenderMap(type);
     auto* end = gPipeline.endRenderMap(type);
+
+    if (texture && gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect
+        && LLVertexBuffer::isStaticMegaArenaActive()
+        && LLGLSLShader::sCurBoundShaderPtr
+        && LLGLSLShader::sCurBoundShaderPtr->mHasRiggedBindless)
+    {
+        struct StaticMaskBucket
+        {
+            const LLMatrix4* modelMat = nullptr;
+            std::vector<LLVertexBuffer::DrawElementsIndirectCommand> cmds;
+            std::vector<LLVertexBuffer::RiggedDrawData> data;
+        };
+        static std::vector<StaticMaskBucket> sStaticMaskBuckets;
+        static std::vector<LLDrawInfo*> sStaticMaskFallback;
+        size_t activeBuckets = 0;
+        sStaticMaskFallback.clear();
+
+        auto getMaskBucket = [&](const LLMatrix4* m) -> StaticMaskBucket& {
+            for (size_t b = 0; b < activeBuckets; ++b)
+            {
+                if (sStaticMaskBuckets[b].modelMat == m) return sStaticMaskBuckets[b];
+            }
+            if (activeBuckets == sStaticMaskBuckets.size()) sStaticMaskBuckets.emplace_back();
+            auto& nb = sStaticMaskBuckets[activeBuckets++];
+            nb.modelMat = m;
+            nb.cmds.clear();
+            nb.data.clear();
+            return nb;
+        };
+
+        for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+        {
+            LLDrawInfo* info = *i;
+            LLCullResult::increment_iterator(i, end);
+            if (!info || !info->mCount)
+            {
+                continue;
+            }
+            LLVertexBuffer* vb = info->mVertexBuffer.get();
+            if (vb && vb->isStaticMegaArena()
+                && info->mTextureMatrix == nullptr
+                && (!batch_textures || info->mTextureList.size() <= 1))
+            {
+                const U64 tex_h = resolveBindlessTexHandle(info->mTexture.get());
+                if (tex_h != 0)
+                {
+                    if (vb->isMapped())
+                    {
+                        vb->unmapBuffer();
+                    }
+                    auto& bucket = getMaskBucket(info->mModelMatrix);
+                    pushCoalescedBindlessCmd(bucket.cmds, bucket.data,
+                        info->mCount, vb->getMegaFirstIndex() + info->mOffset, vb->getMegaBaseVertex(), 0u, tex_h, info->mAlphaMaskCutoff);
+                    continue;
+                }
+            }
+            sStaticMaskFallback.push_back(info);
+        }
+
+        if (activeBuckets > 0)
+        {
+            LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, LLVertexBuffer::MEGA_STATIC);
+            for (size_t b = 0; b < activeBuckets; ++b)
+            {
+                const auto& bucket = sStaticMaskBuckets[b];
+                if (bucket.cmds.empty()) continue;
+                applyModelMatrix(bucket.modelMat);
+                gGL.syncMatrices();
+                LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                    bucket.cmds.data(), bucket.data.data(), static_cast<U32>(bucket.cmds.size()));
+            }
+            LLVertexBuffer::resetBindlessDrawData();
+        }
+
+        if (sStaticMaskFallback.empty())
+        {
+            return;
+        }
+        begin = sStaticMaskFallback.data();
+        end = sStaticMaskFallback.data() + sStaticMaskFallback.size();
+    }
+
     struct MaskSortKey
     {
         F32 cutoff;
@@ -1644,11 +1865,12 @@ void LLRenderPass::pushMaskBatches(U32 type, bool texture, bool batch_textures)
 
         if (batch_n == 1)
         {
-            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), first->mOffset);
         }
         else
         {
-            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
         }
     }
 }
@@ -1694,7 +1916,7 @@ void LLRenderPass::pushRiggedMaskBatches(U32 type, bool texture, bool batch_text
                     const U64 tex_h = resolveBindlessTexHandle(info->mTexture.get());
                     if (tex_h != 0)
                     {
-                        if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst))
+                        if (resolveRiggedBaseInstance(info->mAvatar, info->mSkinInfo, megaLastAvatar, megaLastMeshId, megaLastValid, megaLastBaseInst, vb))
                         {
                             if (vb->isMapped())
                             {
@@ -2322,11 +2544,12 @@ void LLRenderPass::pushGLTFBatches(U32 type)
 
             if (batch_n == 1)
             {
-                glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+                vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), params.mOffset);
             }
             else
             {
-                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+                submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                    vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
             }
         }
         else
@@ -2454,11 +2677,12 @@ void LLRenderPass::pushUntexturedGLTFBatches(U32 type)
 
         if (batch_n == 1)
         {
-            glDrawRangeElements(GL_TRIANGLES, min_start, max_end, counts[0], idx_type, offsets[0]);
+            vb->drawRangeFast(LLRender::TRIANGLES, min_start, max_end, static_cast<U32>(counts[0]), first->mOffset);
         }
         else
         {
-            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n);
+            submitMultiDrawIndirect(idx_type, counts, offsets, idx_stride, batch_n,
+                vb->getMegaBaseVertex(), vb->getMegaFirstIndex());
         }
     }
 

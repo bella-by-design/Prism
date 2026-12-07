@@ -23,9 +23,7 @@
  * $/LicenseInfo$
  */
 
-out vec4 frag_color;
-
 void main()
 {
-    frag_color = vec4(1,1,1,1);
+    // Depth-only shadow pass: empty fragment shader enables hardware 2x Z-only rasterization.
 }

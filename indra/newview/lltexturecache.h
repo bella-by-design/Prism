@@ -27,6 +27,7 @@
 #ifndef LL_LLTEXTURECACHE_H
 #define LL_LLTEXTURECACHE_H
 
+#include <thread>
 #include "lldir.h"
 #include "llstl.h"
 #include "llstring.h"
@@ -165,6 +166,7 @@ private:
     void purgeAllTextures(bool purge_directories);
     void purgeTexturesLazy(F32 time_limit_sec);
     void purgeTextures(bool validate);
+    void purgeTexturesImpl(bool validate, U32 validate_idx, bool on_main_thread);
     LLAPRFile* openHeaderEntriesFile(bool readonly, S32 offset);
     void closeHeaderEntriesFile();
     void readEntriesHeader();
@@ -247,6 +249,7 @@ private:
     idx_entry_vector_t mPurgeEntryList;
 
     // Statics
+    std::thread mStartupPurgeThread;
     static F32 sHeaderCacheVersion;
     static U32 sHeaderCacheAddressSize;
     static std::string sHeaderCacheEncoderVersion;

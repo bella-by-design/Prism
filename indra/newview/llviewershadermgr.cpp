@@ -48,6 +48,7 @@
 
 #include "lljoint.h"
 #include "llskinningutil.h"
+#include "llstartup.h"
 
 static LLStaticHashedString sTexture0("texture0");
 static LLStaticHashedString sTexture1("texture1");
@@ -653,95 +654,135 @@ void LLViewerShaderMgr::setShaders()
     }
 
     gPipeline.mShadersLoaded = true;
+    mDeferredShaderStage = 0;
 
-    bool loaded = loadShadersWater();
-
+    bool loaded = loadShadersInterface();
     if (loaded)
     {
-        LL_INFOS() << "Loaded water shaders." << LL_ENDL;
+        LL_INFOS() << "Loaded interface shaders." << LL_ENDL;
     }
     else
     {
-        LL_WARNS() << "Failed to load water shaders." << LL_ENDL;
+        LL_WARNS() << "Failed to load interface shaders." << LL_ENDL;
         llassert(loaded);
     }
 
-    if (loaded)
+    // Before world init (during startup/login), defer world/object/avatar/deferred
+    // shader groups to time-sliced loading on STATE_LOGIN_WAIT so the login screen
+    // appears immediately without stalling the Win32 message queue.
+    if (loaded && LLStartUp::getStartupState() < STATE_WORLD_INIT)
     {
-        loaded = loadShadersEffects();
+        mDeferredShaderStage = 1;
+        if (gViewerWindow)
+        {
+            gViewerWindow->setCursor(UI_CURSOR_ARROW);
+        }
+        finalizeShaderList();
+        LL_INFOS("Shader") << "Deferred world/avatar/deferred shader groups to STATE_LOGIN_WAIT." << LL_ENDL;
+        reentrance = false;
+        return;
+    }
+
+    mDeferredShaderStage = 1;
+    reentrance = false;
+    flushDeferredShaders();
+}
+
+bool LLViewerShaderMgr::stepDeferredShaders()
+{
+    if (mDeferredShaderStage <= 0)
+    {
+        return false;
+    }
+
+    switch (mDeferredShaderStage)
+    {
+    case 1:
+    {
+        bool loaded = loadShadersWater();
         if (loaded)
         {
-            LL_INFOS() << "Loaded effects shaders." << LL_ENDL;
+            LL_INFOS() << "Loaded water shaders." << LL_ENDL;
         }
         else
         {
-            LL_WARNS() << "Failed to load effects shaders." << LL_ENDL;
+            LL_WARNS() << "Failed to load water shaders." << LL_ENDL;
             llassert(loaded);
         }
-    }
 
-    if (loaded)
-    {
-        loaded = loadShadersInterface();
         if (loaded)
         {
-            LL_INFOS() << "Loaded interface shaders." << LL_ENDL;
+            loaded = loadShadersEffects();
+            if (loaded)
+            {
+                LL_INFOS() << "Loaded effects shaders." << LL_ENDL;
+            }
+            else
+            {
+                LL_WARNS() << "Failed to load effects shaders." << LL_ENDL;
+                llassert(loaded);
+            }
         }
-        else
-        {
-            LL_WARNS() << "Failed to load interface shaders." << LL_ENDL;
-            llassert(loaded);
-        }
+        mDeferredShaderStage = 2;
+        return true;
     }
-
-    if (loaded)
+    case 2:
     {
         // Load max avatar shaders to set the max level
         mShaderLevel[SHADER_AVATAR] = 3;
         mMaxAvatarShaderLevel = 3;
 
         if (loadShadersObject())
-        { //hardware skinning is enabled and rigged attachment shaders loaded correctly
-            // cloth is a class3 shader
+        {
             constexpr S32 avatar_class = 1;
-
-            // Set the actual level
             mShaderLevel[SHADER_AVATAR] = avatar_class;
-
-            loaded = loadShadersAvatar();
+            bool loaded = loadShadersAvatar();
             llassert(loaded);
         }
         else
         {
-            // SHOULD NOT BE POSSIBLE
-            // Hardware skinning not possible, neither is deferred rendering
-            // but both are a hard requirement, viewer will crash without them
             LL_ERRS() << "Failed to load object shaders, cannot continue." << LL_ENDL;
         }
+        mDeferredShaderStage = 3;
+        return true;
     }
-
-    llassert(loaded);
-    loaded = loaded && loadShadersDeferred();
-    llassert(loaded);
-
-    if (!LLAppViewer::instance()->isSecondInstance())
+    case 3:
     {
-        persistShaderCacheMetadata();
+        bool loaded = loadShadersDeferred();
+        llassert(loaded);
+        mDeferredShaderStage = 4;
+        return true;
     }
-
-    if (gViewerWindow)
+    case 4:
+    default:
     {
-        gViewerWindow->setCursor(UI_CURSOR_ARROW);
+        if (!LLAppViewer::instance()->isSecondInstance())
+        {
+            persistShaderCacheMetadata();
+        }
+        if (gViewerWindow)
+        {
+            gViewerWindow->setCursor(UI_CURSOR_ARROW);
+        }
+        gPipeline.createGLBuffers();
+        finalizeShaderList();
+        mDeferredShaderStage = 0;
+        LL_INFOS("Shader") << "Completed deferred shader initialization." << LL_ENDL;
+        return false;
     }
-    gPipeline.createGLBuffers();
+    }
+}
 
-    finalizeShaderList();
-
-    reentrance = false;
+void LLViewerShaderMgr::flushDeferredShaders()
+{
+    while (stepDeferredShaders())
+    {
+    }
 }
 
 void LLViewerShaderMgr::unloadShaders()
 {
+    mDeferredShaderStage = 0;
     while (!LLGLSLShader::sInstances.empty())
     {
         LLGLSLShader* shader = *(LLGLSLShader::sInstances.begin());

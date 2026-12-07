@@ -271,7 +271,6 @@ bool LLCharacter::setVisualParamWeight(const LLVisualParam* which_param, F32 wei
         // <FS:Ansariel> [Legacy Bake]
         //index_iter->second->setWeight(weight);
         index_iter->second->setWeight(weight, upload_bake);
-        mDirtyVisualParams.push_back(index_iter->second);
         return true;
     }
     return false;
@@ -293,7 +292,6 @@ bool LLCharacter::setVisualParamWeight(const char* param_name, F32 weight, bool 
         // <FS:Ansariel> [Legacy Bake]
         //name_iter->second->setWeight(weight);
         name_iter->second->setWeight(weight, upload_bake);
-        mDirtyVisualParams.push_back(name_iter->second);
         return true;
     }
     LL_WARNS() << "LLCharacter::setVisualParamWeight() Invalid visual parameter: " << param_name << LL_ENDL;
@@ -313,7 +311,6 @@ bool LLCharacter::setVisualParamWeight(S32 index, F32 weight, bool upload_bake)
         // <FS:Ansariel> [Legacy Bake]
         //index_iter->second->setWeight(weight);
         index_iter->second->setWeight(weight, upload_bake);
-        mDirtyVisualParams.push_back(index_iter->second);
         return true;
     }
     LL_WARNS() << "LLCharacter::setVisualParamWeight() Invalid visual parameter index: " << index << LL_ENDL;
@@ -336,7 +333,6 @@ bool LLCharacter::setVisualParamWeight(S32 index, S32 type, F32 weight, bool upl
             // <FS:Ansariel> [Legacy Bake]
             //param->setWeight(weight);
             param->setWeight(weight, upload_bake);
-            mDirtyVisualParams.push_back(param);
             return true;
         }
         else
@@ -449,6 +445,7 @@ LLVisualParam*  LLCharacter::getVisualParam(const char *param_name)
 //-----------------------------------------------------------------------------
 void LLCharacter::addSharedVisualParam(LLVisualParam *param)
 {
+    mAllVisualParamsDirty = true;
     S32 index = param->getID();
     visual_param_index_map_t::iterator index_iter = mVisualParamIndexMap.find(index);
     LLVisualParam* current_param = 0;
@@ -524,44 +521,22 @@ void LLCharacter::updateVisualParams()
             }
         }
         mAllVisualParamsDirty = false;
-        mDirtyVisualParams.clear();
-        for (LLVisualParam* param : mFlatVisualParams)
-        {
-            if (param->isAnimating())
-            {
-                continue;
-            }
-            const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
-            if (effective_weight != param->getLastWeight())
-            {
-                param->apply(sex);
-            }
-        }
-        return;
-    }
-
-    if (mDirtyVisualParams.empty())
-    {
-        return;
-    }
-
-    // Fast path: only inspect params whose weight was actually modified since the last update
-    for (LLVisualParam* head : mDirtyVisualParams)
-    {
-        for (LLVisualParam* param = head; param; param = param->getNextParam())
-        {
-            if (param->isAnimating())
-            {
-                continue;
-            }
-            const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
-            if (effective_weight != param->getLastWeight())
-            {
-                param->apply(sex);
-            }
-        }
     }
     mDirtyVisualParams.clear();
+    // Always scan the contiguous flat param list so direct param->setWeight() callers
+    // (processAvatarAppearance, LLDriverParam, resetSkeleton, lip-sync) are never skipped.
+    for (LLVisualParam* param : mFlatVisualParams)
+    {
+        if (param->isAnimating())
+        {
+            continue;
+        }
+        const F32 effective_weight = (param->getSex() & sex) ? param->getWeight() : param->getDefaultWeight();
+        if (effective_weight != param->getLastWeight())
+        {
+            param->apply(sex);
+        }
+    }
 }
 
 LLAnimPauseRequest LLCharacter::requestPause()

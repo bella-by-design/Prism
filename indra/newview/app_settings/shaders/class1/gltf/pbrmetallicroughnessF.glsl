@@ -195,10 +195,17 @@ void main()
     basecolor.rgb = srgb_to_linear(basecolor.rgb);
     basecolor *= vertex_color;
 
+#ifdef ALPHA_BLEND
+    if (basecolor.a < max(minimum_alpha, 0.004) && dot(emissiveColor, vec3(1.0)) <= 0.0)
+    {
+        discard;
+    }
+#else
     if (basecolor.a < minimum_alpha)
     {
         discard;
     }
+#endif
 
     vec3 emissive = emissiveColor;
     emissive *= srgb_to_linear(texture(emissiveMap, emissive_uv.xy).rgb);

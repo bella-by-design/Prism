@@ -42,6 +42,23 @@ uniform int classic_mode;
 uniform sampler2D diffuseMap;
 #endif
 
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD) && !defined(IS_AVATAR_SKIN) && !defined(FOR_IMPOSTOR)
+struct RiggedDrawData
+{
+    uvec2 diffuseHandle;
+    uvec2 normHandle;
+    uvec2 specHandle;
+    uvec2 pad0;
+    vec4  specColor;
+    vec4  params;
+};
+layout(std430, binding = 1) readonly buffer RiggedDrawDataSSBO
+{
+    RiggedDrawData draw_data[];
+};
+flat in int vary_draw_id;
+#endif
+
 in vec3 vary_fragcoord;
 in vec3 vary_position;
 in vec2 vary_texcoord0;
@@ -83,89 +100,55 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
 
 vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 diffuse, vec3 v, vec3 n, vec4 lp, vec3 ln, float la, float fa, float is_pointlight, float ambiance)
 {
+    if (dot(light_col, light_col) <= 0.0 || la <= 0.0)
+    {
+        return vec3(0.0);
+    }
+
     // SL-14895 inverted attenuation work-around
-    // This routine is tweaked to match deferred lighting, but previously used an inverted la value. To reconstruct
-    // that previous value now that the inversion is corrected, we reverse the calculations in LLPipeline::setupHWLights()
-    // to recover the `adjusted_radius` value previously being sent as la.
     float falloff_factor = (12.0 * fa) - 9.0;
     float inverted_la = falloff_factor / la;
-    // Yes, it makes me want to cry as well. DJH
+    if (inverted_la <= 0.0)
+    {
+        return vec3(0.0);
+    }
 
-    vec3 col = vec3(0);
+    vec3 lv = lp.xyz - v;
+    float dist_sq = dot(lv, lv);
+    if (dist_sq >= inverted_la * inverted_la || dist_sq <= 0.0)
+    {
+        return vec3(0.0);
+    }
 
-    //get light vector
-    vec3 lv = lp.xyz-v;
+    vec3 col = vec3(0.0);
+    float inv_dist = inversesqrt(dist_sq);
+    float dist = (dist_sq * inv_dist) / inverted_la;
+    lv *= inv_dist;
 
-    //get distance
-    float dist = length(lv);
-    float da = 1.0;
+    //distance attenuation
+    float dist_atten = clamp(1.0-(dist-1.0*(1.0-fa))/fa, 0.0, 1.0);
+    dist_atten *= dist_atten;
+    dist_atten *= 2.0f;
 
-    /*if (dist > inverted_la)
+    if (dist_atten <= 0.0)
     {
         return col;
     }
 
-    clip to projector bounds
-     vec4 proj_tc = proj_mat * lp;
+    // spotlight coefficient.
+    float spot = max(dot(-ln, lv), is_pointlight);
+    float da = spot * spot * dot(n, lv);
+    da = max(0.0, da);
 
-    if (proj_tc.z < 0
-     || proj_tc.z > 1
-     || proj_tc.x < 0
-     || proj_tc.x > 1
-     || proj_tc.y < 0
-     || proj_tc.y > 1)
+    if (da > 0.0)
     {
-        return col;
-    }*/
-
-    if (dist > 0.0 && inverted_la > 0.0)
-    {
-        dist /= inverted_la;
-
-        //normalize light vector
-        lv = normalize(lv);
-
-        //distance attenuation
-        float dist_atten = clamp(1.0-(dist-1.0*(1.0-fa))/fa, 0.0, 1.0);
-        dist_atten *= dist_atten;
-        dist_atten *= 2.0f;
-
-        if (dist_atten <= 0.0)
-        {
-           return col;
-        }
-
-        // spotlight coefficient.
-        float spot = max(dot(-ln, lv), is_pointlight);
-        da *= spot*spot; // GL_SPOT_EXPONENT=2
-
-        //angular attenuation
-        da *= dot(n, lv);
-        da = max(0.0, da);
-
-        float lit = 0.0f;
-
-        float amb_da = 0.0;//ambiance;
-        if (da > 0)
-        {
-            lit = clamp(da * dist_atten, 0.0, 1.0);
-            col = lit * light_col * diffuse;
-            amb_da += (da*0.5+0.5) * ambiance;
-        }
-        amb_da += (da*da*0.5 + 0.5) * ambiance;
-        amb_da *= dist_atten;
-        amb_da = min(amb_da, 1.0f - lit);
-
-        // SL-10969 ... need to work out why this blows out in many setups...
-        //col.rgb += amb_da * light_col * diffuse;
-
-        // no spec for alpha shader...
+        float lit = clamp(da * dist_atten, 0.0, 1.0);
+        col = lit * light_col * diffuse;
     }
     float final_scale = 1.0;
     if (classic_mode > 0)
         final_scale = 0.9;
-    col = max(col * final_scale, vec3(0));
-    return col;
+    return max(col * final_scale, vec3(0.0));
 }
 
 void main()
@@ -181,18 +164,31 @@ void main()
 #endif
     vec3 norm = vary_norm;
 
-    float shadow = 1.0f;
-
-#ifdef HAS_SUN_SHADOW
-    shadow = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD) && !defined(IS_AVATAR_SKIN) && !defined(FOR_IMPOSTOR)
+    uvec2 dh = draw_data[vary_draw_id].diffuseHandle;
+    vec4 diffuse_tap;
+    if ((dh.x | dh.y) != 0u)
+    {
+        diffuse_tap = texture(sampler2D(dh), vary_texcoord0.xy);
+    }
+    else
+    {
+#ifdef USE_DIFFUSE_TEX
+        diffuse_tap = texture(diffuseMap, vary_texcoord0.xy);
+#elif defined(USE_INDEXED_TEX)
+        diffuse_tap = diffuseLookup(vary_texcoord0.xy);
+#else
+        diffuse_tap = vec4(1.0);
 #endif
-
+    }
+#else
 #ifdef USE_DIFFUSE_TEX
     vec4 diffuse_tap = texture(diffuseMap,vary_texcoord0.xy);
 #endif
 
 #ifdef USE_INDEXED_TEX
     vec4 diffuse_tap = diffuseLookup(vary_texcoord0.xy);
+#endif
 #endif
 
     vec4 diffuse_srgb = diffuse_tap;
@@ -217,31 +213,38 @@ void main()
 
 #else // FOR_IMPOSTOR
 
-    vec4 diffuse_linear = vec4(srgb_to_linear(diffuse_srgb.rgb), diffuse_srgb.a);
+    float final_alpha = diffuse_srgb.a;
+#ifdef USE_VERTEX_COLOR
+    final_alpha *= vertex_color.a;
+#endif
+
+    // Discard fully transparent pixels BEFORE expensive 4-cascade shadow PCF,
+    // reflection probe IBL, and 7 local-light evaluations.
+    if (final_alpha < max(minimum_alpha, 0.004))
+    {
+        discard;
+    }
 
     vec3 light_dir = (sun_up_factor == 1) ? sun_dir: moon_dir; // TODO -- factor out "sun_up_factor" and just send in the appropriate light vector
 
-    float final_alpha = diffuse_linear.a;
+    float da = dot(norm.xyz, light_dir.xyz);
+          da = clamp(da, -1.0, 1.0);
+    float final_da = clamp(da, 0.0f, 1.0f);
 
-#ifdef IS_AVATAR_SKIN
-    if(final_alpha < minimum_alpha)
+    float shadow = 1.0f;
+#ifdef HAS_SUN_SHADOW
+    // Exact lossless skip: when final_da <= 0 (facing away from sun/moon), min(final_da, shadow) == 0 regardless of shadow.
+    if (final_da > 0.001)
     {
-        discard;
+        shadow = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
     }
 #endif
 
 #ifdef USE_VERTEX_COLOR
-    final_alpha *= vertex_color.a;
-
-    if (final_alpha < minimum_alpha)
-    { // TODO: figure out how to get invisible faces out of
-        // render batches without breaking glow
-        discard;
-    }
-
     diffuse_srgb.rgb *= vertex_color.rgb;
-    diffuse_linear.rgb = srgb_to_linear(diffuse_srgb.rgb);
 #endif // USE_VERTEX_COLOR
+
+    vec4 diffuse_linear = vec4(srgb_to_linear(diffuse_srgb.rgb), diffuse_srgb.a);
 
     vec3 sunlit;
     vec3 amblit;
@@ -257,14 +260,12 @@ void main()
     vec3 irradiance = amblit;
     vec3 glossenv = vec3(0.0);
     vec3 legacyenv = vec3(0.0);
-    sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, frag, pos.xyz, norm.xyz, 0.0, 0.0, true, amblit_linear);
-
-
-    float da = dot(norm.xyz, light_dir.xyz);
-          da = clamp(da, -1.0, 1.0);
-
-    float final_da = da;
-          final_da = clamp(final_da, 0.0f, 1.0f);
+    // Skip diffuse-only reflection probe cubemap fetch on near-invisible alpha fringes or distant (>40m) alpha.
+    const float view_dist = -pos.z;
+    if (final_alpha >= 0.06 && view_dist <= 40.0)
+    {
+        sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, frag, pos.xyz, norm.xyz, 0.0, 0.0, true, amblit_linear);
+    }
 
     vec4 color = vec4(0.0);
 
@@ -293,11 +294,14 @@ void main()
 
     LIGHT_LOOP(1)
     LIGHT_LOOP(2)
-    LIGHT_LOOP(3)
-    LIGHT_LOOP(4)
-    LIGHT_LOOP(5)
-    LIGHT_LOOP(6)
-    LIGHT_LOOP(7)
+    if (final_alpha >= 0.06 && view_dist <= 35.0)
+    {
+        LIGHT_LOOP(3)
+        LIGHT_LOOP(4)
+        LIGHT_LOOP(5)
+        LIGHT_LOOP(6)
+        LIGHT_LOOP(7)
+    }
 
     // sum local light contrib in linear colorspace
     color.rgb += light.rgb;

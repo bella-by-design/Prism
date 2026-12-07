@@ -29,6 +29,7 @@
 //deferred opaque implementation
 
 uniform mat4 modelview_matrix;
+invariant gl_Position;
 
 #ifdef HAS_SKIN
 uniform mat4 projection_matrix;

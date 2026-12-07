@@ -70,6 +70,11 @@ GrowlManager::GrowlManager()
 {
     // Create a notifier appropriate to the platform.
 #ifndef LL_LINUX
+    if (!gSavedSettings.getBOOL("FSEnableGrowl"))
+    {
+        LL_INFOS("GrowlManagerInit") << "Growl disabled by FSEnableGrowl; skipping notifier init." << LL_ENDL;
+        return;
+    }
     mNotifier = new GrowlNotifierWin();
     LL_INFOS("GrowlManagerInit") << "Created GrowlNotifierWin." << LL_ENDL;
 #elif LL_LINUX

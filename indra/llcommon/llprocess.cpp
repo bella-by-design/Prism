@@ -1077,12 +1077,19 @@ std::string LLProcess::getStatusString(const std::string& desc, const Status& st
 
 bool LLProcess::kill(const std::string& who)
 {
-    if (!mChild || mStatus.mState != RUNNING)
+    if (!mChild || mStatus.mState != RUNNING || mKillCalled)
         return true;
+
+#if LL_WINDOWS
+    DWORD exit_code = 0;
+    if (::GetExitCodeProcess(mChild->native_handle(), &exit_code) && exit_code != STILL_ACTIVE)
+    {
+        mKillCalled = true;
+        return true;
+    }
 
     LL_INFOS("LLProcess") << who << " killing " << mDesc << LL_ENDL;
 
-#if LL_WINDOWS
     // Call TerminateProcess directly with exit code (UINT)-1 so that
     // tick()'s GetExitCodeProcess reads back -1 as a signed int, matching
     // the original APR-based behavior expected by tests and callers.
@@ -1091,11 +1098,18 @@ bool LLProcess::kill(const std::string& who)
     // which would break the exit-code check in tick().
     if (!::TerminateProcess(mChild->native_handle(), (UINT)-1))
     {
+        DWORD err = ::GetLastError();
+        if (err == ERROR_ACCESS_DENIED && ::GetExitCodeProcess(mChild->native_handle(), &exit_code) && exit_code != STILL_ACTIVE)
+        {
+            mKillCalled = true;
+            return true;
+        }
         LL_WARNS("LLProcess") << "Failed to terminate " << mDesc
-            << ": error " << ::GetLastError() << LL_ENDL;
+            << ": error " << err << LL_ENDL;
         return false;
     }
 #else
+    LL_INFOS("LLProcess") << who << " killing " << mDesc << LL_ENDL;
     // Send SIGTERM so the child can clean up gracefully, and so tick()'s
     // waitpid() reports WIFSIGNALED/WTERMSIG == SIGTERM rather than SIGKILL.
     // Do NOT call mChild->terminate(): in boost::process v2, that function

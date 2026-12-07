@@ -809,6 +809,7 @@ void LLPipeline::cleanup()
 void LLPipeline::destroyGL()
 {
     stop_glerror();
+    LLOcclusionCullingGroup::cleanupQueryBuffer();
     unloadShaders();
     mHighlightFaces.clear();
 
@@ -2778,6 +2779,175 @@ void LLPipeline::updateCull(LLCamera& camera, LLCullResult& result, bool hud_att
 }
 
 static S32 sCurSunShadowCascade = -1;
+static U64 sStaticShadowSceneSerial = 1;
+static bool sCurShadowSubTexelEnabled = false;
+static F32 sCurShadowOrthoMinRadius = 0.f;
+static F32 sCurShadowPerspMinScale = 0.f;
+static LLVector3 sCurShadowCamOrigin;
+static U64 sShadowSubTexelCulledFrame = 0;
+
+static inline bool isSubTexelShadowSphere(const LLVector4a& center, F32 radius)
+{
+    if (!sCurShadowSubTexelEnabled || radius <= 0.f)
+    {
+        return false;
+    }
+    if (sCurShadowOrthoMinRadius > 0.f)
+    {
+        return radius < sCurShadowOrthoMinRadius;
+    }
+    if (sCurShadowPerspMinScale > 0.f)
+    {
+        const F32 dx = center[0] - sCurShadowCamOrigin.mV[0];
+        const F32 dy = center[1] - sCurShadowCamOrigin.mV[1];
+        const F32 dz = center[2] - sCurShadowCamOrigin.mV[2];
+        const F32 dist = sqrtf(dx * dx + dy * dy + dz * dz);
+        const F32 d_min = llmax(0.5f, dist - radius);
+        return radius < (d_min * sCurShadowPerspMinScale);
+    }
+    return false;
+}
+
+// Zero-stall 4-frame ring GL_TIMESTAMP profiler for Shadow cascades & sub-passes.
+struct ShadowGpuDiag
+{
+    enum : U32 { kRing = 4, kPasses = 6, kStamps = 5 }; // passes: C0,C1,C2,C3,Spot0,Spot1; stamps: start,opaqStatic,opaqRig,geom,end
+    bool inited = false;
+    GLuint q[kRing][kPasses][kStamps]{};
+    bool passUsed[kRing][kPasses]{};
+    bool frameUsed[kRing]{};
+    U32 slot = 0;
+    S32 activePass = -1;
+    bool activeFrame = false;
+    U32 samples = 0;
+    U32 skipC2Count = 0;
+    U32 skipC3Count = 0;
+    U32 skipSpotCount = 0;
+    U32 spotCheckCount = 0;
+    U64 subTexCulledTotal = 0;
+    F64 gPass[kPasses]{};
+    F64 gOpaqStatic = 0.0, gOpaqRig = 0.0, gGeom = 0.0, gAlphaMask = 0.0;
+
+    void ensure()
+    {
+        if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
+        glGenQueries(kRing * kPasses * kStamps, &q[0][0][0]);
+        for (U32 r = 0; r < kRing; ++r)
+        {
+            frameUsed[r] = false;
+            for (U32 p = 0; p < kPasses; ++p) passUsed[r][p] = false;
+        }
+        inited = true;
+    }
+
+    void beginFrame(bool enable)
+    {
+        activeFrame = false;
+        activePass = -1;
+        if (!enable) return;
+        ensure();
+        if (!inited) return;
+
+        // Harvest oldest completed ring slot without stalling.
+        const U32 old = (slot + 1u) & (kRing - 1u);
+        if (frameUsed[old])
+        {
+            S32 last_p = -1;
+            for (S32 p = static_cast<S32>(kPasses) - 1; p >= 0; --p)
+            {
+                if (passUsed[old][p]) { last_p = p; break; }
+            }
+            bool ready = true;
+            if (last_p >= 0)
+            {
+                GLuint avail = 0;
+                glGetQueryObjectuiv(q[old][last_p][kStamps - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
+                ready = (avail != 0);
+            }
+            if (ready)
+            {
+                auto ms = [](GLuint64 a, GLuint64 b) -> F64 { return (b > a) ? static_cast<F64>(b - a) * 1e-6 : 0.0; };
+                for (U32 p = 0; p < kPasses; ++p)
+                {
+                    if (!passUsed[old][p]) continue;
+                    GLuint64 ts[kStamps]{};
+                    for (U32 s = 0; s < kStamps; ++s) glGetQueryObjectui64v(q[old][p][s], GL_QUERY_RESULT, &ts[s]);
+                    gPass[p]    += ms(ts[0], ts[4]);
+                    gOpaqStatic += ms(ts[0], ts[1]);
+                    gOpaqRig    += ms(ts[1], ts[2]);
+                    gGeom       += ms(ts[2], ts[3]);
+                    gAlphaMask  += ms(ts[3], ts[4]);
+                    passUsed[old][p] = false;
+                }
+                frameUsed[old] = false;
+                if (++samples >= 120u)
+                {
+                    const F64 inv = 1.0 / static_cast<F64>(samples);
+                    const F64 skip_c2_pct = 100.0 * static_cast<F64>(skipC2Count) * inv;
+                    const F64 skip_c3_pct = 100.0 * static_cast<F64>(skipC3Count) * inv;
+                    const F64 skip_sp_pct = (spotCheckCount > 0u) ? (100.0 * static_cast<F64>(skipSpotCount) / static_cast<F64>(spotCheckCount)) : 0.0;
+                    LL_INFOS("PerfBreakdown")
+                        << llformat("GPU Shadow split(ms avg/%u): C0=%.2f C1=%.2f C2=%.2f C3=%.2f Spot=%.2f | OpaqStatic=%.2f OpaqRig=%.2f Geom=%.2f AlphaMask=%.2f | skipC2=%.0f%% skipC3=%.0f%% skipSpot=%.0f%% subTexCull=%.0f",
+                            samples,
+                            gPass[0] * inv, gPass[1] * inv, gPass[2] * inv, gPass[3] * inv, (gPass[4] + gPass[5]) * inv,
+                            gOpaqStatic * inv, gOpaqRig * inv, gGeom * inv, gAlphaMask * inv,
+                            skip_c2_pct, skip_c3_pct, skip_sp_pct,
+                            static_cast<F64>(subTexCulledTotal) * inv)
+                        << LL_ENDL;
+                    samples = 0;
+                    skipC2Count = skipC3Count = skipSpotCount = spotCheckCount = 0;
+                    subTexCulledTotal = 0;
+                    for (U32 p = 0; p < kPasses; ++p) gPass[p] = 0.0;
+                    gOpaqStatic = gOpaqRig = gGeom = gAlphaMask = 0.0;
+                }
+            }
+        }
+
+        if (!frameUsed[slot])
+        {
+            for (U32 p = 0; p < kPasses; ++p) passUsed[slot][p] = false;
+            activeFrame = true;
+            sShadowSubTexelCulledFrame = 0;
+        }
+    }
+
+    inline void beginPass(S32 pass_idx)
+    {
+        activePass = -1;
+        if (!activeFrame || pass_idx < 0 || pass_idx >= static_cast<S32>(kPasses)) return;
+        activePass = pass_idx;
+        passUsed[slot][pass_idx] = true;
+        glQueryCounter(q[slot][pass_idx][0], GL_TIMESTAMP);
+    }
+
+    inline void stampPass(U32 stage_idx)
+    {
+        if (activePass >= 0 && stage_idx > 0 && stage_idx < kStamps)
+        {
+            glQueryCounter(q[slot][activePass][stage_idx], GL_TIMESTAMP);
+        }
+    }
+
+    inline void endPass()
+    {
+        if (activePass >= 0)
+        {
+            glQueryCounter(q[slot][activePass][kStamps - 1], GL_TIMESTAMP);
+            activePass = -1;
+        }
+    }
+
+    void endFrame()
+    {
+        if (!activeFrame) return;
+        subTexCulledTotal += sShadowSubTexelCulledFrame;
+        frameUsed[slot] = true;
+        slot = (slot + 1u) & (kRing - 1u);
+        activeFrame = false;
+        activePass = -1;
+    }
+};
+static ShadowGpuDiag sShadowGpuDiag;
 
 void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
 {
@@ -2798,6 +2968,11 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
         }
         else if (sCurSunShadowCascade < 0 && group->mRadius < 0.25f)
         {
+            return;
+        }
+        if (isSubTexelShadowSphere(group->getBounds()[0], group->mRadius))
+        {
+            ++sShadowSubTexelCulledFrame;
             return;
         }
     }
@@ -2890,6 +3065,11 @@ void LLPipeline::markNotCulledShadow(LLSpatialGroup* group)
         }
         else if (sCurSunShadowCascade < 0 && group->mRadius < 0.25f)
         {
+            return;
+        }
+        if (isSubTexelShadowSphere(group->getBounds()[0], group->mRadius))
+        {
+            ++sShadowSubTexelCulledFrame;
             return;
         }
     }
@@ -3018,6 +3198,7 @@ void LLPipeline::updateGL()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
     LLVertexBuffer::tickMegaArena(gFrameCount);
+    LLVertexBuffer::resetBindlessDrawData();
     {
         while (!LLGLUpdate::sGLQ.empty())
         {
@@ -3184,14 +3365,235 @@ void LLPipeline::updateGeom(F32 max_dtime)
     updateMovedList(mMovedBridge);
 }
 
+void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
+{
+    const U32 cam_id = static_cast<U32>(LLViewerCamera::sCurCameraID);
+    if (!av || cam_id >= 16u || av->mFlatAttachmentCullFrame[cam_id] == gFrameCount)
+    {
+        return;
+    }
+    av->mFlatAttachmentCullFrame[cam_id] = gFrameCount;
+
+    if (sShadowRender && (gCubeSnapshot || sCurSunShadowCascade >= 2))
+    {
+        return;
+    }
+    if (!av->isVisible()
+        || !av->isFullyLoaded()
+        || (!sImpostorRender && av->isImpostorCached())
+        || (LLVOAvatar::AOA_JELLYDOLL == av->getOverallAppearanceCached() && !av->needsImpostorUpdate()))
+    {
+        return;
+    }
+
+    if (!av->isSelf() && !av->isControlAvatar() && isAgentAvatarValid())
+    {
+        static LLCachedControl<F32> max_av_load_dist(gSavedSettings, "RenderAvatarMaxLoadDistance", 0.f);
+        const F32 max_d = max_av_load_dist();
+        if (max_d > 0.f)
+        {
+            const F32 dist_sq = dist_vec_squared(av->getRenderPosition(), gAgentAvatarp->getRenderPosition());
+            if (dist_sq > max_d * max_d)
+            {
+                return;
+            }
+        }
+    }
+
+    LLDrawable* av_drawable = av->mDrawable;
+    if (!av_drawable || !av_drawable->getSpatialGroup())
+    {
+        return;
+    }
+
+    av->refreshFlatAttachmentBridges();
+    if (av->mFlatAttachmentBridges.empty())
+    {
+        return;
+    }
+
+    // Hoist avatar-level frustum + pixel-area test once per avatar per camera.
+    // Rigged attachments share the avatar's own spatial extents, so when the avatar
+    // is wholly inside the frustum (AABBInFrustum == 2) we skip per-bridge frustum tests.
+    const LLVector4a* av_exts = av_drawable->getSpatialExtents();
+    LLVector4a av_center;
+    av_center.setAdd(av_exts[0], av_exts[1]);
+    av_center.mul(0.5f);
+    LLVector4a av_size;
+    av_size.setSub(av_exts[1], av_exts[0]);
+    av_size.mul(0.5f);
+    const S32 av_frustum = sShadowRender
+        ? camera.AABBInFrustum(av_center, av_size)
+        : (sImpostorRender ? 2
+            : (AABBSphereIntersect(av_exts[0], av_exts[1], camera.getOrigin(), camera.mFrustumCornerDist)
+                ? camera.AABBInFrustumNoFarClip(av_center, av_size) : 0));
+    const bool av_wholly_inside = (av_frustum == 2);
+    const bool av_large_enough = (!sImpostorRender && !sShadowRender)
+        ? (calcPixelArea(av_center, av_size, camera) >= 16.f)
+        : true;
+
+    const bool world_cam = (!sShadowRender && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot);
+    for (const auto& bridge_drawable : av->mFlatAttachmentBridges)
+    {
+        LLSpatialBridge* bridge = static_cast<LLSpatialBridge*>(bridge_drawable.get());
+        if (!bridge || bridge->isDead() || !hasRenderType(bridge->mDrawableType))
+        {
+            continue;
+        }
+        if (sShadowRender && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_SUN_SHADOW2 && bridge->mRadius > 0.f && bridge->mRadius < 1.5f)
+        {
+            continue;
+        }
+
+        const bool is_rigged_bridge = bridge->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD);
+
+        LLSpatialGroup* group = static_cast<LLSpatialGroup*>(bridge->mOctree->getListener(0));
+        if (!group || group->isDead())
+        {
+            continue;
+        }
+        if (group->isDirty())
+        {
+            group->rebound();
+        }
+
+        if (!(av_wholly_inside && is_rigged_bridge))
+        {
+            const LLVector4a* exts = bridge->getSpatialExtents();
+            LLVector4a center;
+            center.setAdd(exts[0], exts[1]);
+            center.mul(0.5f);
+            LLVector4a size;
+            size.setSub(exts[1], exts[0]);
+            size.mul(0.5f);
+
+            const bool in_frustum = sShadowRender
+                ? (camera.AABBInFrustum(center, size) != 0)
+                : (sImpostorRender || (camera.AABBInFrustumNoFarClip(center, size)
+                    && AABBSphereIntersect(exts[0], exts[1], camera.getOrigin(), camera.mFrustumCornerDist)));
+            if (!in_frustum)
+            {
+                continue;
+            }
+
+            if (sShadowRender && !is_rigged_bridge && isSubTexelShadowSphere(center, bridge->mRadius))
+            {
+                ++sShadowSubTexelCulledFrame;
+                continue;
+            }
+
+            if (!sImpostorRender && !sShadowRender && calcPixelArea(center, size, camera) < 16.f)
+            {
+                continue;
+            }
+        }
+        else if (!av_large_enough)
+        {
+            continue;
+        }
+
+        sCull->pushBridge(bridge);
+        bridge->LLDrawable::setVisible(camera);
+
+        if (sShadowRender)
+        {
+            if (bridge->mOctree->getChildCount() == 0)
+            {
+                group->setVisible();
+                markNotCulledShadow(group);
+            }
+            else
+            {
+                const OctreeNode* stack[64];
+                int sp = 0;
+                stack[sp++] = bridge->mOctree;
+                while (sp > 0)
+                {
+                    const OctreeNode* node = stack[--sp];
+                    LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                    ng->setVisible();
+                    markNotCulledShadow(ng);
+                    const S32 child_count = node->getChildCount();
+                    for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                    {
+                        stack[sp++] = node->getChild(ci);
+                    }
+                }
+            }
+        }
+        else if (!world_cam)
+        {
+            if (bridge->mOctree->getChildCount() == 0)
+            {
+                group->setVisible();
+                markNotCulled(group, camera);
+            }
+            else
+            {
+                const OctreeNode* stack[64];
+                int sp = 0;
+                stack[sp++] = bridge->mOctree;
+                while (sp > 0)
+                {
+                    const OctreeNode* node = stack[--sp];
+                    LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                    ng->setVisible();
+                    markNotCulled(ng, camera);
+                    const S32 child_count = node->getChildCount();
+                    for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                    {
+                        stack[sp++] = node->getChild(ci);
+                    }
+                }
+            }
+        }
+        else
+        {
+            LLCamera trans_camera = bridge->transformCamera(camera);
+            if (bridge->mOctree->getChildCount() == 0)
+            {
+                group->setVisible();
+                markNotCulled(group, trans_camera);
+            }
+            else
+            {
+                const OctreeNode* stack[64];
+                int sp = 0;
+                stack[sp++] = bridge->mOctree;
+                while (sp > 0)
+                {
+                    const OctreeNode* node = stack[--sp];
+                    LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
+                    ng->setVisible();
+                    markNotCulled(ng, trans_camera);
+                    const S32 child_count = node->getChildCount();
+                    for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                    {
+                        stack[sp++] = node->getChild(ci);
+                    }
+                }
+            }
+        }
+    }
+}
+
 void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
 {
     if (drawablep && !drawablep->isDead()) [[likely]]
     {
+        static LLCachedControl<bool> sUseFlatAttachmentCull(gSavedSettings, "RenderUseFlatAttachmentCull", true);
         if (!drawablep->isSpatialBridge()) [[likely]]
         {
             sCull->pushDrawable(drawablep);
             drawablep->setVisible(camera);
+            if (sUseFlatAttachmentCull && !gCubeSnapshot && drawablep->isAvatar())
+            {
+                LLViewerObject* vobj = drawablep->getVObj();
+                if (vobj)
+                {
+                    cullAvatarAttachments(vobj->asAvatar(), camera);
+                }
+            }
             return;
         }
 
@@ -3217,6 +3619,11 @@ void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
                     LLVOAvatar* av = vobj->asAvatar();
                     if (av)
                     {
+                        const U32 cam_id = static_cast<U32>(LLViewerCamera::sCurCameraID);
+                        if (sUseFlatAttachmentCull && !gCubeSnapshot && !root_vobj->isHUDAttachment() && cam_id < 16u && av->mFlatAttachmentCullFrame[cam_id] == gFrameCount)
+                        {
+                            return;
+                        }
                         if ((!sImpostorRender && av->isImpostorCached())
                             || (LLVOAvatar::AOA_JELLYDOLL == av->getOverallAppearanceCached() && !av->needsImpostorUpdate()))
                         {
@@ -3398,6 +3805,10 @@ void LLPipeline::markMeshDirty(LLSpatialGroup* group)
 
 void LLPipeline::markRebuild(LLSpatialGroup* group)
 {
+    if (LLApp::isExiting())
+    {
+        return;
+    }
     if (group && !group->isDead() && group->getSpatialPartition())
     {
         if (!group->hasState(LLSpatialGroup::IN_BUILD_Q1))
@@ -3412,6 +3823,10 @@ void LLPipeline::markRebuild(LLSpatialGroup* group)
 
 void LLPipeline::markRebuild(LLDrawable *drawablep, LLDrawable::EDrawableFlags flag)
 {
+    if (LLApp::isExiting())
+    {
+        return;
+    }
     if (drawablep && !drawablep->isDead() && assertInitialized())
     {
         if (!drawablep->isState(LLDrawable::IN_REBUILD_Q))
@@ -3425,7 +3840,20 @@ void LLPipeline::markRebuild(LLDrawable *drawablep, LLDrawable::EDrawableFlags f
         if ((flag & (LLDrawable::REBUILD_VOLUME | LLDrawable::REBUILD_POSITION)) && drawablep->getVObj().notNull())
         // </FS:Ansariel>
         {
-            drawablep->getVObj()->setChanged(LLXform::SILHOUETTE);
+            LLViewerObject* vobj = drawablep->getVObj();
+            vobj->setChanged(LLXform::SILHOUETTE);
+            if (!vobj->isAvatar() && !vobj->isAttachment() && drawablep->getRadius() >= 1.5f)
+            {
+                ++sStaticShadowSceneSerial;
+            }
+        }
+        else if ((flag & LLDrawable::REBUILD_GEOMETRY) && drawablep->getVObj().notNull())
+        {
+            LLViewerObject* vobj = drawablep->getVObj();
+            if (!vobj->isAvatar() && !vobj->isAttachment() && drawablep->getRadius() >= 1.5f)
+            {
+                ++sStaticShadowSceneSerial;
+            }
         }
         drawablep->setState(flag);
     }
@@ -3461,7 +3889,10 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
         {
             continue;
         }
-        group->checkOcclusion();
+        if (sUseOcclusion > 0)
+        {
+            group->checkOcclusion();
+        }
         if (sUseOcclusion > 1 && group->isOcclusionState(LLSpatialGroup::OCCLUDED))
         {
             markOccluder(group);
@@ -3533,7 +3964,10 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
         {
             continue;
         }
-        group->checkOcclusion();
+        if (sUseOcclusion > 0)
+        {
+            group->checkOcclusion();
+        }
         if (sUseOcclusion > 1 && group->isOcclusionState(LLSpatialGroup::OCCLUDED))
         {
             markOccluder(group);
@@ -4202,6 +4636,7 @@ void LLPipeline::postSort(LLCamera &camera)
         sPool.epoch.fetch_add(1, std::memory_order_release);
         if (sPool.sleeping.load(std::memory_order_acquire) > 0)
         {
+            std::lock_guard<std::mutex> lk(sPool.mtx);
             sPool.cv_work.notify_all();
         }
         sPool.runShard(0);
@@ -4965,6 +5400,84 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
 
         U32 cur_type = 0;
 
+        struct GBufPoolDiag
+        {
+            enum : U32 { kRing = 4, kMaxPools = 16 };
+            bool inited = false;
+            GLuint q[kRing][kMaxPools * 2]{};
+            U32 poolType[kRing][kMaxPools]{};
+            U32 count[kRing]{};
+            bool used[kRing]{};
+            U32 slot = 0;
+            U32 samples = 0;
+            F64 msSimple = 0, msMat = 0, msAlphaMask = 0, msGLTF = 0, msAvatar = 0, msTerrain = 0, msOther = 0;
+
+            void ensure()
+            {
+                if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
+                glGenQueries(kRing * kMaxPools * 2, &q[0][0]);
+                for (U32 i = 0; i < kRing; ++i) { used[i] = false; count[i] = 0; }
+                inited = true;
+            }
+            void harvestAndMaybeLog()
+            {
+                if (!inited) return;
+                const U32 old = (slot + 1) & (kRing - 1);
+                if (!used[old] || count[old] == 0) return;
+                GLuint avail = 0;
+                glGetQueryObjectuiv(q[old][count[old] * 2 - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
+                if (!avail) return;
+                for (U32 k = 0; k < count[old]; ++k)
+                {
+                    GLuint64 t0 = 0, t1 = 0;
+                    glGetQueryObjectui64v(q[old][k * 2], GL_QUERY_RESULT, &t0);
+                    glGetQueryObjectui64v(q[old][k * 2 + 1], GL_QUERY_RESULT, &t1);
+                    const F64 d = (t1 > t0) ? static_cast<F64>(t1 - t0) * 1e-6 : 0.0;
+                    switch (poolType[old][k])
+                    {
+                    case LLDrawPool::POOL_SIMPLE:
+                    case LLDrawPool::POOL_FULLBRIGHT:
+                    case LLDrawPool::POOL_BUMP:
+                        msSimple += d; break;
+                    case LLDrawPool::POOL_MATERIALS:
+                        msMat += d; break;
+                    case LLDrawPool::POOL_ALPHA_MASK:
+                    case LLDrawPool::POOL_FULLBRIGHT_ALPHA_MASK:
+                    case LLDrawPool::POOL_GLTF_PBR_ALPHA_MASK:
+                        msAlphaMask += d; break;
+                    case LLDrawPool::POOL_GLTF_PBR:
+                        msGLTF += d; break;
+                    case LLDrawPool::POOL_AVATAR:
+                    case LLDrawPool::POOL_CONTROL_AV:
+                        msAvatar += d; break;
+                    case LLDrawPool::POOL_TERRAIN:
+                        msTerrain += d; break;
+                    default:
+                        msOther += d; break;
+                    }
+                }
+                used[old] = false;
+                if (++samples >= 120)
+                {
+                    const F64 inv = 1.0 / static_cast<F64>(samples);
+                    LL_INFOS("PerfBreakdown")
+                        << llformat("GPU GBuf split(ms avg/%u): Simple=%.2f Mat=%.2f AlphaMask=%.2f GLTF=%.2f Avatar=%.2f Terrain=%.2f Other=%.2f",
+                            samples, msSimple * inv, msMat * inv, msAlphaMask * inv, msGLTF * inv, msAvatar * inv, msTerrain * inv, msOther * inv)
+                        << LL_ENDL;
+                    samples = 0;
+                    msSimple = msMat = msAlphaMask = msGLTF = msAvatar = msTerrain = msOther = 0.0;
+                }
+            }
+        };
+        static GBufPoolDiag sGBufDiag;
+        const bool gb_diag = !gCubeSnapshot && !gRestoreGL && gFrameCount > 60;
+        if (gb_diag)
+        {
+            sGBufDiag.ensure();
+            sGBufDiag.harvestAndMaybeLog();
+            sGBufDiag.count[sGBufDiag.slot] = 0;
+        }
+
         gGL.setColorMask(true, true);
 
         pool_set_t::iterator iter1 = mPools.begin();
@@ -4989,6 +5502,14 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
 
+                const bool track_this = gb_diag && sGBufDiag.inited && sGBufDiag.count[sGBufDiag.slot] < GBufPoolDiag::kMaxPools;
+                const U32 slot_idx = track_this ? sGBufDiag.count[sGBufDiag.slot] : 0u;
+                if (track_this)
+                {
+                    sGBufDiag.poolType[sGBufDiag.slot][slot_idx] = cur_type;
+                    glQueryCounter(sGBufDiag.q[sGBufDiag.slot][slot_idx * 2], GL_TIMESTAMP);
+                }
+
                 gGLLastMatrix = NULL;
                 gGL.loadMatrix(gGLModelView);
 
@@ -5011,6 +5532,12 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
 
                     LLGLState::checkStates();
                 }
+
+                if (track_this)
+                {
+                    glQueryCounter(sGBufDiag.q[sGBufDiag.slot][slot_idx * 2 + 1], GL_TIMESTAMP);
+                    sGBufDiag.count[sGBufDiag.slot] = slot_idx + 1u;
+                }
             }
             else
             {
@@ -5026,6 +5553,12 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             }
             iter1 = iter2;
             stop_glerror();
+        }
+
+        if (gb_diag && sGBufDiag.inited && sGBufDiag.count[sGBufDiag.slot] > 0)
+        {
+            sGBufDiag.used[sGBufDiag.slot] = true;
+            sGBufDiag.slot = (sGBufDiag.slot + 1) & (GBufPoolDiag::kRing - 1);
         }
 
         gGLLastMatrix = NULL;
@@ -5095,6 +5628,109 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     done_atmospherics = done_atmospherics || low_detail_probe;
     done_water_haze   = done_water_haze || low_detail_probe;
 
+    struct PostDefGpuDiag
+    {
+        enum : U32 { kRing = 4, kBuckets = 7, kMaxSpans = 16 }; // 0:Atmos+Haze, 1:Sky, 2:Water, 3:Glow, 4:AlphaPreW, 5:AlphaPostW, 6:Other
+        bool inited = false;
+        GLuint qBegin[kRing][kMaxSpans]{};
+        GLuint qEnd[kRing][kMaxSpans]{};
+        U32 spanBucket[kRing][kMaxSpans]{};
+        U32 spanCount[kRing]{};
+        bool frameUsed[kRing]{};
+        U32 slot = 0;
+        U32 samples = 0;
+        F64 gBucket[kBuckets]{};
+        bool active = false;
+        S32 activeSpan = -1;
+
+        void ensure()
+        {
+            if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
+            glGenQueries(kRing * kMaxSpans, &qBegin[0][0]);
+            glGenQueries(kRing * kMaxSpans, &qEnd[0][0]);
+            for (U32 r = 0; r < kRing; ++r) { frameUsed[r] = false; spanCount[r] = 0; }
+            inited = true;
+        }
+        void beginFrame(bool enable)
+        {
+            active = false;
+            activeSpan = -1;
+            if (!enable) return;
+            ensure();
+            if (!inited) return;
+            const U32 old = (slot + 1u) & (kRing - 1u);
+            if (frameUsed[old])
+            {
+                const U32 cnt = spanCount[old];
+                bool ready = true;
+                if (cnt > 0u)
+                {
+                    GLuint avail = 0;
+                    glGetQueryObjectuiv(qEnd[old][cnt - 1u], GL_QUERY_RESULT_AVAILABLE, &avail);
+                    ready = (avail != 0);
+                }
+                if (ready)
+                {
+                    for (U32 s = 0; s < cnt; ++s)
+                    {
+                        GLuint64 t0 = 0, t1 = 0;
+                        glGetQueryObjectui64v(qBegin[old][s], GL_QUERY_RESULT, &t0);
+                        glGetQueryObjectui64v(qEnd[old][s], GL_QUERY_RESULT, &t1);
+                        if (t1 > t0 && spanBucket[old][s] < kBuckets)
+                        {
+                            gBucket[spanBucket[old][s]] += static_cast<F64>(t1 - t0) * 1e-6;
+                        }
+                    }
+                    spanCount[old] = 0;
+                    frameUsed[old] = false;
+                    if (++samples >= 120u)
+                    {
+                        const F64 inv = 1.0 / static_cast<F64>(samples);
+                        LL_INFOS("PerfBreakdown")
+                            << llformat("GPU PostDef split(ms avg/%u): Atmos+Haze=%.2f Sky=%.2f Water=%.2f Glow=%.2f AlphaPreW=%.2f AlphaPostW=%.2f Other=%.2f",
+                                samples,
+                                gBucket[0] * inv, gBucket[1] * inv, gBucket[2] * inv, gBucket[3] * inv,
+                                gBucket[4] * inv, gBucket[5] * inv, gBucket[6] * inv)
+                            << LL_ENDL;
+                        samples = 0;
+                        for (U32 b = 0; b < kBuckets; ++b) gBucket[b] = 0.0;
+                    }
+                }
+            }
+            if (!frameUsed[slot])
+            {
+                spanCount[slot] = 0;
+                active = true;
+            }
+        }
+        inline void beginSpan(U32 bucket)
+        {
+            activeSpan = -1;
+            if (!active || spanCount[slot] >= kMaxSpans) return;
+            const U32 idx = spanCount[slot]++;
+            spanBucket[slot][idx] = bucket;
+            activeSpan = static_cast<S32>(idx);
+            glQueryCounter(qBegin[slot][idx], GL_TIMESTAMP);
+        }
+        inline void endSpan()
+        {
+            if (activeSpan >= 0)
+            {
+                glQueryCounter(qEnd[slot][activeSpan], GL_TIMESTAMP);
+                activeSpan = -1;
+            }
+        }
+        void endFrame()
+        {
+            if (!active) return;
+            frameUsed[slot] = true;
+            slot = (slot + 1u) & (kRing - 1u);
+            active = false;
+            activeSpan = -1;
+        }
+    };
+    static PostDefGpuDiag sPostDefDiag;
+    sPostDefDiag.beginFrame(!gCubeSnapshot && !sRenderingHUDs && !gRestoreGL && gFrameCount > 60);
 
     while ( iter1 != mPools.end() )
     {
@@ -5104,19 +5740,25 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
 
         if (cur_type >= water_exclusion_pass && !done_water_exclusion)
         { // do water exclusion against depth buffer before rendering alpha
+            sPostDefDiag.beginSpan(0);
             doWaterExclusionMask();
+            sPostDefDiag.endSpan();
             done_water_exclusion = true;
         }
 
         if (cur_type >= atmospherics_pass && !done_atmospherics)
         { // do atmospherics against depth buffer before rendering alpha
+            sPostDefDiag.beginSpan(0);
             doAtmospherics();
+            sPostDefDiag.endSpan();
             done_atmospherics = true;
         }
 
         if (cur_type >= water_haze_pass && !done_water_haze)
         { // do water haze against depth buffer before rendering alpha
+            sPostDefDiag.beginSpan(0);
             doWaterHaze();
+            sPostDefDiag.endSpan();
             done_water_haze = true;
         }
 
@@ -5124,6 +5766,14 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
         if (hasRenderType(poolp->getType()) && poolp->getNumPostDeferredPasses() > 0)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred poolrender");
+
+            U32 pd_bucket = 6u;
+            if (cur_type == LLDrawPool::POOL_SKY || cur_type == LLDrawPool::POOL_WL_SKY) pd_bucket = 1u;
+            else if (cur_type == LLDrawPool::POOL_WATER || cur_type == LLDrawPool::POOL_VOIDWATER) pd_bucket = 2u;
+            else if (cur_type == LLDrawPool::POOL_GLOW) pd_bucket = 3u;
+            else if (cur_type == LLDrawPool::POOL_ALPHA_PRE_WATER) pd_bucket = 4u;
+            else if (cur_type == LLDrawPool::POOL_ALPHA_POST_WATER) pd_bucket = 5u;
+            sPostDefDiag.beginSpan(pd_bucket);
 
             gGLLastMatrix = NULL;
             gGL.loadMatrix(gGLModelView);
@@ -5150,6 +5800,7 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
                     LLGLState::checkStates(GL_FALSE);
                 }
             }
+            sPostDefDiag.endSpan();
         }
         else
         {
@@ -5174,11 +5825,14 @@ void LLPipeline::renderGeomPostDeferred(LLCamera& camera)
     if (!gCubeSnapshot)
     {
         // debug displays
+        sPostDefDiag.beginSpan(6);
         renderHighlights();
         mHighlightFaces.clear();
 
         renderDebug();
+        sPostDefDiag.endSpan();
     }
+    sPostDefDiag.endFrame();
 
     if (gUseWireframe)
     {
@@ -8237,15 +8891,34 @@ void LLPipeline::renderAlphaObjects(bool rigged)
         U32 count;
         U32 baseInstance;
     };
+    struct MegaShadowAlphaBucket
+    {
+        const LLMatrix4* modelMat = nullptr;
+        std::vector<LLVertexBuffer::DrawElementsIndirectCommand> cmds;
+        std::vector<LLVertexBuffer::RiggedDrawData> data;
+    };
     static std::vector<MegaShadowAlphaDraw> sMegaShadowAlpha;
-    static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sMegaAlphaCmds;
-    static std::vector<LLVertexBuffer::RiggedDrawData> sMegaAlphaData;
+    static std::vector<MegaShadowAlphaBucket> sMegaAlphaBuckets;
+    size_t activeAlphaBuckets = 0;
     sMegaShadowAlpha.clear();
-    sMegaAlphaCmds.clear();
-    sMegaAlphaData.clear();
-    const bool use_mega_ssbo = rigged && gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && LLVertexBuffer::isMegaArenaActive();
+    auto getAlphaBucket = [&](const LLMatrix4* m) -> MegaShadowAlphaBucket& {
+        for (size_t b = 0; b < activeAlphaBuckets; ++b)
+        {
+            if (sMegaAlphaBuckets[b].modelMat == m) return sMegaAlphaBuckets[b];
+        }
+        if (activeAlphaBuckets == sMegaAlphaBuckets.size()) sMegaAlphaBuckets.emplace_back();
+        auto& nb = sMegaAlphaBuckets[activeAlphaBuckets++];
+        nb.modelMat = m;
+        nb.cmds.clear();
+        nb.data.clear();
+        return nb;
+    };
+    const LLVertexBuffer::eMegaArenaKind mega_kind = rigged ? LLVertexBuffer::MEGA_RIGGED : LLVertexBuffer::MEGA_STATIC;
+    const bool use_mega_ssbo = gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect
+        && (rigged ? LLVertexBuffer::isMegaArenaActive() : LLVertexBuffer::isStaticMegaArenaActive());
+    const LLGLSLShader* alpha_shader = rigged ? gDeferredShadowAlphaMaskProgram.mRiggedVariant : &gDeferredShadowAlphaMaskProgram;
     const bool use_mega_bindless = use_mega_ssbo && gGLManager.mHasBindlessTexture
-        && gDeferredShadowAlphaMaskProgram.mRiggedVariant && gDeferredShadowAlphaMaskProgram.mRiggedVariant->mHasRiggedBindless;
+        && alpha_shader && alpha_shader->mHasRiggedBindless;
     const LLVOAvatar* megaLastAvatar = nullptr;
     U64 megaLastMeshId = 0;
     bool megaLastValid = false;
@@ -8262,11 +8935,11 @@ void LLPipeline::renderAlphaObjects(bool rigged)
         }
         const U8 is_gltf = pparams->mGLTFMaterial.notNull() ? 1u : 0u;
         LLVertexBuffer* vb = pparams->mVertexBuffer.get();
-        if (use_mega_ssbo && is_gltf == 0u && vb && vb->isMegaArena()
-            && pparams->mModelMatrix == nullptr
+        if (use_mega_ssbo && is_gltf == 0u && vb && (rigged ? vb->isMegaArena() : vb->isStaticMegaArena())
+            && (!rigged || pparams->mModelMatrix == nullptr)
             && pparams->mTextureMatrix == nullptr
             && pparams->mTextureList.size() <= 1
-            && pparams->mSkinInfo)
+            && (!rigged || pparams->mSkinInfo != nullptr))
         {
             if (use_mega_bindless)
             {
@@ -8281,15 +8954,30 @@ void LLPipeline::renderAlphaObjects(bool rigged)
                 }
                 if (dh != 0)
                 {
-                    if (pparams->mAvatar != megaLastAvatar || pparams->mSkinInfo->mHash != megaLastMeshId)
+                    bool draw_valid = true;
+                    U32 base_inst = 0u;
+                    if (rigged)
                     {
-                        const LLVOAvatar::MatrixPaletteCache& mpc = pparams->mAvatar->updateSkinInfoMatrixPalette(pparams->mSkinInfo);
-                        megaLastAvatar = pparams->mAvatar;
-                        megaLastMeshId = pparams->mSkinInfo->mHash;
-                        megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
-                        megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                        if (LLVertexBuffer::isRiggedPreSkinActive())
+                        {
+                            draw_valid = vb->isPreSkinnedThisFrame(gFrameCount);
+                            base_inst = 0xFFFFFFFFu;
+                        }
+                        else
+                        {
+                            if (pparams->mAvatar != megaLastAvatar || pparams->mSkinInfo->mHash != megaLastMeshId)
+                            {
+                                const LLVOAvatar::MatrixPaletteCache& mpc = pparams->mAvatar->updateSkinInfoMatrixPalette(pparams->mSkinInfo);
+                                megaLastAvatar = pparams->mAvatar;
+                                megaLastMeshId = pparams->mSkinInfo->mHash;
+                                megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
+                                megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                            }
+                            draw_valid = megaLastValid;
+                            base_inst = megaLastBaseInst;
+                        }
                     }
-                    if (megaLastValid)
+                    if (draw_valid)
                     {
                         if (vb->isMapped())
                         {
@@ -8299,13 +8987,14 @@ void LLPipeline::renderAlphaObjects(bool rigged)
                         const U32 dhi = static_cast<U32>(dh >> 32);
                         const U32 first_idx = vb->getMegaFirstIndex() + pparams->mOffset;
                         const S32 base_vert = vb->getMegaBaseVertex();
+                        auto& bucket = getAlphaBucket(rigged ? nullptr : pparams->mModelMatrix);
                         bool merged = false;
-                        if (!sMegaAlphaCmds.empty())
+                        if (!bucket.cmds.empty())
                         {
-                            auto& prev_c = sMegaAlphaCmds.back();
-                            const auto& prev_d = sMegaAlphaData.back();
+                            auto& prev_c = bucket.cmds.back();
+                            const auto& prev_d = bucket.data.back();
                             if (prev_c.baseVertex == base_vert
-                                && prev_c.baseInstance == megaLastBaseInst
+                                && prev_c.baseInstance == base_inst
                                 && prev_c.firstIndex + prev_c.count == first_idx
                                 && prev_d.diffuseLo == dlo
                                 && prev_d.diffuseHi == dhi)
@@ -8316,28 +9005,35 @@ void LLPipeline::renderAlphaObjects(bool rigged)
                         }
                         if (!merged)
                         {
-                            sMegaAlphaCmds.push_back({ pparams->mCount, 1u, first_idx, base_vert, megaLastBaseInst });
+                            bucket.cmds.push_back({ pparams->mCount, 1u, first_idx, base_vert, base_inst });
                             LLVertexBuffer::RiggedDrawData dd{};
                             dd.diffuseLo = dlo;
                             dd.diffuseHi = dhi;
                             dd.params[0] = ALPHA_BLEND_CUTOFF;
-                            sMegaAlphaData.push_back(dd);
+                            bucket.data.push_back(dd);
                         }
                     }
                     continue;
                 }
             }
-            else
+            else if (pparams->mModelMatrix == nullptr)
             {
-                if (pparams->mAvatar != megaLastAvatar || pparams->mSkinInfo->mHash != megaLastMeshId)
+                bool draw_valid = true;
+                U32 base_inst = 0u;
+                if (rigged)
                 {
-                    const LLVOAvatar::MatrixPaletteCache& mpc = pparams->mAvatar->updateSkinInfoMatrixPalette(pparams->mSkinInfo);
-                    megaLastAvatar = pparams->mAvatar;
-                    megaLastMeshId = pparams->mSkinInfo->mHash;
-                    megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
-                    megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                    if (pparams->mAvatar != megaLastAvatar || pparams->mSkinInfo->mHash != megaLastMeshId)
+                    {
+                        const LLVOAvatar::MatrixPaletteCache& mpc = pparams->mAvatar->updateSkinInfoMatrixPalette(pparams->mSkinInfo);
+                        megaLastAvatar = pparams->mAvatar;
+                        megaLastMeshId = pparams->mSkinInfo->mHash;
+                        megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
+                        megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                    }
+                    draw_valid = megaLastValid;
+                    base_inst = megaLastBaseInst;
                 }
-                if (megaLastValid)
+                if (draw_valid)
                 {
                     if (vb->isMapped())
                     {
@@ -8348,7 +9044,7 @@ void LLPipeline::renderAlphaObjects(bool rigged)
                         vb->getMegaBaseVertex(),
                         vb->getMegaFirstIndex() + pparams->mOffset,
                         pparams->mCount,
-                        megaLastBaseInst
+                        base_inst
                     });
                 }
                 continue;
@@ -8367,20 +9063,28 @@ void LLPipeline::renderAlphaObjects(bool rigged)
     }
 
     int active_shader = 0; // 0 = none, 1 = standard mask, 2 = GLTF blend
-    if (!sMegaAlphaCmds.empty())
+    if (activeAlphaBuckets > 0)
     {
-        gDeferredShadowAlphaMaskProgram.bind(true);
+        gDeferredShadowAlphaMaskProgram.bind(rigged);
         LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
         LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
         LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
         active_shader = 1;
 
-        LLVOAvatar::bindBoneSSBO();
-        LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask);
-        mSimplePool->applyModelMatrix(static_cast<const LLMatrix4*>(nullptr));
-        gGL.syncMatrices();
-        LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
-            sMegaAlphaCmds.data(), sMegaAlphaData.data(), static_cast<U32>(sMegaAlphaCmds.size()));
+        if (rigged)
+        {
+            LLVOAvatar::bindBoneSSBO();
+        }
+        LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, mega_kind);
+        for (size_t b = 0; b < activeAlphaBuckets; ++b)
+        {
+            const auto& bucket = sMegaAlphaBuckets[b];
+            if (bucket.cmds.empty()) continue;
+            mSimplePool->applyModelMatrix(bucket.modelMat);
+            gGL.syncMatrices();
+            LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                bucket.cmds.data(), bucket.data.data(), static_cast<U32>(bucket.cmds.size()));
+        }
         LLVertexBuffer::resetBindlessDrawData();
     }
     else if (!sMegaShadowAlpha.empty())
@@ -8394,14 +9098,17 @@ void LLPipeline::renderAlphaObjects(bool rigged)
             });
         }
 
-        gDeferredShadowAlphaMaskProgram.bind(true);
+        gDeferredShadowAlphaMaskProgram.bind(rigged);
         LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
         LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
         LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
         active_shader = 1;
 
-        LLVOAvatar::bindBoneSSBO();
-        LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask);
+        if (rigged)
+        {
+            LLVOAvatar::bindBoneSSBO();
+        }
+        LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, mega_kind);
         mSimplePool->applyModelMatrix(static_cast<const LLMatrix4*>(nullptr));
         gGL.syncMatrices();
 
@@ -8418,6 +9125,7 @@ void LLPipeline::renderAlphaObjects(bool rigged)
             {
                 gGL.getTexUnit(0)->unbindFast(LLTexUnit::TT_TEXTURE);
             }
+            static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sMegaAlphaCmds;
             sMegaAlphaCmds.clear();
             while (idx < n_mega && sMegaShadowAlpha[idx].tex == cur_tex_u)
             {
@@ -10183,6 +10891,135 @@ void LLPipeline::bindShadowMaps(LLGLSLShader& shader)
     }
 }
 
+namespace
+{
+    constexpr U32 kAlphaEnvShaderCacheCap = 32u;
+    GLuint sAlphaEnvUniformPrograms[kAlphaEnvShaderCacheCap] = {};
+    U32 sAlphaEnvUniformCount = 0u;
+}
+
+void LLPipeline::beginAlphaPassShaderCache()
+{
+    sAlphaEnvUniformCount = 0u;
+}
+
+void LLPipeline::bindDeferredShaderAlphaPass(LLGLSLShader& shader)
+{
+    if (!shader.mCanBindFast)
+    {
+        bindDeferredShader(shader);
+        shader.mCanBindFast = true;
+        return;
+    }
+
+    shader.bind();
+
+    // Bind lightFunc + brdfLut only if the target texture unit doesn't already hold that texture
+    S32 channel = shader.enableTexture(LLShaderMgr::DEFERRED_LIGHTFUNC);
+    if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != mLightFunc)
+    {
+        gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, mLightFunc);
+    }
+
+    channel = shader.enableTexture(LLShaderMgr::DEFERRED_BRDF_LUT, LLTexUnit::TT_TEXTURE);
+    if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != mPbrBrdfLut.getTexture(0))
+    {
+        mPbrBrdfLut.bindTexture(0, channel);
+    }
+
+    // Bind sun & spot shadow maps only when the target texture unit changed
+    for (U32 i = 0; i < 4; ++i)
+    {
+        LLRenderTarget* shadow_target = getSunShadowTarget(i);
+        if (shadow_target)
+        {
+            channel = shader.enableTexture(LLShaderMgr::DEFERRED_SHADOW0 + i, LLTexUnit::TT_TEXTURE);
+            if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != shadow_target->getDepth())
+            {
+                gGL.getTexUnit(channel)->bind(shadow_target, true);
+            }
+        }
+    }
+    for (U32 i = 4; i < 6; ++i)
+    {
+        LLRenderTarget* shadow_target = getSpotShadowTarget(i - 4);
+        if (shadow_target)
+        {
+            channel = shader.enableTexture(LLShaderMgr::DEFERRED_SHADOW0 + i);
+            if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != shadow_target->getDepth())
+            {
+                gGL.getTexUnit(channel)->bind(shadow_target, true);
+            }
+        }
+    }
+
+    // Bind reflection probes + scene map only if unit changed, and upload per-program probe/env uniforms at most once per alpha pass
+    if (sReflectionProbesEnabled)
+    {
+        bool has_probes = false;
+        channel = shader.enableTexture(LLShaderMgr::REFLECTION_PROBES, LLTexUnit::TT_CUBE_MAP_ARRAY);
+        if (channel > -1 && mReflectionMapManager.mTexture.notNull())
+        {
+            if (gGL.getTexUnit(channel)->getCurrTexture() != mReflectionMapManager.mTexture->getGLName())
+            {
+                mReflectionMapManager.mTexture->bind(channel);
+            }
+            has_probes = true;
+        }
+        channel = shader.enableTexture(LLShaderMgr::IRRADIANCE_PROBES, LLTexUnit::TT_CUBE_MAP_ARRAY);
+        if (channel > -1 && mReflectionMapManager.mIrradianceMaps.notNull())
+        {
+            if (gGL.getTexUnit(channel)->getCurrTexture() != mReflectionMapManager.mIrradianceMaps->getGLName())
+            {
+                mReflectionMapManager.mIrradianceMaps->bind(channel);
+            }
+            has_probes = true;
+        }
+        if (RenderMirrors)
+        {
+            channel = shader.enableTexture(LLShaderMgr::HERO_PROBE, LLTexUnit::TT_TEXTURE);
+            const U32 hero_tex = mHeroProbeManager.getPlanarTextureName();
+            if (channel > -1 && hero_tex != 0)
+            {
+                if (gGL.getTexUnit(channel)->getCurrTexture() != hero_tex)
+                {
+                    gGL.getTexUnit(channel)->bindManual(LLTexUnit::TT_TEXTURE, hero_tex, true);
+                }
+                has_probes = true;
+            }
+        }
+
+        if (has_probes)
+        {
+            const GLuint prog = shader.mProgramObject;
+            bool already_uploaded = false;
+            for (U32 k = 0; k < sAlphaEnvUniformCount; ++k)
+            {
+                if (sAlphaEnvUniformPrograms[k] == prog)
+                {
+                    already_uploaded = true;
+                    break;
+                }
+            }
+            if (!already_uploaded)
+            {
+                mReflectionMapManager.setUniforms();
+                setEnvMat(shader);
+                if (sAlphaEnvUniformCount < kAlphaEnvShaderCacheCap)
+                {
+                    sAlphaEnvUniformPrograms[sAlphaEnvUniformCount++] = prog;
+                }
+            }
+        }
+
+        channel = shader.enableTexture(LLShaderMgr::SCENE_MAP);
+        if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != mSceneMap.getTexture())
+        {
+            gGL.getTexUnit(channel)->bind(&mSceneMap);
+        }
+    }
+}
+
 void LLPipeline::bindDeferredShaderFast(LLGLSLShader& shader)
 {
     if (shader.mCanBindFast)
@@ -10456,6 +11293,65 @@ void LLPipeline::renderDeferredLighting()
     LLRenderTarget *screen_target         = &mRT->screen;
     LLRenderTarget* deferred_light_target = &mRT->deferredLight;
 
+    struct DefLightGpuDiag
+    {
+        enum : U32 { kRing = 4, kStamps = 6 };
+        bool inited = false;
+        GLuint q[kRing][kStamps]{};
+        bool used[kRing]{};
+        U32 slot = 0;
+        U32 samples = 0;
+        F64 gSun = 0, gBlur = 0, gSoften = 0, gLights = 0, gPostDef = 0;
+
+        void ensure()
+        {
+            if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
+            glGenQueries(kRing * kStamps, &q[0][0]);
+            for (U32 i = 0; i < kRing; ++i) used[i] = false;
+            inited = true;
+        }
+        inline void stamp(U32 idx)
+        {
+            if (inited) glQueryCounter(q[slot][idx], GL_TIMESTAMP);
+        }
+        void harvestAndMaybeLog()
+        {
+            if (!inited) return;
+            const U32 old = (slot + 1) & (kRing - 1);
+            if (!used[old]) return;
+            GLuint avail = 0;
+            glGetQueryObjectuiv(q[old][kStamps - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
+            if (!avail) return;
+            GLuint64 ts[kStamps]{};
+            for (U32 i = 0; i < kStamps; ++i) glGetQueryObjectui64v(q[old][i], GL_QUERY_RESULT, &ts[i]);
+            used[old] = false;
+            auto ms = [](GLuint64 a, GLuint64 b) -> F64 { return (b > a) ? static_cast<F64>(b - a) * 1e-6 : 0.0; };
+            gSun     += ms(ts[0], ts[1]);
+            gBlur    += ms(ts[1], ts[2]);
+            gSoften  += ms(ts[2], ts[3]);
+            gLights  += ms(ts[3], ts[4]);
+            gPostDef += ms(ts[4], ts[5]);
+            if (++samples >= 120)
+            {
+                const F64 inv = 1.0 / static_cast<F64>(samples);
+                LL_INFOS("PerfBreakdown")
+                    << llformat("GPU DefLight split(ms avg/%u): Sun+SSAO=%.2f Blur=%.2f Soften+SSR=%.2f LocalLights=%.2f PostDef(Alpha/Water/Sky)=%.2f",
+                        samples, gSun * inv, gBlur * inv, gSoften * inv, gLights * inv, gPostDef * inv)
+                    << LL_ENDL;
+                samples = 0;
+                gSun = gBlur = gSoften = gLights = gPostDef = 0.0;
+            }
+        }
+    };
+    static DefLightGpuDiag sDefLightDiag;
+    const bool dl_diag = !gCubeSnapshot && !gRestoreGL && gFrameCount > 60;
+    if (dl_diag)
+    {
+        sDefLightDiag.ensure();
+        sDefLightDiag.harvestAndMaybeLog();
+        sDefLightDiag.stamp(0);
+    }
+
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("deferred");
         LLViewerCamera *camera = LLViewerCamera::getInstance();
@@ -10510,6 +11406,7 @@ void LLPipeline::renderDeferredLighting()
             }
             deferred_light_target->flush();
         }
+        if (dl_diag) sDefLightDiag.stamp(1);
 
         if (RenderDeferredSSAO && !gCubeSnapshot)
         {
@@ -10569,6 +11466,7 @@ void LLPipeline::renderDeferredLighting()
             deferred_light_target->flush();
             unbindDeferredShader(gDeferredBlurLightProgram);
         }
+        if (dl_diag) sDefLightDiag.stamp(2);
 
         screen_target->bindTarget();
 
@@ -10611,6 +11509,7 @@ void LLPipeline::renderDeferredLighting()
             glClearColor(0, 0, 0, 0);
             screen_target->clear(GL_COLOR_BUFFER_BIT);
         }
+        if (dl_diag) sDefLightDiag.stamp(3);
 
         static LLCachedControl<S32> local_light_count(gSavedSettings, "RenderLocalLightCount", 256);
         static LLCachedControl<S32> probe_level(gSavedSettings, "RenderReflectionProbeLevel", 0);
@@ -10931,11 +11830,18 @@ void LLPipeline::renderDeferredLighting()
                           LLPipeline::RENDER_TYPE_WATEREXCLUSION,
                           END_RENDER_TYPES);
 
+        if (dl_diag) sDefLightDiag.stamp(4);
         renderGeomPostDeferred(*LLViewerCamera::getInstance());
         popRenderTypeMask();
     }
 
     screen_target->flush();
+    if (dl_diag)
+    {
+        sDefLightDiag.stamp(5);
+        sDefLightDiag.used[sDefLightDiag.slot] = true;
+        sDefLightDiag.slot = (sDefLightDiag.slot + 1) & (DefLightGpuDiag::kRing - 1);
+    }
 
     if (!gCubeSnapshot)
     {
@@ -11523,6 +12429,31 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
 
     LLGLDepthTest depth_test(GL_TRUE, GL_TRUE, GL_LESS);
 
+    // Compute conservative < 0.5 shadow-texel world-space radius threshold for this cascade/spotlight.
+    static LLCachedControl<bool> shadow_subtexel_cull(gSavedSettings, "RenderShadowSubTexelCull", true);
+    sCurShadowSubTexelEnabled = shadow_subtexel_cull && !gCubeSnapshot;
+    sCurShadowOrthoMinRadius = 0.f;
+    sCurShadowPerspMinScale = 0.f;
+    if (sCurShadowSubTexelEnabled)
+    {
+        const F32 shadow_res = static_cast<F32>(llmax(1u, LLRenderTarget::sCurResX));
+        const F32 max_scale = llmax(fabsf(proj[0][0]), fabsf(proj[1][1]));
+        if (max_scale > 1e-6f)
+        {
+            if (fabsf(proj[3][3] - 1.0f) < 0.01f)
+            {
+                // Ortho projection: diameter < 0.5 * texel_world => radius < 0.25 * (2 / (max_scale * shadow_res))
+                sCurShadowOrthoMinRadius = 0.5f / (max_scale * shadow_res);
+            }
+            else
+            {
+                // Perspective projection: radius < d_min * 0.5 / (max_scale * shadow_res)
+                sCurShadowPerspMinScale = 0.5f / (max_scale * shadow_res);
+                sCurShadowCamOrigin = shadow_cam.getOrigin();
+            }
+        }
+    }
+
     updateCull(shadow_cam, result);
 
     stateSort(shadow_cam, result);
@@ -11557,6 +12488,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         bool rigged = j == 1;
         if (rigged && sCurSunShadowCascade >= 3)
         {
+            sShadowGpuDiag.stampPass(2u);
             continue;
         }
         gDeferredShadowProgram.bind(rigged);
@@ -11584,6 +12516,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         renderGLTFObjects(LLRenderPass::PASS_GLTF_PBR, false, rigged);
 
         gGL.getTexUnit(0)->enable(LLTexUnit::TT_TEXTURE);
+        sShadowGpuDiag.stampPass(rigged ? 2u : 1u);
     }
 
     if (LLPipeline::sUseOcclusion > 1)
@@ -11596,6 +12529,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow geom");
         renderGeomShadow(shadow_cam);
     }
+    sShadowGpuDiag.stampPass(3u);
 
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha");
@@ -11611,6 +12545,8 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 continue;
             }
 
+            const U32 mask_type = LLRenderPass::PASS_ALPHA_MASK + (rigged ? 1u : 0u);
+            if (beginRenderMap(mask_type) != endRenderMap(mask_type))
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha masked");
                 LL_PROFILE_GPU_ZONE("shadow alpha masked");
@@ -11627,6 +12563,8 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 renderAlphaObjects(rigged);
             }
 
+            const U32 fb_mask_type = LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK + (rigged ? 1u : 0u);
+            if (beginRenderMap(fb_mask_type) != endRenderMap(fb_mask_type))
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow fullbright alpha masked");
                 LL_PROFILE_GPU_ZONE("shadow alpha masked");
@@ -11636,17 +12574,22 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 renderFullbrightMaskedObjects(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK, true, true, rigged);
             }
 
+            const bool has_grass = (i == 0) && (beginRenderMap(LLRenderPass::PASS_GRASS) != endRenderMap(LLRenderPass::PASS_GRASS));
+            const U32 mat_mask_type = LLRenderPass::PASS_NORMSPEC_MASK + (rigged ? 1u : 0u);
+            const bool has_mat_mask = (beginRenderMap(mat_mask_type) != endRenderMap(mat_mask_type));
+            if (has_grass || has_mat_mask)
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha grass");
                 LL_PROFILE_GPU_ZONE("shadow alpha grass");
                 gDeferredTreeShadowProgram.bind(rigged);
                 LLGLSLShader::sCurBoundShaderPtr->setMinimumAlpha(ALPHA_BLEND_CUTOFF);
 
-                if (i == 0)
+                if (has_grass)
                 {
                     renderObjects(LLRenderPass::PASS_GRASS, true);
                 }
 
+                if (has_mat_mask)
                 {
                     LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow alpha material");
                     LL_PROFILE_GPU_ZONE("shadow alpha material");
@@ -11660,6 +12603,15 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         for (int i = 0; i < 2; ++i)
         {
             bool rigged = i == 1;
+            if (rigged && sCurSunShadowCascade >= 3)
+            {
+                continue;
+            }
+            const U32 gltf_mask_type = LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK + (rigged ? 1u : 0u);
+            if (beginRenderMap(gltf_mask_type) == endRenderMap(gltf_mask_type))
+            {
+                continue;
+            }
             gDeferredShadowGLTFAlphaMaskProgram.bind(rigged);
             LLGLSLShader::sCurBoundShaderPtr->uniform1i(LLShaderMgr::SUN_UP_FACTOR, sun_up);
             LLGLSLShader::sCurBoundShaderPtr->uniform1f(LLShaderMgr::DEFERRED_SHADOW_TARGET_WIDTH, (float)target_width);
@@ -11667,15 +12619,13 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
             gGL.loadMatrix(gGLModelView);
             gGLLastMatrix = NULL;
 
-            U32 type = LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK;
-
             if (rigged)
             {
-                mAlphaMaskPool->pushRiggedGLTFBatches(type + 1);
+                mAlphaMaskPool->pushRiggedGLTFBatches(gltf_mask_type);
             }
             else
             {
-                mAlphaMaskPool->pushGLTFBatches(type);
+                mAlphaMaskPool->pushGLTFBatches(gltf_mask_type);
             }
 
             gGL.loadMatrix(gGLModelView);
@@ -11696,6 +12646,9 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     gGLLastMatrix = NULL;
 
     // reset occlusion culling flag
+    sCurShadowSubTexelEnabled = false;
+    sCurShadowOrthoMinRadius = 0.f;
+    sCurShadowPerspMinScale = 0.f;
     sUseOcclusion = saved_occlusion;
     LLPipeline::sShadowRender = false;
 }
@@ -12191,9 +13144,13 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
     }
     else
     {
+        sShadowGpuDiag.beginFrame(!gCubeSnapshot && !gRestoreGL && gFrameCount > 60);
+        static LLCachedControl<bool> shadow_static_cache(gSavedSettings, "RenderShadowStaticCascadeCache", true);
         static bool sCascadeValid[4] = { false, false, false, false };
         static LLVector3 sLastCascadeCamOrigin[4];
         static LLVector3 sLastCascadeCamAt[4];
+        static LLVector3 sLastCascadeSunDir[4];
+        static U64 sLastCascadeStaticSerial[4] = { 0, 0, 0, 0 };
         static const glm::mat4 sShadowTrans(
             0.5f, 0.0f, 0.0f, 0.0f,
             0.0f, 0.5f, 0.0f, 0.0f,
@@ -12218,31 +13175,35 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
         }
         else
         {
-            // Collision-free staggered shadow schedule (100% world-space locked via inv_view reprojection):
-            //   Cascade 0: every frame (full rate near shadows)
-            //   Cascades 1/2/3: per-cascade distance thresholds + max ONE far cascade updated per frame
-            //   while walking so Cascades 1+2+3 never collide in a single frame and cause microstutters.
-            //   Cube snapshot: 1 cascade covers probe draw distance
+            // Strict dirty-caching for static cascades (C2/C3 contain zero avatar attachments):
+            //   Cascade 0 & 1: every frame (full rate near/mid shadows)
+            //   Cascades 2 & 3: skip redraw when camera frustum, sun direction, and static scene serial are unchanged;
+            //   immediately re-render on any sun change, static geometry rebuild/move, or camera move/turn past frustum pad.
             static U32 sLastFarCascadeFrame = 0;
             bool updated_far_cascade_this_frame = false;
             const F32 cascade_dist_sq[4] = { 0.f, 16.f, 144.f, 900.f }; // 0m, 4m, 12m, 30m
             const F32 cascade_rot_sq[4]  = { 0.f, 0.f, 0.30f, 0.45f };  // ~32 deg (C2), ~40 deg (C3) matching widened frustum pad
             for (S32 j = 0; j < (gCubeSnapshot ? 1 : 4); j++)
         {
-            if (!gCubeSnapshot && j > 1 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
+            if (shadow_static_cache && !gCubeSnapshot && j > 1 && sCascadeValid[j] && !hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA))
             {
                 const F32 moved_sq = dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]);
                 const bool teleport_jump = (moved_sq > 4096.f); // > 64m instant jump
                 const bool pos_refresh = (moved_sq > cascade_dist_sq[j]);
                 const bool rot_refresh = (dist_vec_squared(cur_cam_at, sLastCascadeCamAt[j]) > cascade_rot_sq[j])
                     && ((gFrameCount - sLastFarCascadeFrame) >= 3u);
-                const bool scheduled_slot =
-                    (j == 2 && (gFrameCount & 7u) == 2u)
-                    || (j == 3 && (gFrameCount & 15u) == 6u);
-                const bool should_update = teleport_jump || (!updated_far_cascade_this_frame && (pos_refresh || rot_refresh || scheduled_slot));
+                const bool sun_changed = (dist_vec_squared(lightDir, sLastCascadeSunDir[j]) > 1e-6f);
+                const bool static_changed = (sLastCascadeStaticSerial[j] != sStaticShadowSceneSerial);
+                const bool should_update = teleport_jump || sun_changed || static_changed
+                    || (!updated_far_cascade_this_frame && (pos_refresh || rot_refresh));
                 if (!should_update)
                 {
                     mSunShadowMatrix[j] = sShadowTrans * mShadowProjection[j] * mShadowModelview[j] * inv_view;
+                    if (sShadowGpuDiag.activeFrame)
+                    {
+                        if (j == 2) ++sShadowGpuDiag.skipC2Count;
+                        else if (j == 3) ++sShadowGpuDiag.skipC3Count;
+                    }
                     continue;
                 }
                 updated_far_cascade_this_frame = true;
@@ -12253,6 +13214,8 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
                 sCascadeValid[j] = true;
                 sLastCascadeCamOrigin[j] = cur_cam_orig;
                 sLastCascadeCamAt[j] = cur_cam_at;
+                sLastCascadeSunDir[j] = lightDir;
+                sLastCascadeStaticSerial[j] = sStaticShadowSceneSerial;
             }
 
             if (!hasRenderDebugMask(RENDER_DEBUG_SHADOW_FRUSTA) && !gCubeSnapshot)
@@ -12614,7 +13577,9 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             {
                 static LLCullResult result[4];
                 sCurSunShadowCascade = j;
+                sShadowGpuDiag.beginPass(j);
                 renderShadow(view[j], proj[j], shadow_cam, result[j], true);
+                sShadowGpuDiag.endPass();
                 sCurSunShadowCascade = -1;
             }
 
@@ -12752,31 +13717,83 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
             if (!gCubeSnapshot) //skip updating spot shadow maps during cubemap updates
             {
                 // Alternate projector shadow updates (slot 0 on odd frames, slot 1 on even frames)
-                // so heavy Projector 0 never collides with Sun Shadow Cascade 1 (frame & 3 == 0)
-                // and continuous rotating club projectors stay at smooth half-rate instead of double-rendering every frame.
-                // Target swaps or large position jumps update immediately.
+                // and skip purely static spotlights when transform/params + static scene are unchanged
+                // and no active avatars intersect the spotlight frustum.
+                static LLCachedControl<bool> shadow_static_cache_spot(gSavedSettings, "RenderShadowStaticCascadeCache", true);
                 static bool sSpotValid[2] = { false, false };
                 static const LLDrawable* sLastSpotDrawable[2] = { nullptr, nullptr };
                 static LLVector3 sLastSpotCenter[2];
+                static LLQuaternion sLastSpotQuat[2];
+                static LLVector3 sLastSpotScale[2];
+                static F32 sLastSpotFov[2] = { 0.f, 0.f };
+                static F32 sLastSpotFar[2] = { 0.f, 0.f };
+                static U64 sLastSpotStaticSerial[2] = { 0, 0 };
+                static bool sSpotHadAvatars[2] = { true, true };
 
+                const bool spot_changed = !sSpotValid[i]
+                    || sLastSpotDrawable[i] != drawable
+                    || dist_vec_squared(center, sLastSpotCenter[i]) > 1e-4f
+                    || fabsf(quat.mQ[0] - sLastSpotQuat[i].mQ[0]) + fabsf(quat.mQ[1] - sLastSpotQuat[i].mQ[1])
+                       + fabsf(quat.mQ[2] - sLastSpotQuat[i].mQ[2]) + fabsf(quat.mQ[3] - sLastSpotQuat[i].mQ[3]) > 1e-4f
+                    || dist_vec_squared(scale, sLastSpotScale[i]) > 1e-4f
+                    || fabsf(fov - sLastSpotFov[i]) > 1e-4f
+                    || fabsf(far_clip - sLastSpotFar[i]) > 1e-2f;
                 const bool spot_jumped = !sSpotValid[i]
                     || sLastSpotDrawable[i] != drawable
                     || dist_vec_squared(center, sLastSpotCenter[i]) > 0.25f;
 
+                if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.spotCheckCount;
+
                 if (!spot_jumped && ((gFrameCount & 1u) != static_cast<U32>(1 - i)))
                 {
+                    if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.skipSpotCount;
                     continue;
                 }
-
-                sSpotValid[i] = true;
-                sLastSpotDrawable[i] = drawable;
-                sLastSpotCenter[i] = center;
 
                 LLCamera shadow_cam = camera;
                 shadow_cam.setFar(far_clip);
                 shadow_cam.setOrigin(origin);
 
                 LLViewerCamera::updateFrustumPlanes(shadow_cam, false, false, true);
+
+                // Check whether any active avatar intersects this spotlight frustum.
+                bool any_avatar_in_spot = false;
+                if (shadow_static_cache_spot && !spot_changed && sLastSpotStaticSerial[i] == sStaticShadowSceneSerial)
+                {
+                    for (LLCharacter* ch : LLCharacter::sInstances)
+                    {
+                        LLVOAvatar* av = static_cast<LLVOAvatar*>(ch);
+                        if (!av || av->isDead() || !av->mDrawable) continue;
+                        const LLVector4a* exts = av->mDrawable->getSpatialExtents();
+                        LLVector4a c, sz;
+                        c.setAdd(exts[0], exts[1]); c.mul(0.5f);
+                        sz.setSub(exts[1], exts[0]); sz.mul(0.5f);
+                        if (shadow_cam.AABBInFrustum(c, sz) != 0)
+                        {
+                            any_avatar_in_spot = true;
+                            break;
+                        }
+                    }
+                    if (!any_avatar_in_spot && !sSpotHadAvatars[i])
+                    {
+                        if (sShadowGpuDiag.activeFrame) ++sShadowGpuDiag.skipSpotCount;
+                        continue;
+                    }
+                }
+                else
+                {
+                    any_avatar_in_spot = true;
+                }
+
+                sSpotValid[i] = true;
+                sLastSpotDrawable[i] = drawable;
+                sLastSpotCenter[i] = center;
+                sLastSpotQuat[i] = quat;
+                sLastSpotScale[i] = scale;
+                sLastSpotFov[i] = fov;
+                sLastSpotFar[i] = far_clip;
+                sLastSpotStaticSerial[i] = sStaticShadowSceneSerial;
+                sSpotHadAvatars[i] = any_avatar_in_spot;
 
                 mSpotShadow[i].bindTarget();
                 mSpotShadow[i].getViewport(gGLViewport);
@@ -12788,7 +13805,9 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
                 RenderSpotLight = drawable;
 
+                sShadowGpuDiag.beginPass(4 + i);
                 renderShadow(view[i + 4], proj[i + 4], shadow_cam, result[i], false);
+                sShadowGpuDiag.endPass();
 
                 RenderSpotLight = nullptr;
 
@@ -12827,6 +13846,7 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
     {
         gAgentAvatarp->updateAttachmentVisibility(gAgentCamera.getCameraMode());
     }
+    sShadowGpuDiag.endFrame();
 }
 
 void LLPipeline::renderGroups(LLRenderPass* pass, U32 type, bool texture)

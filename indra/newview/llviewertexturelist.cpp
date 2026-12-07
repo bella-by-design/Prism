@@ -939,6 +939,36 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
 {
     llassert(!gCubeSnapshot);
 
+    // Phase 4B: Steady-state texture priority throttle.
+    // When a texture is already fully decoded (discard == 0) and the camera is stationary,
+    // re-scan its face list 1 in 8 frames instead of every frame. Actively loading textures
+    // (discard > 0) or camera movement always run at 100% rate.
+    if (!flush_images
+        && imagep->getDiscardLevel() == 0
+        && imagep->getBoostLevel() == LLViewerFetchedTexture::BOOST_NONE
+        && !imagep->isMissingAsset())
+    {
+        static U32 sCamCheckFrame = 0;
+        static LLVector3 sLastCamOrigin;
+        static LLVector3 sLastCamAt;
+        static bool sCamStationary = false;
+        if (sCamCheckFrame != gFrameCount)
+        {
+            sCamCheckFrame = gFrameCount;
+            LLViewerCamera* cam = LLViewerCamera::getInstance();
+            const LLVector3 orig = cam->getOrigin();
+            const LLVector3 at = cam->getAtAxis();
+            sCamStationary = (dist_vec_squared(orig, sLastCamOrigin) < 0.25f)
+                && (dist_vec_squared(at, sLastCamAt) < 0.001f);
+            sLastCamOrigin = orig;
+            sLastCamAt = at;
+        }
+        if (sCamStationary && (((reinterpret_cast<uintptr_t>(imagep) >> 6) + gFrameCount) & 7u) != 0u)
+        {
+            return;
+        }
+    }
+
     constexpr F32 BIAS_TRS_OUT_OF_SCREEN = 1.5f;
     constexpr F32 BIAS_TRS_ON_SCREEN = 1.f;
 

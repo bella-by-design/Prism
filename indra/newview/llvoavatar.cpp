@@ -970,6 +970,8 @@ LLVOAvatar::~LLVOAvatar()
 
 void LLVOAvatar::markDead()
 {
+    mFlatAttachmentBridges.clear();
+    mFlatAttachmentCacheFrame = 0xFFFFFFFFu;
     if (mNameText)
     {
         mNameText->markDead();
@@ -2492,7 +2494,7 @@ LLViewerObject* LLVOAvatar::lineSegmentIntersectRiggedAttachments(const LLVector
             LLViewerJointAttachment* attachment = iter->second;
 
             // <FS:Ansariel> Possible crash fix
-            if (!attachment)
+            if (!attachment || attachment->mAttachedObjects.empty())
             {
                 continue;
             }
@@ -3511,6 +3513,9 @@ bool LLVOAvatar::idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_det
 
 void LLVOAvatar::idleUpdateParallelPassB()
 {
+    // Pre-mark the skeleton ALL_DIRTY once so per-joint setPosition/setRotation/setScale calls
+    // inside blendJointStates() skip redundant recursive LLJoint::touch() subtree traversals.
+    mRoot->touch(LLJoint::ALL_DIRTY);
     mMotionController.finishDeferredBlend();
 
     if (!getParent() && (isSitting() || mPendingWasSitGroundConstrained))
@@ -3722,11 +3727,20 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
     if (detailed_update)
     {
         U32 draw_order = 0;
-        bool attachment_selected = LLSelectMgr::getInstance()->getSelection()->getObjectCount() > 0 && LLSelectMgr::getInstance()->getSelection()->isAttachment();
+        static U32 sSelCacheFrame = 0xFFFFFFFFu;
+        static bool sAttachmentSelected = false;
+        const U32 cur_frame = LLDrawable::getCurrentFrame();
+        if (sSelCacheFrame != cur_frame)
+        {
+            sSelCacheFrame = cur_frame;
+            sAttachmentSelected = LLSelectMgr::getInstance()->getSelection()->getObjectCount() > 0
+                && LLSelectMgr::getInstance()->getSelection()->isAttachment();
+        }
+        const bool attachment_selected = sAttachmentSelected;
         for (const auto& [attachment_point_id, attachment] : mAttachmentPoints)
         {
             // <FS:Ansariel> Possible crash fix
-            if (!attachment)
+            if (!attachment || attachment->mAttachedObjects.empty())
             {
                 continue;
             }
@@ -3795,7 +3809,10 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
                         }
                     }
 
-                    attached_object->updateText();
+                    if (attached_object->mText.notNull())
+                    {
+                        attached_object->updateText();
+                    }
                 }
             }
         }
@@ -4994,6 +5011,7 @@ void LLVOAvatar::slamPosition()
         gPipeline.updateMoveNormalAsync(mDrawable);
     }
     mRoot->updateWorldMatrixChildren();
+    ++mPoseSerial;
 }
 
 bool LLVOAvatar::isVisuallyMuted()
@@ -8685,6 +8703,7 @@ void LLVOAvatar::updateVisualParams()
         computeBodySize();
         mLastSkeletonSerialNum = mSkeletonSerialNum;
         mRoot->updateWorldMatrixChildren();
+        ++mPoseSerial;
     }
 
     dirtyMesh();
@@ -9361,6 +9380,42 @@ bool LLVOAvatar::hasPendingAttachedMeshes()
     return false;
 }
 
+void LLVOAvatar::refreshFlatAttachmentBridges()
+{
+    if (mFlatAttachmentCacheFrame != 0xFFFFFFFFu && (gFrameCount - mFlatAttachmentCacheFrame) < 16u)
+    {
+        return;
+    }
+    mFlatAttachmentCacheFrame = gFrameCount;
+    mFlatAttachmentBridges.clear();
+    for (const auto& entry : mAttachmentPoints)
+    {
+        LLViewerJointAttachment* attachment = entry.second;
+        if (!attachment || !attachment->getValid())
+        {
+            continue;
+        }
+        for (const auto& obj_ptr : attachment->mAttachedObjects)
+        {
+            LLViewerObject* attached_object = obj_ptr.get();
+            if (!attached_object || attached_object->isDead() || attached_object->isHUDAttachment())
+            {
+                continue;
+            }
+            LLDrawable* drawable = attached_object->mDrawable;
+            if (!drawable || drawable->isDead())
+            {
+                continue;
+            }
+            LLSpatialBridge* bridge = drawable->getSpatialBridge();
+            if (bridge && !bridge->isDead())
+            {
+                mFlatAttachmentBridges.emplace_back(bridge);
+            }
+        }
+    }
+}
+
 //-----------------------------------------------------------------------------
 // detachObject()
 //-----------------------------------------------------------------------------
@@ -9377,33 +9432,37 @@ bool LLVOAvatar::detachObject(LLViewerObject *viewer_object)
         if (attachment && attachment->isObjectAttached(viewer_object))
         // </FS:Ansariel>
         {
-            markAttachmentComplexityDirty(viewer_object->getID(), true);
+            invalidateFlatAttachmentCache();
             bool is_animated_object = viewer_object->isAnimatedObject();
             cleanupAttachedMesh(viewer_object);
 
             attachment->removeObject(viewer_object);
-            if (!is_animated_object)
+            if (!LLApp::isExiting())
             {
-                updateAttachmentOverrides();
-            }
-            viewer_object->refreshBakeTexture();
-
-            LLViewerObject::const_child_list_t& child_list = viewer_object->getChildren();
-            for (LLViewerObject::child_list_t::const_iterator iter1 = child_list.begin();
-                iter1 != child_list.end(); ++iter1)
-            {
-                LLViewerObject* objectp = *iter1;
-                if (objectp)
-            {
-                    objectp->refreshBakeTexture();
+                markAttachmentComplexityDirty(viewer_object->getID(), true);
+                if (!is_animated_object)
+                {
+                    updateAttachmentOverrides();
                 }
-            }
+                viewer_object->refreshBakeTexture();
 
-            updateMeshVisibility();
-            // <FS:minerjr> [FIRE-35735] Imposter/Impostor Avatar Exclusions
-            // If either the main body of the avatar is animated, or there are any animated attachedments, then flag it as an Animesh.
-            mIsAnimesh = getNumAnimatedObjectAttachments() > 0 || isAnimatedObject();
-            // </FS:minerjr> [FIRE-35735]
+                LLViewerObject::const_child_list_t& child_list = viewer_object->getChildren();
+                for (LLViewerObject::child_list_t::const_iterator iter1 = child_list.begin();
+                    iter1 != child_list.end(); ++iter1)
+                {
+                    LLViewerObject* objectp = *iter1;
+                    if (objectp)
+                    {
+                        objectp->refreshBakeTexture();
+                    }
+                }
+
+                updateMeshVisibility();
+                // <FS:minerjr> [FIRE-35735] Imposter/Impostor Avatar Exclusions
+                // If either the main body of the avatar is animated, or there are any animated attachedments, then flag it as an Animesh.
+                mIsAnimesh = getNumAnimatedObjectAttachments() > 0 || isAnimatedObject();
+                // </FS:minerjr> [FIRE-35735]
+            }
 
             LL_DEBUGS() << "Detaching object " << viewer_object->mID << " from " << attachment->getName() << LL_ENDL;
             return true;
@@ -9516,6 +9575,7 @@ void LLVOAvatar::sitOnObject(LLViewerObject *sit_object)
     // SL-315
     mRoot->setPosition(getPosition());
     mRoot->updateWorldMatrixChildren();
+    ++mPoseSerial;
 
     stopMotion(ANIM_AGENT_BODY_NOISE);
 

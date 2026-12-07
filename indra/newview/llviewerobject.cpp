@@ -452,6 +452,7 @@ void LLViewerObject::markDead()
             ((LLViewerObject *)getParent())->removeChild(this);
         }
         LLUUID mesh_id;
+        if (!LLApp::isExiting())
         {
             LLVOAvatar *av = getAvatar();
             if (av && LLVOAvatar::getRiggedMeshID(this,mesh_id))

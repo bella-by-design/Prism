@@ -1419,9 +1419,9 @@ bool gzip_file(const std::string& srcfile, const std::string& dstfile)
 
 #ifdef LL_WINDOWS
     std::wstring utf16filename = ll_convert<std::wstring>(tmpfile);
-    dst = gzopen_w(utf16filename.c_str(), "wb");
+    dst = gzopen_w(utf16filename.c_str(), "wb1");
 #else
-    dst = gzopen(tmpfile.c_str(), "wb");
+    dst = gzopen(tmpfile.c_str(), "wb1");
 #endif
 
     if (! dst) goto err;

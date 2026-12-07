@@ -553,16 +553,32 @@ bool LLFeatureManager::loadGPUClass()
             }
             else
             {
-                // Normal path: run benchmark in an isolated subprocess so a
-                // driver hang can be killed without freezing the main viewer.
-                gbps = subprocess_gpu_benchmark();
-                if (gbps == -1.f
-                    && gGLManager.getRawGLString().find("Radeon") != std::string::npos
-                    && checkRDNA35())
+                const std::string bench_key = gGLManager.getRawGLString() + "|" + gGLManager.mDriverVersionVendorString;
+                const std::string cached_key = gSavedSettings.getString("LastGPUBenchmarkKey");
+                const F32 cached_score = gSavedSettings.getF32("LastGPUBenchmarkScore");
+                if (!bench_key.empty() && cached_key == bench_key && cached_score > 0.f)
                 {
-                    // Certain AMD GPUs have known issues with shader profiling and occlusion queries that can lead to hangs.
-                    // If test returned -1, we are likely on a bad driver.
-                    gSavedSettings.setBOOL("UseOcclusion", false);
+                    gbps = cached_score;
+                    LL_INFOS("RenderInit") << "Using cached GPU benchmark score: " << gbps << " GB/sec" << LL_ENDL;
+                }
+                else
+                {
+                    // Normal path: run benchmark in an isolated subprocess so a
+                    // driver hang can be killed without freezing the main viewer.
+                    gbps = subprocess_gpu_benchmark();
+                    if (gbps > 0.f && !bench_key.empty())
+                    {
+                        gSavedSettings.setString("LastGPUBenchmarkKey", bench_key);
+                        gSavedSettings.setF32("LastGPUBenchmarkScore", gbps);
+                    }
+                    if (gbps == -1.f
+                        && gGLManager.getRawGLString().find("Radeon") != std::string::npos
+                        && checkRDNA35())
+                    {
+                        // Certain AMD GPUs have known issues with shader profiling and occlusion queries that can lead to hangs.
+                        // If test returned -1, we are likely on a bad driver.
+                        gSavedSettings.setBOOL("UseOcclusion", false);
+                    }
                 }
             }
 #else

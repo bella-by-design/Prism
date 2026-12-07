@@ -43,6 +43,13 @@ layout (std140) uniform AvatarMatrixPalette
 
 mat4 getObjectSkinnedTransform()
 {
+#ifdef HAS_RIGGED_SSBO
+    uint base = uint(gl_BaseInstanceARB);
+    if (base == 0xFFFFFFFFu)
+    {
+        return mat4(1.0);
+    }
+#endif
     vec4 w = fract(weight4);
     vec4 index = floor(weight4);
 
@@ -57,7 +64,6 @@ mat4 getObjectSkinnedTransform()
     int i4 = int(index.w);
 
 #ifdef HAS_RIGGED_SSBO
-    uint base = uint(gl_BaseInstanceARB);
     uint b1 = base + uint(i1) * 3u;
     uint b2 = base + uint(i2) * 3u;
     uint b3 = base + uint(i3) * 3u;

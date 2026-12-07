@@ -94,6 +94,7 @@
 
 #include "llappviewer.h"
 #include "llstartup.h"
+#include "llviewershadermgr.h"
 #include "llpanellogin.h"
 #include "llurlaction.h"
 #include "prismupdater.h"
@@ -1146,24 +1147,14 @@ bool idle_startup()
 // <FS:AW optional opensim support>
     }
 
-    if (STATE_AUDIO_INIT == LLStartUp::getStartupState())
+    static bool sDeferredAudioInitialized = false;
+    auto initAudioEngineOnce = [&]()
     {
-
-        // parsing slurls depending on the grid obviously
-        // only works after we have a grid list
-        // Anyway this belongs into the gridmanager as soon as
-        // it is cleaner
-
-        if(!LLStartUp::getStartSLURLString().empty())
+        if (sDeferredAudioInitialized)
         {
-            LLStartUp::setStartSLURL(LLStartUp::getStartSLURLString());
+            return;
         }
-// </AW: opensim>
-
-        //-------------------------------------------------
-        // Init audio, which may be needed for prefs dialog
-        // or audio cues in connection UI.
-        //-------------------------------------------------
+        sDeferredAudioInitialized = true;
 
         if (false == gSavedSettings.getBOOL("NoAudio"))
         {
@@ -1181,7 +1172,6 @@ bool idle_startup()
 
 #ifdef LL_OPENAL
 #if !LL_WINDOWS
-            // if (NULL == getenv("LL_BAD_OPENAL_DRIVER"))
             if (!gAudiop && NULL == getenv("LL_BAD_OPENAL_DRIVER"))
 #else
             if (!gAudiop)
@@ -1194,8 +1184,6 @@ bool idle_startup()
             if (gAudiop)
             {
 #if LL_WINDOWS
-                // FMOD Studio and FMOD Ex on Windows needs the window handle to stop playing audio
-                // when window is minimized. JC
                 void* window_handle = (HWND)gViewerWindow->getPlatformWindow();
 #else
                 void* window_handle = NULL;
@@ -1208,15 +1196,12 @@ bool idle_startup()
                         gAudiop->setStreamingAudioImpl(gAudiop->createDefaultStreamingAudioImpl());
                     }
 
-                    // if the audio engine hasn't set up its own preferred handler for streaming audio
-                    // then set up the generic streaming audio implementation which uses media plugins
                     if (NULL == gAudiop->getStreamingAudioImpl())
                     {
                         LL_INFOS("AppInit") << "Using media plugins to render streaming audio" << LL_ENDL;
                         gAudiop->setStreamingAudioImpl(new LLStreamingAudio_MediaPlugins());
                     }
 
-                    // <FS:Ansariel> Output device selection
                     gAudiop->setDevice(LLUUID(gSavedSettings.getString("FSOutputDeviceUUID")));
 
                     gAudiop->setMuted(true);
@@ -1231,6 +1216,24 @@ bool idle_startup()
         }
 
         LL_INFOS("AppInit") << "Audio Engine Initialized." << LL_ENDL;
+    };
+
+    if (STATE_AUDIO_INIT == LLStartUp::getStartupState())
+    {
+
+        // parsing slurls depending on the grid obviously
+        // only works after we have a grid list
+        // Anyway this belongs into the gridmanager as soon as
+        // it is cleaner
+
+        if(!LLStartUp::getStartSLURLString().empty())
+        {
+            LLStartUp::setStartSLURL(LLStartUp::getStartSLURLString());
+        }
+// </AW: opensim>
+
+        // Defer audio engine initialization until after the login screen is visible
+        // (run on STATE_LOGIN_WAIT or flushed before STATE_WORLD_INIT).
 
         if (LLTimer::knownBadTimer())
         {
@@ -1490,6 +1493,22 @@ bool idle_startup()
         // (possiblely automatically) - flag this so we can test in the
         // STATE_LOGIN_SHOW state if we've gone backwards
         mLoginStatePastUI = true;
+
+        // Wait 2 frames so the login screen renders immediately, then incrementally
+        // warm up deferred world/avatar/deferred shaders (1 group/frame) and audio.
+        static U32 sLoginWaitFrames = 0;
+        if (++sLoginWaitFrames >= 2u)
+        {
+            if (LLViewerShaderMgr::instance()->stepDeferredShaders())
+            {
+                return false;
+            }
+            if (!sDeferredAudioInitialized)
+            {
+                initAudioEngineOnce();
+                return false;
+            }
+        }
 
         // Don't do anything.  Wait for the login view to call the login_callback,
         // which will push us to the next state.
@@ -2109,6 +2128,9 @@ bool idle_startup()
     //---------------------------------------------------------------------
     if (STATE_WORLD_INIT == LLStartUp::getStartupState())
     {
+        LLViewerShaderMgr::instance()->flushDeferredShaders();
+        initAudioEngineOnce();
+
         set_startup_status(0.30f, LLTrans::getString("LoginInitializingWorld"), gAgent.mMOTD);
         do_startup_frame();
 

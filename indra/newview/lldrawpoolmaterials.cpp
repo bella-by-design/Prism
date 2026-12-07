@@ -26,6 +26,8 @@
  */
 
 #include "llviewerprecompiledheaders.h"
+#include "llviewercontrol.h"
+extern bool gCubeSnapshot;
 
 #include "lldrawpoolmaterials.h"
 #include "llviewershadermgr.h"
@@ -50,16 +52,166 @@ S32 LLDrawPoolMaterials::getNumDeferredPasses()
     return 12*2;
 }
 
+namespace
+{
+    static constexpr U32 kMatPassTypeList[12] =
+    {
+        LLRenderPass::PASS_MATERIAL,
+        LLRenderPass::PASS_MATERIAL_ALPHA_MASK,
+        LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE,
+        LLRenderPass::PASS_SPECMAP,
+        LLRenderPass::PASS_SPECMAP_MASK,
+        LLRenderPass::PASS_SPECMAP_EMISSIVE,
+        LLRenderPass::PASS_NORMMAP,
+        LLRenderPass::PASS_NORMMAP_MASK,
+        LLRenderPass::PASS_NORMMAP_EMISSIVE,
+        LLRenderPass::PASS_NORMSPEC,
+        LLRenderPass::PASS_NORMSPEC_MASK,
+        LLRenderPass::PASS_NORMSPEC_EMISSIVE,
+    };
+
+    inline bool isMatPassAlphaMask(S32 local_pass)
+    {
+        return (local_pass == 1 || local_pass == 4 || local_pass == 7 || local_pass == 10);
+    }
+
+    struct MatGpuDiag
+    {
+        enum : U32 { RING = 4, PASSES = 24 };
+        GLuint qStart[RING][PASSES]{};
+        GLuint qEnd[RING][PASSES]{};
+        U32    usedMask[RING]{};
+        bool   inited = false;
+        U32    slot = 0;
+        U32    frames = 0;
+        U32    logFrames = 0;
+        F64    bucketMs[4]{}; // 0: StaticOpaq, 1: StaticMask, 2: RigOpaq, 3: RigMask
+        U64    bindlessCmds = 0;
+        U64    fallbackDraws = 0;
+        U64    fbNotMega = 0;
+        U64    fbModelMat = 0;
+        U64    fbTexMat = 0;
+        U64    fbNoHandle = 0;
+        U64    fbNoRig = 0;
+
+        void init()
+        {
+            if (inited || !glQueryCounter) return;
+            for (U32 r = 0; r < RING; ++r)
+            {
+                glGenQueries(PASSES, qStart[r]);
+                glGenQueries(PASSES, qEnd[r]);
+            }
+            inited = true;
+        }
+
+        void beginFrame()
+        {
+            init();
+            if (!inited) return;
+            if (frames >= RING)
+            {
+                const U32 harvest = slot;
+                const U32 mask = usedMask[harvest];
+                if (mask != 0u)
+                {
+                    bool ready = true;
+                    for (U32 p = 0; p < PASSES; ++p)
+                    {
+                        if (!(mask & (1u << p))) continue;
+                        GLuint avail = 0;
+                        glGetQueryObjectuiv(qEnd[harvest][p], GL_QUERY_RESULT_AVAILABLE, &avail);
+                        if (!avail) { ready = false; break; }
+                    }
+                    if (ready)
+                    {
+                        for (U32 p = 0; p < PASSES; ++p)
+                        {
+                            if (!(mask & (1u << p))) continue;
+                            GLuint64 t0 = 0, t1 = 0;
+                            glGetQueryObjectui64v(qStart[harvest][p], GL_QUERY_RESULT, &t0);
+                            glGetQueryObjectui64v(qEnd[harvest][p], GL_QUERY_RESULT, &t1);
+                            const U32 b = (p >= 12 ? 2u : 0u) + (isMatPassAlphaMask(static_cast<S32>(p % 12)) ? 1u : 0u);
+                            if (t1 >= t0) bucketMs[b] += static_cast<F64>(t1 - t0) * 1e-6;
+                        }
+                        ++logFrames;
+                        if (logFrames >= 120u)
+                        {
+                            const F64 inv = 1.0 / static_cast<F64>(logFrames);
+                            U32 ruv = 0, rcv = 0, rui = 0, rci = 0;
+                            U64 rfv = 0, rfi = 0;
+                            LLVertexBuffer::getMegaArenaStats(LLVertexBuffer::MEGA_RIGGED, ruv, rcv, rui, rci, rfv, rfi);
+                            LL_INFOS("PerfBreakdown")
+                                << llformat("GPU Mat split(ms avg/%u): StaticOpaq=%.2f StaticMask=%.2f RigOpaq=%.2f RigMask=%.2f | BindlessCmds=%.0f Fallback=%.0f(notMega=%.0f model=%.0f texMat=%.0f noH=%.0f noRig=%.0f) | RigArena V=%.2fM/%.2fM I=%.2fM/%.2fM failV=%llu failI=%llu",
+                                    logFrames,
+                                    bucketMs[0] * inv, bucketMs[1] * inv, bucketMs[2] * inv, bucketMs[3] * inv,
+                                    static_cast<F64>(bindlessCmds) * inv, static_cast<F64>(fallbackDraws) * inv,
+                                    static_cast<F64>(fbNotMega) * inv, static_cast<F64>(fbModelMat) * inv,
+                                    static_cast<F64>(fbTexMat) * inv, static_cast<F64>(fbNoHandle) * inv,
+                                    static_cast<F64>(fbNoRig) * inv,
+                                    static_cast<F64>(ruv) * 1e-6, static_cast<F64>(rcv) * 1e-6,
+                                    static_cast<F64>(rui) * 1e-6, static_cast<F64>(rci) * 1e-6,
+                                    static_cast<unsigned long long>(rfv), static_cast<unsigned long long>(rfi))
+                                << LL_ENDL;
+                            bucketMs[0] = bucketMs[1] = bucketMs[2] = bucketMs[3] = 0.0;
+                            bindlessCmds = 0;
+                            fallbackDraws = 0;
+                            fbNotMega = fbModelMat = fbTexMat = fbNoHandle = fbNoRig = 0;
+                            logFrames = 0;
+                        }
+                    }
+                }
+            }
+            usedMask[slot] = 0u;
+        }
+
+        void stampStart(S32 pass)
+        {
+            if (!inited || pass < 0 || pass >= static_cast<S32>(PASSES)) return;
+            usedMask[slot] |= (1u << static_cast<U32>(pass));
+            glQueryCounter(qStart[slot][pass], GL_TIMESTAMP);
+        }
+
+        void stampEnd(S32 pass)
+        {
+            if (!inited || pass < 0 || pass >= static_cast<S32>(PASSES)) return;
+            glQueryCounter(qEnd[slot][pass], GL_TIMESTAMP);
+        }
+
+        void endFrame()
+        {
+            if (!inited) return;
+            slot = (slot + 1u) % RING;
+            ++frames;
+        }
+    };
+    static MatGpuDiag sMatGpuDiag;
+}
+
 void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_MATERIAL;
 
+    if (pass == 0 && !gCubeSnapshot)
+    {
+        sMatGpuDiag.beginFrame();
+    }
+
     bool rigged = false;
-    if (pass >= 12)
+    S32 local_pass = pass;
+    if (local_pass >= 12)
     {
         rigged = true;
-        pass -= 12;
+        local_pass -= 12;
     }
+
+    const U32 type = kMatPassTypeList[local_pass] + (rigged ? 1u : 0u);
+    if (gPipeline.beginRenderMap(type) == gPipeline.endRenderMap(type))
+    {
+        mShader = nullptr;
+        return;
+    }
+
     U32 shader_idx[] =
     {
         0, //LLRenderPass::PASS_MATERIAL,
@@ -80,7 +232,7 @@ void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
         15, //LLRenderPass::PASS_NORMSPEC_GLOW,
     };
 
-    U32 idx = shader_idx[pass];
+    U32 idx = shader_idx[local_pass];
 
     mShader = &(gDeferredMaterialProgram[idx]);
 
@@ -91,11 +243,33 @@ void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
     }
 
     gPipeline.bindDeferredShader(*mShader);
+    if (!gCubeSnapshot)
+    {
+        sMatGpuDiag.stampStart(pass);
+    }
 }
 
 void LLDrawPoolMaterials::endDeferredPass(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_MATERIAL;
+
+    if (!mShader)
+    {
+        if (pass == 23 && !gCubeSnapshot)
+        {
+            sMatGpuDiag.endFrame();
+        }
+        return;
+    }
+
+    if (!gCubeSnapshot)
+    {
+        sMatGpuDiag.stampEnd(pass);
+        if (pass == 23)
+        {
+            sMatGpuDiag.endFrame();
+        }
+    }
 
     mShader->unbind();
 
@@ -105,36 +279,22 @@ void LLDrawPoolMaterials::endDeferredPass(S32 pass)
 void LLDrawPoolMaterials::renderDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_MATERIAL;
-    static const U32 type_list[] =
+    if (!mShader)
     {
-        LLRenderPass::PASS_MATERIAL,
-        //LLRenderPass::PASS_MATERIAL_ALPHA,
-        LLRenderPass::PASS_MATERIAL_ALPHA_MASK,
-        LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE,
-        LLRenderPass::PASS_SPECMAP,
-        //LLRenderPass::PASS_SPECMAP_BLEND,
-        LLRenderPass::PASS_SPECMAP_MASK,
-        LLRenderPass::PASS_SPECMAP_EMISSIVE,
-        LLRenderPass::PASS_NORMMAP,
-        //LLRenderPass::PASS_NORMMAP_BLEND,
-        LLRenderPass::PASS_NORMMAP_MASK,
-        LLRenderPass::PASS_NORMMAP_EMISSIVE,
-        LLRenderPass::PASS_NORMSPEC,
-        //LLRenderPass::PASS_NORMSPEC_BLEND,
-        LLRenderPass::PASS_NORMSPEC_MASK,
-        LLRenderPass::PASS_NORMSPEC_EMISSIVE,
-    };
-
-    bool rigged = false;
-    if (pass >= 12)
-    {
-        rigged = true;
-        pass -= 12;
+        return;
     }
 
-    llassert(pass < sizeof(type_list)/sizeof(U32));
+    bool rigged = false;
+    S32 local_pass = pass;
+    if (local_pass >= 12)
+    {
+        rigged = true;
+        local_pass -= 12;
+    }
 
-    U32 type = type_list[pass];
+    llassert(local_pass < 12);
+
+    U32 type = kMatPassTypeList[local_pass];
     if (rigged)
     {
         type += 1;
@@ -188,7 +348,8 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
     bool skipLastSkin = false;
     LLVertexBuffer* lastVB = nullptr;
 
-    if (rigged && gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && LLVertexBuffer::isMegaArenaActive())
+    const bool arena_active = rigged ? LLVertexBuffer::isMegaArenaActive() : LLVertexBuffer::isStaticMegaArenaActive();
+    if (gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && arena_active)
     {
         const bool use_bindless = LLGLSLShader::sCurBoundShaderPtr && LLGLSLShader::sCurBoundShaderPtr->mHasRiggedBindless;
         if (use_bindless)
@@ -208,17 +369,41 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
                 return gl_tex->getBindlessHandle();
             };
 
-            static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sBindlessMatCmds;
-            static std::vector<LLVertexBuffer::RiggedDrawData> sBindlessMatData;
+            struct BindlessMatBucket
+            {
+                const LLMatrix4* modelMat = nullptr;
+                std::vector<LLVertexBuffer::DrawElementsIndirectCommand> cmds;
+                std::vector<LLVertexBuffer::RiggedDrawData> data;
+            };
+            static std::vector<BindlessMatBucket> sBindlessMatBuckets;
             static std::vector<LLDrawInfo*> sFallbackMatDraws;
-            sBindlessMatCmds.clear();
-            sBindlessMatData.clear();
+            size_t activeBuckets = 0;
             sFallbackMatDraws.clear();
+
+            auto getMatBucket = [&](const LLMatrix4* m) -> BindlessMatBucket& {
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    if (sBindlessMatBuckets[b].modelMat == m)
+                    {
+                        return sBindlessMatBuckets[b];
+                    }
+                }
+                if (activeBuckets == sBindlessMatBuckets.size())
+                {
+                    sBindlessMatBuckets.emplace_back();
+                }
+                BindlessMatBucket& nb = sBindlessMatBuckets[activeBuckets++];
+                nb.modelMat = m;
+                nb.cmds.clear();
+                nb.data.clear();
+                return nb;
+            };
 
             const LLVOAvatar* megaLastAvatar = nullptr;
             U64 megaLastMeshId = 0;
             bool megaLastValid = false;
             U32 megaLastBaseInst = 0u;
+            const LLVertexBuffer::eMegaArenaKind want_kind = rigged ? LLVertexBuffer::MEGA_RIGGED : LLVertexBuffer::MEGA_STATIC;
 
             for (LLCullResult::drawinfo_iterator i = begin; i != end; )
             {
@@ -229,22 +414,38 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
                     continue;
                 }
                 LLVertexBuffer* vb = info->mVertexBuffer.get();
-                if (vb && vb->isMegaArena() && info->mModelMatrix == nullptr && info->mTextureMatrix == nullptr && info->mAvatar && info->mSkinInfo)
+                if (vb && vb->getMegaArenaKind() == want_kind && (!rigged || info->mModelMatrix == nullptr) && info->mTextureMatrix == nullptr
+                    && (!rigged || (info->mAvatar && info->mSkinInfo)))
                 {
                     const U64 dh = resolveTexHandle(info->mTexture.get());
                     const U64 nh = (normChannel > -1) ? resolveTexHandle(info->mNormalMap) : 0;
                     const U64 sh = (specChannel > -1) ? resolveTexHandle(info->mSpecularMap) : 0;
                     if (dh != 0 && (normChannel == -1 || nh != 0) && (specChannel == -1 || sh != 0))
                     {
-                        if (info->mAvatar != megaLastAvatar || info->mSkinInfo->mHash != megaLastMeshId)
+                        bool pose_ok = true;
+                        U32 base_inst = 0u;
+                        if (rigged)
                         {
-                            const LLVOAvatar::MatrixPaletteCache& mpc = info->mAvatar->updateSkinInfoMatrixPalette(info->mSkinInfo);
-                            megaLastAvatar = info->mAvatar;
-                            megaLastMeshId = info->mSkinInfo->mHash;
-                            megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
-                            megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                            if (LLVertexBuffer::isRiggedPreSkinActive())
+                            {
+                                pose_ok = vb->isPreSkinnedThisFrame(gFrameCount);
+                                base_inst = 0xFFFFFFFFu;
+                            }
+                            else
+                            {
+                                if (info->mAvatar != megaLastAvatar || info->mSkinInfo->mHash != megaLastMeshId)
+                                {
+                                    const LLVOAvatar::MatrixPaletteCache& mpc = info->mAvatar->updateSkinInfoMatrixPalette(info->mSkinInfo);
+                                    megaLastAvatar = info->mAvatar;
+                                    megaLastMeshId = info->mSkinInfo->mHash;
+                                    megaLastValid = (mpc.mJointCount > 0 && mpc.mUboOffset != 0xFFFFFFFFu);
+                                    megaLastBaseInst = megaLastValid ? LLVOAvatar::getBoneBaseInstance(mpc) : 0u;
+                                }
+                                pose_ok = megaLastValid;
+                                base_inst = megaLastBaseInst;
+                            }
                         }
-                        if (megaLastValid)
+                        if (pose_ok)
                         {
                             if (vb->isMapped())
                             {
@@ -269,13 +470,14 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
 
                             const U32 first_idx = vb->getMegaFirstIndex() + info->mOffset;
                             const S32 base_vert = vb->getMegaBaseVertex();
+                            BindlessMatBucket& bucket = getMatBucket(rigged ? nullptr : info->mModelMatrix);
                             bool merged = false;
-                            if (!sBindlessMatCmds.empty())
+                            if (!bucket.cmds.empty())
                             {
-                                auto& prev_c = sBindlessMatCmds.back();
-                                const auto& prev_d = sBindlessMatData.back();
+                                auto& prev_c = bucket.cmds.back();
+                                const auto& prev_d = bucket.data.back();
                                 if (prev_c.baseVertex == base_vert
-                                    && prev_c.baseInstance == megaLastBaseInst
+                                    && prev_c.baseInstance == base_inst
                                     && prev_c.firstIndex + prev_c.count == first_idx
                                     && memcmp(&prev_d, &dd, sizeof(dd)) == 0)
                                 {
@@ -285,24 +487,47 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
                             }
                             if (!merged)
                             {
-                                sBindlessMatCmds.push_back({ info->mCount, 1u, first_idx, base_vert, megaLastBaseInst });
-                                sBindlessMatData.push_back(dd);
+                                bucket.cmds.push_back({ info->mCount, 1u, first_idx, base_vert, base_inst });
+                                bucket.data.push_back(dd);
                             }
                         }
                         continue;
                     }
+                    else if (!gCubeSnapshot)
+                    {
+                        ++sMatGpuDiag.fbNoHandle;
+                    }
+                }
+                else if (!gCubeSnapshot)
+                {
+                    if (!vb || vb->getMegaArenaKind() != want_kind) ++sMatGpuDiag.fbNotMega;
+                    else if (rigged && info->mModelMatrix != nullptr) ++sMatGpuDiag.fbModelMat;
+                    else if (info->mTextureMatrix != nullptr) ++sMatGpuDiag.fbTexMat;
+                    else ++sMatGpuDiag.fbNoRig;
                 }
                 sFallbackMatDraws.push_back(info);
             }
 
-            if (!sBindlessMatCmds.empty())
+            if (activeBuckets > 0)
             {
-                LLVOAvatar::bindBoneSSBO();
-                LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask);
-                applyModelMatrix(static_cast<const LLMatrix4*>(nullptr));
-                gGL.syncMatrices();
-                LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
-                    sBindlessMatCmds.data(), sBindlessMatData.data(), static_cast<U32>(sBindlessMatCmds.size()));
+                if (rigged)
+                {
+                    LLVOAvatar::bindBoneSSBO();
+                }
+                LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, want_kind);
+                for (size_t b = 0; b < activeBuckets; ++b)
+                {
+                    const auto& bucket = sBindlessMatBuckets[b];
+                    if (bucket.cmds.empty()) continue;
+                    if (!gCubeSnapshot)
+                    {
+                        sMatGpuDiag.bindlessCmds += bucket.cmds.size();
+                    }
+                    applyModelMatrix(bucket.modelMat);
+                    gGL.syncMatrices();
+                    LLVertexBuffer::submitBindlessMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                        bucket.cmds.data(), bucket.data.data(), static_cast<U32>(bucket.cmds.size()));
+                }
                 LLVertexBuffer::resetBindlessDrawData();
             }
 
@@ -310,10 +535,14 @@ void LLDrawPoolMaterials::renderDeferred(S32 pass)
             {
                 return;
             }
+            if (!gCubeSnapshot)
+            {
+                sMatGpuDiag.fallbackDraws += sFallbackMatDraws.size();
+            }
             begin = sFallbackMatDraws.data();
             end = sFallbackMatDraws.data() + sFallbackMatDraws.size();
         }
-        else
+        else if (rigged)
         {
         struct MegaMatDraw
         {

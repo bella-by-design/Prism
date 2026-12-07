@@ -12133,6 +12133,75 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Backup</key>
     <integer>0</integer>
   </map>
+  <key>RenderMegaDepthPrePass</key>
+  <map>
+    <key>Comment</key>
+    <string>Run a fast Mega-Arena opaque depth-only pre-pass before G-Buffer rendering for Early-Z overdraw rejection.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+    <key>Backup</key>
+    <integer>0</integer>
+  </map>
+
+  <key>RenderShadowSubTexelCull</key>
+  <map>
+    <key>Comment</key>
+    <string>Cull shadow casters whose world-space bounding diameter projects to less than 0.5 shadow-map texels.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+    <key>Backup</key>
+    <integer>0</integer>
+  </map>
+
+  <key>RenderShadowStaticCascadeCache</key>
+  <map>
+    <key>Comment</key>
+    <string>Strictly cache static sun shadow cascades (C2/C3) and unchanged static spotlights when camera, sun, and static geometry are unchanged.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+    <key>Backup</key>
+    <integer>0</integer>
+  </map>
+
+  <key>RenderAvatarMaxLoadDistance</key>
+  <map>
+    <key>Comment</key>
+    <string>Maximum distance in meters from your avatar to load and render other avatars (0 = unlimited / use Draw distance).</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>F32</string>
+    <key>Value</key>
+    <real>0.0</real>
+    <key>Backup</key>
+    <integer>1</integer>
+  </map>
+
+  <key>RenderComputePreSkinning</key>
+  <map>
+    <key>Comment</key>
+    <string>Pre-skin MEGA_RIGGED avatar vertices once per frame on the GPU via compute shader instead of re-skinning across Shadow, Pre-Z, G-Buffer, and Alpha passes.</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>0</integer>
+    <key>Backup</key>
+    <integer>0</integer>
+  </map>
 
   <key>RenderDepthOfField</key>
   <map>
@@ -14404,7 +14473,7 @@ Change of this parameter will affect the layout of buttons in notification toast
     <key>Type</key>
     <string>U32</string>
     <key>Value</key>
-    <integer>16</integer>
+    <integer>64</integer>
     <key>SanityCheckType</key>
     <string>LessThanEquals</string>
     <key>SanityValue</key>
@@ -17957,6 +18026,50 @@ Change of this parameter will affect the layout of buttons in notification toast
     <string>U32</string>
     <key>Value</key>
     <integer>8</integer>
+  </map>
+  <key>RenderUseQueryBufferObject</key>
+  <map>
+    <key>Comment</key>
+    <string>Use OpenGL 4.5 GL_ARB_query_buffer_object for asynchronous GPU-to-RAM occlusion query readback</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+  </map>
+  <key>RenderUseFlatAttachmentCull</key>
+  <map>
+    <key>Comment</key>
+    <string>Cull avatar attachments once per visible avatar via a flat bridge list instead of per-attachment octree checks</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+  </map>
+  <key>RenderUseStaticMegaArena</key>
+  <map>
+    <key>Comment</key>
+    <string>Sub-allocate static world volume geometry into a shared Mega-VBO/IBO arena with bindless MDI</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
+  </map>
+  <key>RenderUseParallelShadowCull</key>
+  <map>
+    <key>Comment</key>
+    <string>Run shadow cascade and spotlight scene culling across worker threads in parallel</string>
+    <key>Persist</key>
+    <integer>1</integer>
+    <key>Type</key>
+    <string>Boolean</string>
+    <key>Value</key>
+    <integer>1</integer>
   </map>
   <key>UseObjectCacheOcclusion</key>
   <map>
@@ -28437,6 +28550,28 @@ Change of this parameter will affect the layout of buttons in notification toast
         <string>Boolean</string>
         <key>Value</key>
         <integer>1</integer>
+    </map>
+    <key>LastGPUBenchmarkKey</key>
+    <map>
+        <key>Comment</key>
+        <string>Cached GL renderer and driver key for GPU memory bandwidth benchmark</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>String</string>
+        <key>Value</key>
+        <string></string>
+    </map>
+    <key>LastGPUBenchmarkScore</key>
+    <map>
+        <key>Comment</key>
+        <string>Cached GPU memory bandwidth benchmark score (GB/sec)</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>F32</string>
+        <key>Value</key>
+        <real>0.0</real>
     </map>
   </map>
 </llsd>

@@ -569,6 +569,35 @@
           m
         </text>
         <slider
+         control_name="RenderAvatarMaxLoadDistance"
+         decimal_digits="0"
+         follows="left|top"
+         height="15"
+         increment="8"
+         initial_value="0"
+         label="Avatar load distance"
+         label_width="185"
+         layout="topleft"
+         left="200"
+         max_val="256"
+         min_val="0"
+         name="AvatarLoadDistance"
+         tool_tip="Maximum distance from your avatar to load and render other avatars (0 = unlimited / use Draw distance)."
+         top_pad="5"
+         width="321" />
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="12"
+         layout="topleft"
+         left_delta="316"
+         name="AvatarLoadDistanceMeterText"
+         top_delta="0"
+         width="128">
+          m (0=All)
+        </text>
+        <slider
          control_name="RenderMaxPartCount"
          decimal_digits="0"
          follows="left|top"

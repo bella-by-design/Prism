@@ -21,6 +21,11 @@ namespace
     GLint  sLocMip = -1;
     GLint  sLocSz = -1;
 
+    GLuint sBC1Program = 0;
+    GLint  sBC1LocMip = -1;
+    GLint  sBC1LocSz = -1;
+    bool   sHasS3TC = false;
+
     static constexpr U32 SCRATCH_RING_SIZE = 8;
     static constexpr U32 SRC_BUCKET_RING = 4;
     struct ScratchSrcBucket
@@ -32,10 +37,110 @@ namespace
     struct ScratchOutSlot { GLuint tex = 0; S32 dim = 0; S32 levels = 0; };
     std::unordered_map<U64, ScratchSrcBucket> sScratchSrcBuckets;
     ScratchOutSlot sScratchOutPool[SCRATCH_RING_SIZE];
+    ScratchOutSlot sScratchBC1OutPool[SCRATCH_RING_SIZE];
     GLuint sUploadPBO[SCRATCH_RING_SIZE] = { 0, 0, 0, 0, 0, 0, 0, 0 };
     U32 sScratchRingCursor = 0;
 
     S32    sSupportedState = -1; // -1 = untested, 0 = unsupported, 1 = supported
+
+    // OpenGL 4.3 Compute Shader: Fast Opaque BC1 (DXT1 4-color) Encoder (1 thread = 4x4 block -> 8-byte uvec2)
+    // Used for opaque 3-channel GL_RGB textures: 0.5 B/px (2x less VRAM & bandwidth than BC7, 8x less than RGBA8).
+    const char* sBC1ComputeSource = R"GLSL(
+#version 430 core
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uSrcTex;
+layout(binding = 0, rg32ui) writeonly uniform uimage2D uOutBlocks;
+
+uniform int uMipLevel;
+uniform ivec2 uMipSize;
+
+uint packRGB565(vec3 c)
+{
+    uint r = uint(clamp(c.r * 31.0 + 0.5, 0.0, 31.0));
+    uint g = uint(clamp(c.g * 63.0 + 0.5, 0.0, 63.0));
+    uint b = uint(clamp(c.b * 31.0 + 0.5, 0.0, 31.0));
+    return (r << 11u) | (g << 5u) | b;
+}
+
+vec3 unpackRGB565(uint c)
+{
+    float r = float((c >> 11u) & 31u) * (1.0 / 31.0);
+    float g = float((c >> 5u) & 63u) * (1.0 / 63.0);
+    float b = float(c & 31u) * (1.0 / 31.0);
+    return vec3(r, g, b);
+}
+
+void main()
+{
+    ivec2 blkCoord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 numBlocks = (uMipSize + ivec2(3)) >> 2;
+    if (blkCoord.x >= numBlocks.x || blkCoord.y >= numBlocks.y)
+    {
+        return;
+    }
+
+    ivec2 basePx = blkCoord * 4;
+    vec3 px[16];
+    vec3 minC = vec3(1.0);
+    vec3 maxC = vec3(0.0);
+
+    for (int y = 0; y < 4; ++y)
+    {
+        int py = min(basePx.y + y, uMipSize.y - 1);
+        for (int x = 0; x < 4; ++x)
+        {
+            int px_x = min(basePx.x + x, uMipSize.x - 1);
+            vec3 c = texelFetch(uSrcTex, ivec2(px_x, py), uMipLevel).rgb;
+            int k = y * 4 + x;
+            px[k] = c;
+            minC = min(minC, c);
+            maxC = max(maxC, c);
+        }
+    }
+
+    // Standard 1/16 bounding-box inset reduces quantization MSE
+    vec3 inset = (maxC - minC) * (1.0 / 16.0);
+    minC = clamp(minC + inset, vec3(0.0), vec3(1.0));
+    maxC = clamp(maxC - inset, vec3(0.0), vec3(1.0));
+
+    uint c0 = packRGB565(maxC);
+    uint c1 = packRGB565(minC);
+    if (c0 < c1)
+    {
+        uint tmp = c0;
+        c0 = c1;
+        c1 = tmp;
+    }
+
+    uint idxWord = 0u;
+    if (c0 > c1)
+    {
+        vec3 p0 = unpackRGB565(c0);
+        vec3 p1 = unpackRGB565(c1);
+        vec3 p2 = (2.0 * p0 + p1) * (1.0 / 3.0);
+        vec3 p3 = (p0 + 2.0 * p1) * (1.0 / 3.0);
+
+        for (int k = 0; k < 16; ++k)
+        {
+            vec3 c = px[k];
+            vec3 d0 = c - p0; float e0 = dot(d0, d0);
+            vec3 d1 = c - p1; float e1 = dot(d1, d1);
+            vec3 d2 = c - p2; float e2 = dot(d2, d2);
+            vec3 d3 = c - p3; float e3 = dot(d3, d3);
+
+            uint bestIdx = 0u;
+            float bestE = e0;
+            if (e1 < bestE) { bestE = e1; bestIdx = 1u; }
+            if (e2 < bestE) { bestE = e2; bestIdx = 2u; }
+            if (e3 < bestE) { bestIdx = 3u; }
+            idxWord |= (bestIdx << uint(k * 2));
+        }
+    }
+
+    imageStore(uOutBlocks, blkCoord, uvec4(c0 | (c1 << 16u), idxWord, 0u, 0u));
+}
+)GLSL";
 
     // OpenGL 4.3 Compute Shader: Fast BC7 Mode 6 Encoder (1 thread = one 4x4 block -> 16-byte uvec4)
     // Mode 6 layout (128 bits):
@@ -256,6 +361,48 @@ void main()
         sLocMip = glGetUniformLocation(sBC7Program, "uMipLevel");
         sLocSz  = glGetUniformLocation(sBC7Program, "uMipSize");
         LL_INFOS("LLBC7Compressor") << "Initialized OpenGL 4.3 GPU Compute BC7 Mode-6 encoder." << LL_ENDL;
+
+        if (sHasS3TC && !sBC1Program)
+        {
+            GLuint cs1 = glCreateShader(GL_COMPUTE_SHADER);
+            if (cs1)
+            {
+                glShaderSource(cs1, 1, &sBC1ComputeSource, nullptr);
+                glCompileShader(cs1);
+                GLint ok1 = GL_FALSE;
+                glGetShaderiv(cs1, GL_COMPILE_STATUS, &ok1);
+                if (ok1 == GL_TRUE)
+                {
+                    GLuint p1 = glCreateProgram();
+                    glAttachShader(p1, cs1);
+                    glLinkProgram(p1);
+                    glDeleteShader(cs1);
+                    GLint lok1 = GL_FALSE;
+                    glGetProgramiv(p1, GL_LINK_STATUS, &lok1);
+                    if (lok1 == GL_TRUE)
+                    {
+                        sBC1Program = p1;
+                        sBC1LocMip = glGetUniformLocation(sBC1Program, "uMipLevel");
+                        sBC1LocSz  = glGetUniformLocation(sBC1Program, "uMipSize");
+                        LL_INFOS("LLBC7Compressor") << "Initialized OpenGL 4.3 GPU Compute BC1 (DXT1) opaque encoder." << LL_ENDL;
+                    }
+                    else
+                    {
+                        char log1[1024] = {};
+                        glGetProgramInfoLog(p1, sizeof(log1), nullptr, log1);
+                        LL_WARNS("LLBC7Compressor") << "BC1 compute program link failed: " << log1 << LL_ENDL;
+                        glDeleteProgram(p1);
+                    }
+                }
+                else
+                {
+                    char log1[1024] = {};
+                    glGetShaderInfoLog(cs1, sizeof(log1), nullptr, log1);
+                    LL_WARNS("LLBC7Compressor") << "BC1 compute shader compile failed: " << log1 << LL_ENDL;
+                    glDeleteShader(cs1);
+                }
+            }
+        }
         return true;
     }
 }
@@ -274,15 +421,20 @@ bool LLBC7Compressor::isSupported()
     }
 
     bool has_bptc = false;
+    sHasS3TC = false;
     GLint num_ext = 0;
     glGetIntegerv(GL_NUM_EXTENSIONS, &num_ext);
     for (GLint i = 0; i < num_ext; ++i)
     {
         const char* ext = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
-        if (ext && (strcmp(ext, "GL_ARB_texture_compression_bptc") == 0 || strcmp(ext, "GL_EXT_texture_compression_bptc") == 0))
+        if (!ext) continue;
+        if (strcmp(ext, "GL_ARB_texture_compression_bptc") == 0 || strcmp(ext, "GL_EXT_texture_compression_bptc") == 0)
         {
             has_bptc = true;
-            break;
+        }
+        else if (strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0)
+        {
+            sHasS3TC = true;
         }
     }
 
@@ -304,7 +456,8 @@ bool LLBC7Compressor::compress2D(
     LLGLenum src_format,
     const U8* data_in,
     bool generate_mips,
-    S32& out_mip_levels)
+    S32& out_mip_levels,
+    LLGLenum* out_internal_format)
 {
     if (!data_in || dst_tex_name == 0 || width < 4 || height < 4
         || (width & (width - 1)) != 0 || (height & (height - 1)) != 0)
@@ -320,6 +473,15 @@ bool LLBC7Compressor::compress2D(
         return false;
     }
 
+    const bool use_bc1 = (src_format == GL_RGB && sBC1Program != 0 && sHasS3TC);
+    const LLGLenum dst_internal_fmt = use_bc1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_BPTC_UNORM;
+    const GLenum scratch_fmt = use_bc1 ? GL_RG32UI : GL_RGBA32UI;
+    const S32 bytes_per_block = use_bc1 ? 8 : 16;
+    if (out_internal_format)
+    {
+        *out_internal_format = dst_internal_fmt;
+    }
+
     // Save minimal GL state we touch
     GLint prev_prog = 0;
     GLint prev_active_unit = 0;
@@ -331,7 +493,7 @@ bool LLBC7Compressor::compress2D(
 
     // 1. Pick size-keyed immutable ping-pong scratch source texture + ring PBO/output slot
     const U32 slot_idx = (sScratchRingCursor++) & (SCRATCH_RING_SIZE - 1u);
-    ScratchOutSlot& out_slot = sScratchOutPool[slot_idx];
+    ScratchOutSlot& out_slot = use_bc1 ? sScratchBC1OutPool[slot_idx] : sScratchOutPool[slot_idx];
 
     // Compute mip count stopping while both dimensions remain >= 4 (full 4x4 BC7 block alignment)
     // to guarantee valid glCopyImageSubData (RGBA32UI -> BC7) without GL_INVALID_VALUE on 2x2 / 1x1 mips.
@@ -411,10 +573,10 @@ bool LLBC7Compressor::compress2D(
         out_slot.levels = levels;
         glGenTextures(1, &out_slot.tex);
         glBindTexture(GL_TEXTURE_2D, out_slot.tex);
-        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA32UI, pow2_dim, pow2_dim);
+        glTexStorage2D(GL_TEXTURE_2D, levels, scratch_fmt, pow2_dim, pow2_dim);
     }
 
-    // 3. Allocate complete destination BC7 mipchain before glCopyImageSubData
+    // 3. Allocate complete destination BC7/BC1 mipchain before glCopyImageSubData
     glBindTexture(GL_TEXTURE_2D, dst_tex_name);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, num_mips - 1);
@@ -426,18 +588,20 @@ bool LLBC7Compressor::compress2D(
     {
         const S32 bw = mw >> 2;
         const S32 bh = mh >> 2;
-        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * 16);
-        glCompressedTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_BPTC_UNORM, mw, mh, 0, byte_size, nullptr);
+        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * bytes_per_block);
+        glCompressedTexImage2D(GL_TEXTURE_2D, mip, dst_internal_fmt, mw, mh, 0, byte_size, nullptr);
         mw >>= 1;
         mh >>= 1;
     }
 
-    // 4. Synchronize prior texture/copy ops, then batch-dispatch BC7 compute across all mip levels
+    // 4. Synchronize prior texture/copy ops, then batch-dispatch BC7/BC1 compute across all mip levels
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 
-    glUseProgram(sBC7Program);
+    glUseProgram(use_bc1 ? sBC1Program : sBC7Program);
     glBindTexture(GL_TEXTURE_2D, src_tex);
 
+    const GLint loc_mip = use_bc1 ? sBC1LocMip : sLocMip;
+    const GLint loc_sz  = use_bc1 ? sBC1LocSz  : sLocSz;
     const S32 batched_mips = std::min(num_mips, out_slot.levels);
     mw = width;
     mh = height;
@@ -445,9 +609,9 @@ bool LLBC7Compressor::compress2D(
     {
         const S32 bw = mw >> 2;
         const S32 bh = mh >> 2;
-        glBindImageTexture(0, out_slot.tex, mip, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
-        glUniform1i(sLocMip, mip);
-        glUniform2i(sLocSz, mw, mh);
+        glBindImageTexture(0, out_slot.tex, mip, GL_FALSE, 0, GL_WRITE_ONLY, scratch_fmt);
+        glUniform1i(loc_mip, mip);
+        glUniform2i(loc_sz, mw, mh);
         glDispatchCompute(static_cast<GLuint>((bw + 7) >> 3), static_cast<GLuint>((bh + 7) >> 3), 1u);
         mw >>= 1;
         mh >>= 1;
@@ -478,7 +642,7 @@ bool LLBC7Compressor::compress2D(
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 
     // Restore GL state
-    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA32UI);
+    glBindImageTexture(0, 0, 0, GL_FALSE, 0, GL_WRITE_ONLY, scratch_fmt);
     glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex0));
     glActiveTexture(static_cast<GLenum>(prev_active_unit));
     glUseProgram(static_cast<GLuint>(prev_prog));
@@ -503,7 +667,8 @@ bool LLBC7Compressor::downscaleBC7(
     S32 dst_width,
     S32 dst_height,
     bool generate_mips,
-    S32& out_dst_mip_levels)
+    S32& out_dst_mip_levels,
+    LLGLenum internal_format)
 {
     if (!glCopyImageSubData || src_tex_name == 0 || dst_tex_name == 0
         || src_mip_start <= 0 || src_mip_start >= src_mip_levels
@@ -512,6 +677,8 @@ bool LLBC7Compressor::downscaleBC7(
     {
         return false;
     }
+
+    const S32 bytes_per_block = (internal_format == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) ? 8 : 16;
 
     S32 dst_mips = 1;
     if (generate_mips)
@@ -548,8 +715,8 @@ bool LLBC7Compressor::downscaleBC7(
     {
         const S32 bw = mw >> 2;
         const S32 bh = mh >> 2;
-        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * 16);
-        glCompressedTexImage2D(GL_TEXTURE_2D, mip, GL_COMPRESSED_RGBA_BPTC_UNORM, mw, mh, 0, byte_size, nullptr);
+        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * bytes_per_block);
+        glCompressedTexImage2D(GL_TEXTURE_2D, mip, internal_format, mw, mh, 0, byte_size, nullptr);
         mw >>= 1;
         mh >>= 1;
     }
@@ -597,8 +764,12 @@ U32 LLBC7Compressor::getLastGLError()        { return sBC7LastGLError.load(std::
 void LLBC7Compressor::cleanupGL()
 {
     if (sBC7Program) { glDeleteProgram(sBC7Program); sBC7Program = 0; }
+    if (sBC1Program) { glDeleteProgram(sBC1Program); sBC1Program = 0; }
     sLocMip = -1;
     sLocSz = -1;
+    sBC1LocMip = -1;
+    sBC1LocSz = -1;
+    sHasS3TC = false;
     for (auto& kv : sScratchSrcBuckets)
     {
         for (U32 j = 0; j < SRC_BUCKET_RING; ++j)
@@ -610,6 +781,7 @@ void LLBC7Compressor::cleanupGL()
     for (U32 i = 0; i < SCRATCH_RING_SIZE; ++i)
     {
         if (sScratchOutPool[i].tex) { glDeleteTextures(1, &sScratchOutPool[i].tex); sScratchOutPool[i] = {}; }
+        if (sScratchBC1OutPool[i].tex) { glDeleteTextures(1, &sScratchBC1OutPool[i].tex); sScratchBC1OutPool[i] = {}; }
         if (sUploadPBO[i]) { glDeleteBuffers(1, &sUploadPBO[i]); sUploadPBO[i] = 0; }
     }
     sScratchRingCursor = 0;

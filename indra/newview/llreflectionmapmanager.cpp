@@ -482,25 +482,23 @@ void LLReflectionMapManager::update()
         // lighting values etc
         bool radiance_pass = isRadiancePass();
         mRadiancePass = mRealtimeRadiancePass;
-        static U32 sRealtimeFace = 0;
-        static LLReflectionMap* sLastRealtimeProbe = nullptr;
-        if (sLastRealtimeProbe != closestDynamic)
+        if (mLastRealtimeProbe != closestDynamic)
         {
             for (U32 i = 0; i < 6; ++i)
             {
                 updateProbeFace(closestDynamic, i);
             }
-            sLastRealtimeProbe = closestDynamic;
-            sRealtimeFace = 0;
+            mLastRealtimeProbe = closestDynamic;
+            mRealtimeFace = 0;
             mRealtimeRadiancePass = !mRealtimeRadiancePass;
         }
         else if (!did_update && (gFrameCount & 15u) == 14u)
         {
             did_update = true;
-            updateProbeFace(closestDynamic, sRealtimeFace);
-            if (++sRealtimeFace >= 6)
+            updateProbeFace(closestDynamic, mRealtimeFace);
+            if (++mRealtimeFace >= 6)
             {
-                sRealtimeFace = 0;
+                mRealtimeFace = 0;
                 mRealtimeRadiancePass = !mRealtimeRadiancePass;
             }
         }
@@ -767,6 +765,11 @@ void LLReflectionMapManager::deleteProbe(U32 i)
         mUpdatingProbe = nullptr;
         mUpdatingFace = 0;
     }
+    if (mLastRealtimeProbe == probe)
+    {
+        mLastRealtimeProbe = nullptr;
+        mRealtimeFace = 0;
+    }
 
     // remove from any Neighbors lists
     for (auto& other : probe->mNeighbors)
@@ -785,13 +788,6 @@ void LLReflectionMapManager::doProbeUpdate()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DISPLAY;
     llassert(mUpdatingProbe != nullptr);
-
-    // Avoid microstutters: defer background re-renders of already-complete non-default probes
-    // immediately after a slow frame (>20ms), while keeping mDefaultProbe (EEP/sky IBL) responsive.
-    if (mUpdatingProbe != mDefaultProbe && mUpdatingProbe->mComplete && gFrameTimeSeconds > 0.020f)
-    {
-        return;
-    }
 
     updateProbeFace(mUpdatingProbe, mUpdatingFace);
 
@@ -1589,6 +1585,8 @@ void LLReflectionMapManager::initReflectionMaps()
         // reset probe state
         mUpdatingFace = 0;
         mUpdatingProbe = nullptr;
+        mLastRealtimeProbe = nullptr;
+        mRealtimeFace = 0;
         mRadiancePass = false;
         mRealtimeRadiancePass = false;
 
@@ -1668,6 +1666,8 @@ void LLReflectionMapManager::cleanup()
 
     mDefaultProbe = nullptr;
     mUpdatingProbe = nullptr;
+    mLastRealtimeProbe = nullptr;
+    mRealtimeFace = 0;
 
     glDeleteBuffers(1, &mUBO);
     mUBO = 0;

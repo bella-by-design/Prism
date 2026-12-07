@@ -1006,6 +1006,43 @@ bool replaceHistory(Messages& current, const Messages& history, bool direct)
         message["timestamp"] = source["timestamp"].asInteger();
         message["is_history"] = true;
         message["is_region_msg"] = false;
+
+        // Deduplicate against live messages already written to disk by logToFile() before
+        // the async history load completed (prevents duplicate grey+live rows on fresh P2P IMs).
+        if (!live.empty())
+        {
+            const std::string hist_text = message["message"].asString();
+            const std::string hist_from = message["from"].asString();
+            const LLUUID hist_from_id = message["from_id"].asUUID();
+            const S32 hist_ts = message["timestamp"].asInteger();
+            bool dup = false;
+            for (const LLSD& lm : live)
+            {
+                if (lm["message"].asString() != hist_text)
+                {
+                    continue;
+                }
+                const S32 live_ts = lm["timestamp"].asInteger();
+                if (llabs(live_ts - hist_ts) > 120)
+                {
+                    continue;
+                }
+                const LLUUID live_from_id = lm["from_id"].asUUID();
+                const bool same_sender = (hist_from_id.notNull() && live_from_id.notNull())
+                    ? (hist_from_id == live_from_id)
+                    : (lm["from"].asString() == hist_from);
+                if (same_sender)
+                {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup)
+            {
+                continue;
+            }
+        }
+
         historical.push_front(message);
     }
     if (direct)

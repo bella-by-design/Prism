@@ -169,6 +169,9 @@ void LLMotionController::incMotionCounts(S32& num_motions, S32& num_loading_moti
 //-----------------------------------------------------------------------------
 void LLMotionController::deleteAllMotions()
 {
+    mHasDeferredBlend = false;
+    mDeferPoseAdd = false;
+    mDeferredBlendMotions.clear();
     mLoadingMotions.clear();
     mLoadedMotions.clear();
     mActiveMotions.clear();
@@ -763,7 +766,14 @@ void LLMotionController::updateMotionsByType(LLMotion::LLMotionBlendType anim_ty
         }
 
         // even if onupdate returns false, add this motion in to the blend one last time
-        mPoseBlender.addMotion(motionp);
+        if (mDeferPoseAdd)
+        {
+            mDeferredBlendMotions.push_back(motionp);
+        }
+        else
+        {
+            mPoseBlender.addMotion(motionp);
+        }
     }
 }
 
@@ -861,6 +871,11 @@ void LLMotionController::finishDeferredBlend()
     if (mHasDeferredBlend)
     {
         mHasDeferredBlend = false;
+        for (LLMotion* motionp : mDeferredBlendMotions)
+        {
+            mPoseBlender.addMotion(motionp);
+        }
+        mDeferredBlendMotions.clear();
         mPoseBlender.blendAndApply();
     }
 }
@@ -941,6 +956,13 @@ bool LLMotionController::updateMotions(bool force_update, bool defer_blend)
     }
     else
     {
+        const bool defer_pose_add = defer_blend && !use_quantum;
+        mDeferPoseAdd = defer_pose_add;
+        if (defer_pose_add)
+        {
+            mDeferredBlendMotions.clear();
+        }
+
         // update additive motions
         updateAdditiveMotions();
 
@@ -948,6 +970,8 @@ bool LLMotionController::updateMotions(bool force_update, bool defer_blend)
 
         // update all regular motions
         updateRegularMotions();
+
+        mDeferPoseAdd = false;
 
         if (use_quantum)
         {
@@ -1178,6 +1202,9 @@ void LLMotionController::deactivateAllMotions()
 //-----------------------------------------------------------------------------
 void LLMotionController::flushAllMotions()
 {
+    mHasDeferredBlend = false;
+    mDeferPoseAdd = false;
+    mDeferredBlendMotions.clear();
     std::vector<std::pair<LLUUID,F32> > active_motions;
     active_motions.reserve(mActiveMotions.size());
     for (motion_list_t::iterator iter = mActiveMotions.begin();

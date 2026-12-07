@@ -94,30 +94,34 @@ void waterClip(vec3 pos);
 
 vec3 calcPointLightOrSpotLight(vec3 light_col, vec3 npos, vec3 diffuse, vec4 spec, vec3 v, vec3 n, vec4 lp, vec3 ln, float la, float fa, float is_pointlight, inout float glare, float ambiance)
 {
+    if (dot(light_col, light_col) <= 0.0 || la <= 0.0)
+    {
+        return vec3(0.0);
+    }
+
     // SL-14895 inverted attenuation work-around
-    // This routine is tweaked to match deferred lighting, but previously used an inverted la value. To reconstruct
-    // that previous value now that the inversion is corrected, we reverse the calculations in LLPipeline::setupHWLights()
-    // to recover the `adjusted_radius` value previously being sent as la.
     float falloff_factor = (12.0 * fa) - 9.0;
     float inverted_la = falloff_factor / la;
-    // Yes, it makes me want to cry as well. DJH
+    if (inverted_la <= 0.0)
+    {
+        return vec3(0.0);
+    }
 
-    vec3 col = vec3(0);
-
-    //get light vector
     vec3 lv = lp.xyz - v;
+    float dist_sq = dot(lv, lv);
+    if (dist_sq >= inverted_la * inverted_la || dist_sq <= 0.0)
+    {
+        return vec3(0.0);
+    }
 
-    //get distance
-    float dist = length(lv);
+    vec3 col = vec3(0.0);
+    float inv_dist = inversesqrt(dist_sq);
+    float dist = (dist_sq * inv_dist) / inverted_la;
+    lv *= inv_dist;
     float da = 1.0;
 
-    dist /= inverted_la;
-
-    if (dist > 0.0 && inverted_la > 0.0)
+    if (true)
     {
-        //normalize light vector
-        lv = normalize(lv);
-
         //distance attenuation
         float dist_atten = clamp(1.0 - (dist - 1.0*(1.0 - fa)) / fa, 0.0, 1.0);
         dist_atten *= dist_atten;
@@ -219,7 +223,7 @@ in vec3 vary_normal;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
 struct RiggedDrawData
 {
     uvec2 diffuseHandle;
@@ -240,7 +244,7 @@ flat in int vary_draw_id;
 vec3 getNormal(inout float glossiness)
 {
 #ifdef HAS_NORMAL_MAP
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
     uvec2 nh = draw_data[vary_draw_id].normHandle;
     vec4 vNt = ((nh.x | nh.y) != 0u) ? texture(sampler2D(nh), vary_texcoord1.xy) : texture(bumpMap, vary_texcoord1.xy);
 #else
@@ -263,7 +267,7 @@ vec3 getNormal(inout float glossiness)
 
 vec4 getSpecular()
 {
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd = draw_data[vary_draw_id];
     bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
     vec3 sc = use_bindless ? dd.specColor.rgb : specular_color.rgb;
@@ -291,7 +295,7 @@ void alphaMask(float alpha)
 #if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_MASK)
     // Comparing floats cast from 8-bit values, produces acne right at the 8-bit transition points
     float bias = 0.001953125; // 1/512, or half an 8-bit quantization
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+#if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd = draw_data[vary_draw_id];
     float min_a = ((dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u) ? dd.params.x : minimum_alpha;
 #else
@@ -313,7 +317,7 @@ void applyWaterClip()
 
 float getEmissive(vec4 diffcol)
 {
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd = draw_data[vary_draw_id];
     float eb = ((dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u) ? dd.params.z : emissive_brightness;
 #else
@@ -345,21 +349,31 @@ void main()
     applyWaterClip();
 
     // diffcol == diffuse map combined with vertex color
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd_main = draw_data[vary_draw_id];
     bool use_bindless_main = (dd_main.diffuseHandle.x | dd_main.diffuseHandle.y) != 0u;
     vec4 diffcol = use_bindless_main ? texture(sampler2D(dd_main.diffuseHandle), vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
+    vec4 spec_col_main = use_bindless_main ? dd_main.specColor : specular_color;
 #else
     vec4 diffcol = texture(diffuseMap, vary_texcoord0.xy);
+    vec4 spec_col_main = specular_color;
 #endif
     diffcol.rgb *= vertex_color.rgb;
     alphaMask(diffcol.a);
+#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND)
+    // Early-discard fully transparent alpha-blend pixels before normal/spec/shadow/probe fetches,
+    // while preserving shiny clear glass (glossiness > 0 and non-black specular_color).
+    if (vertex_color.a < 0.004 || (diffcol.a * vertex_color.a < 0.004 && (spec_col_main.a <= 0.0 || dot(spec_col_main.rgb, vec3(1.0)) <= 0.0)))
+    {
+        discard;
+    }
+#endif
 
     // spec == specular map combined with specular color
     vec4 spec = getSpecular();
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS) && (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_BLEND)
+#if defined(HAS_RIGGED_BINDLESS)
     float env = (use_bindless_main ? dd_main.params.y : env_intensity) * spec.a;
-    float glossiness = use_bindless_main ? dd_main.specColor.a : specular_color.a;
+    float glossiness = spec_col_main.a;
 #else
     float env = env_intensity * spec.a;
     float glossiness = specular_color.a;

@@ -35,7 +35,7 @@ uniform float minimum_alpha;
 in vec4 vertex_color;
 in vec2 vary_texcoord0;
 
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+#if defined(HAS_RIGGED_BINDLESS)
 struct RiggedDrawData
 {
     uvec2 diffuseHandle;
@@ -59,7 +59,7 @@ void main()
 {
     mirrorClip(vary_position);
 
-#if defined(HAS_SKIN) && defined(HAS_RIGGED_BINDLESS)
+#if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd = draw_data[vary_draw_id];
     bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
     vec4 col = (use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy)) * vertex_color;

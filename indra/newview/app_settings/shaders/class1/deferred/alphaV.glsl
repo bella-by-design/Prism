@@ -64,6 +64,9 @@ out vec4 vertex_color;
 
 out vec2 vary_texcoord0;
 out vec3 vary_norm;
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD) && !defined(IS_AVATAR_SKIN)
+flat out int vary_draw_id;
+#endif
 
 uniform float near_clip;
 
@@ -118,6 +121,9 @@ void main()
 
 #ifdef USE_VERTEX_COLOR
     vertex_color = diffuse_color;
+#endif
+#if defined(HAS_RIGGED_BINDLESS) && !defined(IS_HUD) && !defined(IS_AVATAR_SKIN)
+    vary_draw_id = gl_DrawIDARB;
 #endif
 
 #ifdef HAS_SKIN

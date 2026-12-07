@@ -1779,6 +1779,25 @@ bool LLAppViewer::doFrame()
         LL_CLEAR_CALLSTACKS();
     }
     {
+        struct MainLoopDiag
+        {
+            U32 samples = 0;
+            F64 tEventsCoro = 0, tInput = 0, tIdle = 0, tReflMap = 0, tPostDisp = 0;
+            void maybeLog()
+            {
+                if (++samples < 120) return;
+                const F64 inv = 1.0 / static_cast<F64>(samples);
+                LL_INFOS("PerfBreakdown")
+                    << llformat("MainLoop split(ms avg/%u): EventsCoro=%.2f Input=%.2f Idle=%.2f ReflMap=%.2f PostDisp=%.2f",
+                        samples, tEventsCoro * inv, tInput * inv, tIdle * inv, tReflMap * inv, tPostDisp * inv)
+                    << LL_ENDL;
+                samples = 0;
+                tEventsCoro = tInput = tIdle = tReflMap = tPostDisp = 0.0;
+            }
+        };
+        static MainLoopDiag sMLDiag;
+        const bool ml_diag = (LLStartUp::getStartupState() == STATE_STARTED && gFrameCount > 60);
+        const U64 ml_t0 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
         {
             LLPerfStats::RecordSceneTime T(LLPerfStats::StatType_t::RENDER_IDLE); // ensure we have the entire top scope of frame covered (input event and coro)
             LL_PROFILE_ZONE_NAMED_CATEGORY_APP("df processMiscNativeEvents");
@@ -1833,6 +1852,8 @@ bool LLAppViewer::doFrame()
             }
         }
 
+        const U64 ml_t1 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
+
         if (!LLApp::isExiting())
         {
             {
@@ -1871,10 +1892,18 @@ bool LLAppViewer::doFrame()
                     pauseMainloopTimeout(); // *TODO: Remove. Messages shouldn't be stalling for 20+ seconds!
                 }
 
+                const U64 ml_t2 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
                 {
                     LLPerfStats::RecordSceneTime T (LLPerfStats::StatType_t::RENDER_IDLE);
                     LL_PROFILE_ZONE_NAMED_CATEGORY_APP("df idle");
                     idle();
+                }
+                const U64 ml_t3 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
+                if (ml_diag)
+                {
+                    sMLDiag.tEventsCoro += static_cast<F64>(ml_t1 - ml_t0) * 1e-3;
+                    sMLDiag.tInput      += static_cast<F64>(ml_t2 - ml_t1) * 1e-3;
+                    sMLDiag.tIdle       += static_cast<F64>(ml_t3 - ml_t2) * 1e-3;
                 }
 
                 {
@@ -1913,12 +1942,21 @@ bool LLAppViewer::doFrame()
                     LLPerfStats::RecordSceneTime T(LLPerfStats::StatType_t::RENDER_IDLE);
                     LL_PROFILE_ZONE_NAMED_CATEGORY_APP("df Snapshot");
                     pingMainloopTimeout("Main:Snapshot");
+                    const U64 ml_t4 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
                     gPipeline.mReflectionMapManager.update();
+                    const U64 ml_t5 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
                     LLFloaterSnapshot::update(); // take snapshots
                     LLFloaterSimpleSnapshot::update();
                     LLFloaterFlickr::update(); // <FS:Beq/> FIRE-35002 - Flickr preview not updating whne opened directly from tool tray icon
                     FSFloaterPrimfeed::update(); // <FS:Beq/> Primfeed support
                     gGLActive = false;
+                    const U64 ml_t6 = ml_diag ? static_cast<U64>(LLTimer::getTotalTime().value()) : 0ull;
+                    if (ml_diag)
+                    {
+                        sMLDiag.tReflMap  += static_cast<F64>(ml_t5 - ml_t4) * 1e-3;
+                        sMLDiag.tPostDisp += static_cast<F64>(ml_t6 - ml_t5) * 1e-3;
+                        sMLDiag.maybeLog();
+                    }
                 }
 
                 if (LLViewerStatsRecorder::instanceExists())
@@ -6279,6 +6317,27 @@ void LLAppViewer::idle()
     // completely redundant with LLEventTimer.
     LLNotificationsUI::LLToast::updateClass();
     LLSmoothInterpolation::updateInterpolants();
+    struct IdleSubDiag
+    {
+        U32 samples = 0;
+        F64 tPreObj = 0, tUI = 0, tObjUpd = 0, tCleanup = 0, tWorld = 0, tPost = 0;
+        void maybeLog()
+        {
+            if (++samples < 120) return;
+            const F64 inv = 1.0 / static_cast<F64>(samples);
+            LL_INFOS("PerfBreakdown")
+                << llformat("Idle split(ms avg/%u): PreObj=%.2f UI=%.2f ObjUpd=%.2f Cleanup=%.2f World=%.2f Post=%.2f",
+                    samples, tPreObj * inv, tUI * inv, tObjUpd * inv, tCleanup * inv, tWorld * inv, tPost * inv)
+                << LL_ENDL;
+            samples = 0;
+            tPreObj = tUI = tObjUpd = tCleanup = tWorld = tPost = 0.0;
+        }
+    };
+    static IdleSubDiag sIdleDiag;
+    const bool idle_diag = (!gDisconnected && !gTeleportDisplay && LLStartUp::getStartupState() == STATE_STARTED && gFrameCount > 60);
+    auto idleNowUs = []() -> U64 { return static_cast<U64>(LLTimer::getTotalTime().value()); };
+    const U64 id_t0 = idle_diag ? idleNowUs() : 0ull;
+
     LLMortician::updateClass();
     LLFilePickerThread::clearDead();  //calls LLFilePickerThread::notify()
     LLDirPickerThread::clearDead();
@@ -6575,7 +6634,9 @@ void LLAppViewer::idle()
     // updateUI() needs to be called even in case viewer disconected
     // since related notification still needs handling and allows
     // opening chat.
+    const U64 id_t1 = idle_diag ? idleNowUs() : 0ull;
     gViewerWindow->updateUI();
+    const U64 id_t2 = idle_diag ? idleNowUs() : 0ull;
 
     if (gDisconnected)
     {
@@ -6628,6 +6689,7 @@ void LLAppViewer::idle()
         gAgent.updateAgentPosition(gFrameDTClamped, yaw, current_mouse.mX, current_mouse.mY);
     }
 
+    const U64 id_t3 = idle_diag ? idleNowUs() : 0ull;
     {
         LL_RECORD_BLOCK_TIME(FTM_OBJECTLIST_UPDATE);
 
@@ -6638,6 +6700,7 @@ void LLAppViewer::idle()
             LL::GLTFSceneManager::instance().update();
         }
     }
+    const U64 id_t4 = idle_diag ? idleNowUs() : 0ull;
 
     //////////////////////////////////////
     //
@@ -6691,11 +6754,23 @@ void LLAppViewer::idle()
     // Update surfaces, and surface textures as well.
     //
 
+    const U64 id_t5 = idle_diag ? idleNowUs() : 0ull;
     LLWorld::getInstance()->updateVisibilities();
     {
         const F32 max_region_update_time = .001f; // 1ms
         LL_RECORD_BLOCK_TIME(FTM_REGION_UPDATE);
         LLWorld::getInstance()->updateRegions(max_region_update_time);
+    }
+    const U64 id_t6 = idle_diag ? idleNowUs() : 0ull;
+    if (idle_diag)
+    {
+        sIdleDiag.tPreObj  += static_cast<F64>(id_t1 - id_t0) * 1e-3;
+        sIdleDiag.tUI      += static_cast<F64>(id_t2 - id_t1) * 1e-3;
+        sIdleDiag.tObjUpd  += static_cast<F64>(id_t4 - id_t3) * 1e-3;
+        sIdleDiag.tCleanup += static_cast<F64>(id_t5 - id_t4) * 1e-3;
+        sIdleDiag.tWorld   += static_cast<F64>(id_t6 - id_t5) * 1e-3;
+        sIdleDiag.tPost    += static_cast<F64>(id_t3 - id_t2) * 1e-3;
+        sIdleDiag.maybeLog();
     }
 
     /////////////////////////

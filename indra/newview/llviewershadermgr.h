@@ -65,6 +65,11 @@ public:
     bool loadShadersWater();
     bool loadShadersInterface();
 
+    // Time-sliced deferred world shader loading during STATE_LOGIN_WAIT
+    bool hasDeferredShadersPending() const { return mDeferredShaderStage > 0; }
+    bool stepDeferredShaders();
+    void flushDeferredShaders();
+
     std::vector<S32> mShaderLevel;
     S32 mMaxAvatarShaderLevel;
 
@@ -135,6 +140,7 @@ public:
 private:
     // the list of shaders we need to propagate parameters to.
     std::vector<LLGLSLShader *> mShaderList;
+    S32 mDeferredShaderStage = 0;
 
 }; //LLViewerShaderMgr
 

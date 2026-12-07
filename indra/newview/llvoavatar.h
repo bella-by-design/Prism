@@ -1049,6 +1049,13 @@ public:
     std::vector<U64> mMatrixPaletteHashes;
     std::vector<MatrixPaletteCache> mMatrixPaletteCache;
 
+    // Flat per-avatar cache of non-HUD attachment LLSpatialBridge drawables for single-check avatar culling
+    std::vector<LLPointer<LLDrawable>> mFlatAttachmentBridges;
+    U32 mFlatAttachmentCacheFrame = 0xFFFFFFFFu;
+    U32 mFlatAttachmentCullFrame[16] = {};
+    void refreshFlatAttachmentBridges();
+    void invalidateFlatAttachmentCache() { mFlatAttachmentCacheFrame = 0xFFFFFFFFu; }
+
 protected:
     void            releaseMeshData();
     virtual void restoreMeshData();

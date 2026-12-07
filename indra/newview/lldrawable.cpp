@@ -1603,7 +1603,10 @@ void LLSpatialBridge::setVisible(LLCamera& camera_in, std::vector<LLDrawable*>* 
     }
 
     LLSpatialGroup* group = (LLSpatialGroup*) mOctree->getListener(0);
-    group->rebound();
+    if (group->isDirty())
+    {
+        group->rebound();
+    }
 
     LLVector4a center;
     const LLVector4a* exts = getSpatialExtents();
@@ -1701,7 +1704,10 @@ void LLSpatialBridge::setVisibleBridge(LLCamera& camera_in, bool avatar_verified
     }
 
     LLSpatialGroup* group = (LLSpatialGroup*) mOctree->getListener(0);
-    group->rebound();
+    if (group->isDirty())
+    {
+        group->rebound();
+    }
 
     LLVector4a center;
     const LLVector4a* exts = getSpatialExtents();

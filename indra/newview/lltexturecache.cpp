@@ -804,6 +804,10 @@ LLTextureCache::LLTextureCache(bool threaded)
 
 LLTextureCache::~LLTextureCache()
 {
+    if (mStartupPurgeThread.joinable())
+    {
+        mStartupPurgeThread.join();
+    }
     clearDeleteList() ;
     writeUpdatedEntries() ;
     delete mFastCachep;
@@ -950,6 +954,10 @@ void LLTextureCache::setDirNames(ELLPath location)
 
 void LLTextureCache::purgeCache(ELLPath location, bool remove_dir)
 {
+    if (mStartupPurgeThread.joinable())
+    {
+        mStartupPurgeThread.join();
+    }
     LLMutexLock lock(&mHeaderMutex);
 
     if (!mReadOnly)
@@ -1035,10 +1043,22 @@ S64 LLTextureCache::initCache(ELLPath location, S64 max_size, bool texture_cache
         }
     }
     readHeaderCache();
-    purgeTextures(true); // calc mTexturesSize and make some room in the texture cache if we need it
 
     llassert_always(getPending() == 0) ; //should not start accessing the texture cache before initialized.
     openFastCache(true);
+
+    if (!mReadOnly)
+    {
+        if (mStartupPurgeThread.joinable())
+        {
+            mStartupPurgeThread.join();
+        }
+        const U32 validate_idx = gSavedSettings.getU32("CacheValidateCounter");
+        gSavedSettings.setU32("CacheValidateCounter", (validate_idx + 1u) % 256u);
+        mStartupPurgeThread = std::thread([this, validate_idx]() {
+            purgeTexturesImpl(true, validate_idx, false);
+        });
+    }
 
     return max_size; // unused cache space
 }
@@ -1774,12 +1794,24 @@ void LLTextureCache::purgeTexturesLazy(F32 time_limit_sec)
 
 void LLTextureCache::purgeTextures(bool validate)
 {
+    U32 validate_idx = 0;
+    if (validate)
+    {
+        validate_idx = gSavedSettings.getU32("CacheValidateCounter");
+        U32 next_idx = (validate_idx + 1) % 256;
+        gSavedSettings.setU32("CacheValidateCounter", next_idx);
+    }
+    purgeTexturesImpl(validate, validate_idx, true);
+}
+
+void LLTextureCache::purgeTexturesImpl(bool validate, U32 validate_idx, bool on_main_thread)
+{
     if (mReadOnly)
     {
         return;
     }
 
-    if (!mThreaded)
+    if (on_main_thread && !mThreaded)
     {
         // *FIX:Mani - watchdog off.
         LLAppViewer::instance()->pauseMainloopTimeout();
@@ -1794,6 +1826,10 @@ void LLTextureCache::purgeTextures(bool validate)
     U32 num_entries = openAndReadEntries(entries);
     if (!num_entries)
     {
+        if (on_main_thread && !mThreaded)
+        {
+            LLAppViewer::instance()->resumeMainloopTimeout();
+        }
         return; // nothing to purge
     }
 
@@ -1820,13 +1856,8 @@ void LLTextureCache::purgeTextures(bool validate)
         }
     }
 
-    // Validate 1/256th of the files on startup
-    U32 validate_idx = 0;
     if (validate)
     {
-        validate_idx = gSavedSettings.getU32("CacheValidateCounter");
-        U32 next_idx = (validate_idx + 1) % 256;
-        gSavedSettings.setU32("CacheValidateCounter", next_idx);
         LL_DEBUGS("TextureCache") << "TEXTURE CACHE: Validating: " << validate_idx << LL_ENDL;
     }
 
@@ -1879,7 +1910,10 @@ void LLTextureCache::purgeTextures(bool validate)
     writeEntriesAndClose(entries);
 
     // *FIX:Mani - watchdog back on.
-    LLAppViewer::instance()->resumeMainloopTimeout();
+    if (on_main_thread)
+    {
+        LLAppViewer::instance()->resumeMainloopTimeout();
+    }
 
     LL_INFOS("TextureCache") << "TEXTURE CACHE:"
             << " PURGED: " << purge_count

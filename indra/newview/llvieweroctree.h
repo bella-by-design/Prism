@@ -316,6 +316,7 @@ public:
 
     static U32 getNewOcclusionQueryObjectName();
     static void releaseOcclusionQueryObjectName(U32 name);
+    static void cleanupQueryBuffer();
 
 protected:
     void releaseOcclusionQueryObjectNames();
@@ -332,6 +333,7 @@ protected:
     LLViewerOctreePartition* mSpatialPartition;
     U32                      mOcclusionQuery[LLViewerCamera::NUM_CAMERAS];
     U32                      mOcclusionCheckCount[LLViewerCamera::NUM_CAMERAS];
+    U32                      mOcclusionQboSlot[LLViewerCamera::NUM_CAMERAS];
 
 public:
     static std::set<U32> sPendingQueries;

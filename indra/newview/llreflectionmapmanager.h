@@ -243,6 +243,9 @@ private:
     LLReflectionMap* mUpdatingProbe = nullptr;
     U32 mUpdatingFace = 0;
 
+    LLReflectionMap* mLastRealtimeProbe = nullptr;
+    U32 mRealtimeFace = 0;
+
     // if true, we're generating the radiance map for the current probe, otherwise we're generating the irradiance map.
     // Update sequence should be to generate the irradiance map from render of the world that has no irradiance,
     // then generate the radiance map from a render of the world that includes irradiance.

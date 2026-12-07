@@ -33,6 +33,7 @@
 #include "llbc7compressor.h"
 
 #include "llerror.h"
+#include "llapp.h"
 #include "llfasttimer.h"
 #include "llimage.h"
 
@@ -291,11 +292,12 @@ static std::vector<U64> sBindlessFreeList[BINDLESS_FREE_RING];
 void LLImageGL::cleanupClass()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_TEXTURE;
+    const bool exiting = LLApp::isExiting();
     for (U32 i = 0; i < BINDLESS_FREE_RING; ++i)
     {
         if (!sBindlessFreeList[i].empty())
         {
-            if (glMakeTextureHandleNonResidentARB && gGLManager.mInited)
+            if (!exiting && glMakeTextureHandleNonResidentARB && gGLManager.mInited)
             {
                 for (U64 handle : sBindlessFreeList[i])
                 {
@@ -308,7 +310,10 @@ void LLImageGL::cleanupClass()
     LLImageGLThread::deleteSingleton();
     if (sScratchPBO != 0)
     {
-        glDeleteBuffers(1, &sScratchPBO);
+        if (!exiting)
+        {
+            glDeleteBuffers(1, &sScratchPBO);
+        }
         sScratchPBO = 0;
         sScratchPBOSize = 0;
     }
@@ -833,6 +838,42 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
     {
         if (data_hasmips)
         {
+            const S32 hm_w = getWidth(mCurrentDiscardLevel);
+            const S32 hm_h = getHeight(mCurrentDiscardLevel);
+            const LLGLuint hm_dst = (usename != 0) ? static_cast<LLGLuint>(usename) : mTexName;
+            bool hm_compressed = false;
+            if (!is_compressed
+                && sCompressTexturesBC7
+                && on_main_thread()
+                && hm_dst != 0
+                && mAllowCompression
+                && mTarget == GL_TEXTURE_2D
+                && !mFormatSwapBytes
+                && (mFormatPrimary == GL_RGBA || mFormatPrimary == GL_RGB)
+                && mFormatType == GL_UNSIGNED_BYTE
+                && hm_w >= 64 && hm_h >= 64
+                && (hm_w & 3) == 0 && (hm_h & 3) == 0)
+            {
+                S32 comp_mips = 1;
+                LLGLenum comp_fmt = GL_COMPRESSED_RGBA_BPTC_UNORM;
+                if (LLBC7Compressor::compress2D(hm_dst, hm_w, hm_h, mFormatPrimary, data_in, mHasMipMaps, comp_mips, &comp_fmt))
+                {
+                    free_cur_tex_image();
+                    mFormatInternal = comp_fmt;
+                    mMipLevels = comp_mips;
+                    alloc_tex_image(hm_w, hm_h, comp_fmt, 1);
+                    analyzeAlpha(data_in, hm_w, hm_h);
+                    updatePickMask(hm_w, hm_h, data_in);
+                    hm_compressed = true;
+                }
+            }
+
+            if (!hm_compressed)
+            {
+            if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM || mFormatInternal == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
+            {
+                mFormatInternal = (mComponents == 4) ? GL_RGBA8 : GL_RGB8;
+            }
             // NOTE: data_in points to largest image; smaller images
             // are stored BEFORE the largest image
             for (S32 d=mCurrentDiscardLevel; d<=mMaxDiscardLevel; d++)
@@ -879,6 +920,7 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
                 }
                 stop_glerror();
             }
+            }
         }
         else if (!is_compressed)
         {
@@ -894,16 +936,17 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
                 && !mFormatSwapBytes
                 && (mFormatPrimary == GL_RGBA || mFormatPrimary == GL_RGB)
                 && mFormatType == GL_UNSIGNED_BYTE
-                && bc7_w >= 128 && bc7_h >= 128
+                && bc7_w >= 64 && bc7_h >= 64
                 && (bc7_w & 3) == 0 && (bc7_h & 3) == 0)
             {
                 S32 bc7_mips = 1;
-                if (LLBC7Compressor::compress2D(dst_tex, bc7_w, bc7_h, mFormatPrimary, data_in, mHasMipMaps, bc7_mips))
+                LLGLenum comp_fmt = GL_COMPRESSED_RGBA_BPTC_UNORM;
+                if (LLBC7Compressor::compress2D(dst_tex, bc7_w, bc7_h, mFormatPrimary, data_in, mHasMipMaps, bc7_mips, &comp_fmt))
                 {
                     free_cur_tex_image();
-                    mFormatInternal = GL_COMPRESSED_RGBA_BPTC_UNORM;
+                    mFormatInternal = comp_fmt;
                     mMipLevels = bc7_mips;
-                    alloc_tex_image(bc7_w, bc7_h, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
+                    alloc_tex_image(bc7_w, bc7_h, comp_fmt, 1);
                     analyzeAlpha(data_in, bc7_w, bc7_h);
                     updatePickMask(bc7_w, bc7_h, data_in);
                     bc7_done = true;
@@ -916,7 +959,7 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
             }
             else if (mAutoGenMips)
             {
-                if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM)
+                if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM || mFormatInternal == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
                 {
                     mFormatInternal = (mComponents == 4) ? GL_RGBA8 : GL_RGB8;
                 }
@@ -1086,26 +1129,58 @@ bool LLImageGL::setImage(const U8* data_in, bool data_hasmips /* = false */, S32
         }
         else
         {
-            if(mFormatSwapBytes)
+            const LLGLuint dst_tex = (usename != 0) ? static_cast<LLGLuint>(usename) : mTexName;
+            bool comp_done = false;
+            if (sCompressTexturesBC7
+                && on_main_thread()
+                && dst_tex != 0
+                && mAllowCompression
+                && mTarget == GL_TEXTURE_2D
+                && !mFormatSwapBytes
+                && (mFormatPrimary == GL_RGBA || mFormatPrimary == GL_RGB)
+                && mFormatType == GL_UNSIGNED_BYTE
+                && w >= 128 && h >= 128
+                && (w & 3) == 0 && (h & 3) == 0)
             {
-                glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
-                stop_glerror();
+                S32 comp_mips = 1;
+                LLGLenum comp_fmt = GL_COMPRESSED_RGBA_BPTC_UNORM;
+                if (LLBC7Compressor::compress2D(dst_tex, w, h, mFormatPrimary, data_in, false, comp_mips, &comp_fmt))
+                {
+                    free_cur_tex_image();
+                    mFormatInternal = comp_fmt;
+                    mMipLevels = comp_mips;
+                    alloc_tex_image(w, h, comp_fmt, 1);
+                    analyzeAlpha(data_in, w, h);
+                    updatePickMask(w, h, data_in);
+                    comp_done = true;
+                }
             }
-
-            LLImageGL::setManualImage(mTarget, 0, mFormatInternal, w, h,
-                         mFormatPrimary, mFormatType, (GLvoid *)data_in, mAllowCompression);
-            analyzeAlpha(data_in, w, h);
-
-            updatePickMask(w, h, data_in);
-
-            stop_glerror();
-
-            if(mFormatSwapBytes)
+            if (!comp_done)
             {
-                glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
-                stop_glerror();
-            }
+                if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM || mFormatInternal == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
+                {
+                    mFormatInternal = (mComponents == 4) ? GL_RGBA8 : GL_RGB8;
+                }
+                if(mFormatSwapBytes)
+                {
+                    glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
+                    stop_glerror();
+                }
 
+                LLImageGL::setManualImage(mTarget, 0, mFormatInternal, w, h,
+                             mFormatPrimary, mFormatType, (GLvoid *)data_in, mAllowCompression);
+                analyzeAlpha(data_in, w, h);
+
+                updatePickMask(w, h, data_in);
+
+                stop_glerror();
+
+                if(mFormatSwapBytes)
+                {
+                    glPixelStorei(GL_UNPACK_SWAP_BYTES, 0);
+                    stop_glerror();
+                }
+            }
         }
     }
     stop_glerror();
@@ -1386,7 +1461,7 @@ void LLImageGL::updateClass()
     const U32 bindless_idx = (sFrameCount + 1u) & (BINDLESS_FREE_RING - 1u);
     if (!sBindlessFreeList[bindless_idx].empty())
     {
-        if (glMakeTextureHandleNonResidentARB)
+        if (!LLApp::isExiting() && glMakeTextureHandleNonResidentARB)
         {
             for (U64 handle : sBindlessFreeList[bindless_idx])
             {
@@ -1403,7 +1478,10 @@ void LLImageGL::updateClass()
     if (!sFreeList[idx].empty())
     {
         free_tex_images((GLsizei) sFreeList[idx].size(), sFreeList[idx].data());
-        glDeleteTextures((GLsizei)sFreeList[idx].size(), sFreeList[idx].data());
+        if (!LLApp::isExiting())
+        {
+            glDeleteTextures((GLsizei)sFreeList[idx].size(), sFreeList[idx].data());
+        }
         sFreeList[idx].resize(0);
     }
 }
@@ -2725,7 +2803,7 @@ bool LLImageGL::scaleDown(S32 desired_discard)
     S32 desired_width = getWidth(desired_discard);
     S32 desired_height = getHeight(desired_discard);
 
-    if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM)
+    if (mFormatInternal == GL_COMPRESSED_RGBA_BPTC_UNORM || mFormatInternal == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT)
     {
         if (mip <= 0 || mip >= mMipLevels || desired_width < 4 || desired_height < 4)
         {
@@ -2739,7 +2817,8 @@ bool LLImageGL::scaleDown(S32 desired_discard)
         }
         S32 dst_mips = 1;
         const LLGLuint old_tex = mTexName;
-        if (LLBC7Compressor::downscaleBC7(old_tex, new_tex, mMipLevels, mip, desired_width, desired_height, mHasMipMaps, dst_mips))
+        const LLGLenum comp_fmt = static_cast<LLGLenum>(mFormatInternal);
+        if (LLBC7Compressor::downscaleBC7(old_tex, new_tex, mMipLevels, mip, desired_width, desired_height, mHasMipMaps, dst_mips, comp_fmt))
         {
             if (mBindlessHandle != 0)
             {
@@ -2754,7 +2833,7 @@ bool LLImageGL::scaleDown(S32 desired_discard)
             mMipLevels = dst_mips;
             mTexOptionsDirty = true;
             gGL.getTexUnit(0)->bind(this, false, true);
-            alloc_tex_image(desired_width, desired_height, GL_COMPRESSED_RGBA_BPTC_UNORM, 1);
+            alloc_tex_image(desired_width, desired_height, comp_fmt, 1);
             gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
             mCurrentDiscardLevel = desired_discard;
             return true;

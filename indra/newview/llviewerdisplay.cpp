@@ -896,8 +896,109 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
     if (!gDisconnected && !LLApp::isExiting())
     {
+        struct FramePerfDiag
+        {
+            enum : U32 { kRing = 4, kStamps = 11 };
+            bool inited = false;
+            GLuint q[kRing][kStamps]{};
+            bool used[kRing]{};
+            U32 slot = 0;
+            U64 prevEndUs = 0;
+            U32 cpuSamples = 0;
+            U32 gpuSamples = 0;
+            F64 cMainLoop = 0, cHero = 0, cPreCull = 0, cCull = 0, cShadow = 0;
+            F64 cImpostor = 0, cImg = 0, cSort = 0, cPreZ = 0, cGBuf = 0, cDefLight = 0, cUI = 0, cSwap = 0, cTotal = 0;
+            F64 gHero = 0, gShadow = 0, gGap1 = 0, gPreZ = 0, gGBuf = 0, gDefLight = 0, gUI = 0, gActive = 0, gSpan = 0;
+
+            void ensureQueries()
+            {
+                if (inited || !glQueryCounter || !glGetQueryObjectui64v) return;
+                glGenQueries(kRing * kStamps, &q[0][0]);
+                for (U32 i = 0; i < kRing; ++i) used[i] = false;
+                inited = true;
+            }
+            inline void stamp(U32 idx)
+            {
+                if (inited) glQueryCounter(q[slot][idx], GL_TIMESTAMP);
+            }
+            void harvestOldest()
+            {
+                if (!inited) return;
+                const U32 old = (slot + 1) & (kRing - 1);
+                if (!used[old]) return;
+                GLuint avail = 0;
+                glGetQueryObjectuiv(q[old][kStamps - 1], GL_QUERY_RESULT_AVAILABLE, &avail);
+                if (!avail) return;
+                GLuint64 ts[kStamps]{};
+                for (U32 i = 0; i < kStamps; ++i)
+                {
+                    glGetQueryObjectui64v(q[old][i], GL_QUERY_RESULT, &ts[i]);
+                }
+                used[old] = false;
+                auto ms = [](GLuint64 a, GLuint64 b) -> F64 {
+                    return (b > a) ? static_cast<F64>(b - a) * 1e-6 : 0.0;
+                };
+                const F64 hero = ms(ts[0], ts[1]);
+                const F64 shad = ms(ts[2], ts[3]);
+                const F64 gap1 = ms(ts[3], ts[10]);
+                const F64 prez = ms(ts[10], ts[4]);
+                const F64 gbuf = ms(ts[4], ts[5]);
+                const F64 dflt = ms(ts[6], ts[7]);
+                const F64 ui   = ms(ts[8], ts[9]);
+                gHero += hero;
+                gShadow += shad;
+                gGap1 += gap1;
+                gPreZ += prez;
+                gGBuf += gbuf;
+                gDefLight += dflt;
+                gUI += ui;
+                gActive += (hero + shad + prez + gbuf + dflt + ui);
+                gSpan += ms(ts[0], ts[9]);
+                ++gpuSamples;
+            }
+            void maybeLog()
+            {
+                if (cpuSamples < 120) return;
+                const F64 invC = 1.0 / static_cast<F64>(cpuSamples);
+                const F64 fps = (cTotal > 0.0) ? (1000.0 * static_cast<F64>(cpuSamples) / cTotal) : 0.0;
+                LL_INFOS("PerfBreakdown")
+                    << llformat("CPU(ms avg/%u, %.1f FPS): Total=%.2f | MainLoop=%.2f Hero=%.2f PreCull=%.2f Cull=%.2f Shadow=%.2f Imp=%.2f Img=%.2f Sort=%.2f PreZ=%.2f GBuf=%.2f DefLight=%.2f UI=%.2f Swap=%.2f",
+                        cpuSamples, fps, cTotal * invC, cMainLoop * invC, cHero * invC, cPreCull * invC, cCull * invC,
+                        cShadow * invC, cImpostor * invC, cImg * invC, cSort * invC, cPreZ * invC, cGBuf * invC, cDefLight * invC,
+                        cUI * invC, cSwap * invC)
+                    << LL_ENDL;
+                if (gpuSamples > 0)
+                {
+                    const F64 invG = 1.0 / static_cast<F64>(gpuSamples);
+                    const F64 avgTotal = cTotal * invC;
+                    const F64 gpuPct = (avgTotal > 0.0) ? (100.0 * (gActive * invG) / avgTotal) : 0.0;
+                    LL_INFOS("PerfBreakdown")
+                        << llformat("GPU(ms avg/%u): Active=%.2f (%.1f%%) Span=%.2f | Hero=%.2f Shadow=%.2f Gap=%.2f PreZ=%.2f GBuf=%.2f DefLight+Alpha+Post=%.2f UI=%.2f",
+                            gpuSamples, gActive * invG, gpuPct, gSpan * invG, gHero * invG, gShadow * invG,
+                            gGap1 * invG, gPreZ * invG, gGBuf * invG, gDefLight * invG, gUI * invG)
+                        << LL_ENDL;
+                }
+                cpuSamples = gpuSamples = 0;
+                cMainLoop = cHero = cPreCull = cCull = cShadow = cImpostor = cImg = cSort = cPreZ = cGBuf = cDefLight = cUI = cSwap = cTotal = 0.0;
+                gHero = gShadow = gGap1 = gPreZ = gGBuf = gDefLight = gUI = gActive = gSpan = 0.0;
+            }
+        };
+        static FramePerfDiag sPerfDiag;
+        const bool perf_active = !for_snapshot && !gCubeSnapshot && !gRestoreGL && gFrameCount > 60;
+        if (perf_active)
+        {
+            sPerfDiag.ensureQueries();
+            sPerfDiag.harvestOldest();
+        }
+        auto nowUs = []() -> U64 { return static_cast<U64>(LLTimer::getTotalTime().value()); };
+        const U64 t_disp_start = perf_active ? nowUs() : 0ull;
+        const F64 ms_mainloop = (perf_active && sPerfDiag.prevEndUs > 0 && t_disp_start > sPerfDiag.prevEndUs)
+            ? static_cast<F64>(t_disp_start - sPerfDiag.prevEndUs) * 1e-3 : 0.0;
+
         // Render mirrors and associated hero probes before we render the rest of the scene.
         // This ensures the scene state in the hero probes are exactly the same as the rest of the scene before we render it.
+        if (perf_active) sPerfDiag.stamp(0);
+        const U64 t_hero0 = perf_active ? nowUs() : 0ull;
         if (gPipeline.RenderMirrors && !gSnapshot)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Update hero probes");
@@ -905,6 +1006,8 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
             gPipeline.mHeroProbeManager.update();
             gPipeline.mHeroProbeManager.renderProbes();
         }
+        if (perf_active) sPerfDiag.stamp(1);
+        const U64 t_hero1 = perf_active ? nowUs() : 0ull;
 
         LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("display - 1");
         LLAppViewer::instance()->pingMainloopTimeout("Display:Update");
@@ -974,7 +1077,9 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         static LLCullResult result;
         LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
         LLPipeline::sUnderWaterRender = LLViewerCamera::getInstance()->cameraUnderWater();
+        const U64 t_cull0 = perf_active ? nowUs() : 0ull;
         gPipeline.updateCull(*LLViewerCamera::getInstance(), result);
+        const U64 t_cull1 = perf_active ? nowUs() : 0ull;
         stop_glerror();
 
         LLGLState::checkStates();
@@ -994,6 +1099,120 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
             LLGLState::checkStates();
 
+            // Wave 2A: GPU Compute Pre-Skinning (1x per frame for all active MEGA_RIGGED avatar meshes).
+            // Eliminates 4-5x redundant vertex skinning across Shadow C0/C1/Spot, PreZ, GBuf, and AlphaPostW.
+            {
+                static LLCachedControl<bool> enable_preskin(gSavedSettings, "RenderComputePreSkinning", false);
+                if (enable_preskin && gGLManager.mHasRiggedSSBO && LLVertexBuffer::isRiggedPreSkinSupported())
+                {
+                    static std::vector<LLVertexBuffer::PreSkinTask> sPreSkinTasks;
+                    sPreSkinTasks.clear();
+                    U32 total_verts = 0u;
+                    static LLCachedControl<F32> max_av_load_dist(gSavedSettings, "RenderAvatarMaxLoadDistance", 0.f);
+                    const F32 max_d = max_av_load_dist();
+                    const F32 max_d_sq = max_d * max_d;
+                    const bool check_dist = (max_d > 0.f) && isAgentAvatarValid();
+                    const LLVector3 self_pos = check_dist ? gAgentAvatarp->getRenderPosition() : LLVector3::zero;
+
+                    for (LLCharacter* ch : LLCharacter::sInstances)
+                    {
+                        LLVOAvatar* av = static_cast<LLVOAvatar*>(ch);
+                        if (!av || av->isDead() || !av->isVisible() || !av->isFullyLoaded())
+                        {
+                            continue;
+                        }
+                        if (check_dist && !av->isSelf() && !av->isControlAvatar())
+                        {
+                            if (dist_vec_squared(av->getRenderPosition(), self_pos) > max_d_sq)
+                            {
+                                continue;
+                            }
+                        }
+                        av->refreshFlatAttachmentBridges();
+                        for (const auto& bridge_drawable : av->mFlatAttachmentBridges)
+                        {
+                            LLSpatialBridge* bridge = static_cast<LLSpatialBridge*>(bridge_drawable.get());
+                            if (!bridge || bridge->isDead() || !bridge->mOctree)
+                            {
+                                continue;
+                            }
+                            using BridgeOctreeNode = std::remove_pointer_t<decltype(bridge->mOctree)>;
+                            const BridgeOctreeNode* stack[64];
+                            int sp = 0;
+                            stack[sp++] = bridge->mOctree;
+                            while (sp > 0)
+                            {
+                                const BridgeOctreeNode* node = stack[--sp];
+                                LLSpatialGroup* grp = static_cast<LLSpatialGroup*>(node->getListener(0));
+                                if (grp && !grp->isDead())
+                                {
+                                    for (const auto& kv : grp->mDrawMap)
+                                    {
+                                        for (const LLPointer<LLDrawInfo>& info_ptr : kv.second)
+                                        {
+                                            LLDrawInfo* info = info_ptr.get();
+                                            if (!info || !info->mVertexBuffer || !info->mSkinInfo || info->mModelMatrix != nullptr)
+                                            {
+                                                continue;
+                                            }
+                                            LLVertexBuffer* vb = info->mVertexBuffer.get();
+                                            if (!vb->isRiggedMegaArena() || vb->isPreSkinnedThisFrame(gFrameCount))
+                                            {
+                                                continue;
+                                            }
+                                            const U32 nverts = static_cast<U32>(vb->getNumVerts());
+                                            if (nverts == 0u)
+                                            {
+                                                continue;
+                                            }
+                                            const LLVOAvatar::MatrixPaletteCache& mpc = av->updateSkinInfoMatrixPalette(info->mSkinInfo);
+                                            if (mpc.mJointCount == 0 || mpc.mUboOffset == 0xFFFFFFFFu)
+                                            {
+                                                continue;
+                                            }
+                                            if (vb->isMapped())
+                                            {
+                                                vb->unmapBuffer();
+                                            }
+                                            vb->setPreSkinnedFrame(gFrameCount);
+                                            sPreSkinTasks.push_back({
+                                                static_cast<U32>(vb->getMegaBaseVertex()),
+                                                nverts,
+                                                LLVOAvatar::getBoneBaseInstance(mpc),
+                                                total_verts
+                                            });
+                                            total_verts += nverts;
+                                        }
+                                    }
+                                }
+                                const S32 child_count = node->getChildCount();
+                                for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
+                                {
+                                    stack[sp++] = node->getChild(ci);
+                                }
+                            }
+                        }
+                    }
+
+                    if (!sPreSkinTasks.empty() && total_verts > 0u)
+                    {
+                        LLVOAvatar::bindBoneSSBO();
+                        LLVertexBuffer::dispatchRiggedPreSkinning(
+                            sPreSkinTasks.data(), static_cast<U32>(sPreSkinTasks.size()), total_verts);
+                    }
+                    else
+                    {
+                        LLVertexBuffer::setRiggedPreSkinActive(false);
+                    }
+                }
+                else
+                {
+                    LLVertexBuffer::setRiggedPreSkinActive(false);
+                }
+            }
+
+            const U64 t_shad0 = perf_active ? nowUs() : 0ull;
+            if (perf_active) sPerfDiag.stamp(2);
             if (!for_snapshot)
             {
                 if (gFrameCount > 1 && !for_snapshot)
@@ -1001,6 +1220,11 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                   //try to generate a shadow before the first frame is through
                     gPipeline.generateSunShadow(*LLViewerCamera::getInstance());
                 }
+            }
+            if (perf_active) sPerfDiag.stamp(3);
+            const U64 t_shad1 = perf_active ? nowUs() : 0ull;
+            if (!for_snapshot)
+            {
 
                 LLVertexBuffer::unbind();
 
@@ -1022,6 +1246,12 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 
                 LLGLState::checkStates();
             }
+            const U64 t_imp1 = perf_active ? nowUs() : 0ull;
+            if (perf_active)
+            {
+                sPerfDiag.cShadow   += static_cast<F64>(t_shad1 - t_shad0) * 1e-3;
+                sPerfDiag.cImpostor += static_cast<F64>(t_imp1 - t_shad1) * 1e-3;
+            }
             LLRenderTarget::ensureBackbufferBound();
             glClear(GL_DEPTH_BUFFER_BIT);
         }
@@ -1034,6 +1264,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         //
         // Doing this here gives hardware occlusion queries extra time to complete
         LLAppViewer::instance()->pingMainloopTimeout("Display:UpdateImages");
+        const U64 t_img0 = perf_active ? nowUs() : 0ull;
 
         {
             LL_PROFILE_ZONE_NAMED("Update Images");
@@ -1087,6 +1318,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         // Also creates special lists for outlines and selected face rendering.
         //
         LLAppViewer::instance()->pingMainloopTimeout("Display:StateSort");
+        const U64 t_sort0 = perf_active ? nowUs() : 0ull;
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("display - 4")
             LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
@@ -1104,6 +1336,7 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
                 stop_glerror();
             }
         }
+        const U64 t_sort1 = perf_active ? nowUs() : 0ull;
 
         LLSceneMonitor::getInstance()->fetchQueryResult();
 
@@ -1199,30 +1432,71 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("display - 5")
             LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
 
+            static LLCachedControl<bool> render_mega_depth_prepass(gSavedSettings, "RenderMegaDepthPrePass", true);
             static LLCachedControl<bool> render_depth_pre_pass(gSavedSettings, "RenderDepthPrePass", false);
-            if (render_depth_pre_pass)
+            bool ran_depth_prepass = false;
+            if (perf_active) sPerfDiag.stamp(10);
+            const U64 t_prez0 = perf_active ? nowUs() : 0ull;
+            auto* simple_pool = static_cast<LLRenderPass*>(gPipeline.getPool(LLDrawPool::POOL_SIMPLE));
+            if (!gUseWireframe && (render_mega_depth_prepass || render_depth_pre_pass) && simple_pool)
             {
+                LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Mega Depth Pre-Pass");
+                LLGLEnable prepass_cull(GL_CULL_FACE);
+                LLGLDepthTest prepass_depth(GL_TRUE, GL_TRUE, GL_LESS);
                 gGL.setColorMask(false, false);
+                gGLLastMatrix = NULL;
+                gGL.matrixMode(LLRender::MM_MODELVIEW);
+                gGL.loadMatrix(gGLModelView);
 
-                constexpr U32 types[] = {
+                static constexpr U32 sStaticOpaquePrePassTypes[] = {
                     LLRenderPass::PASS_SIMPLE,
                     LLRenderPass::PASS_FULLBRIGHT,
-                    LLRenderPass::PASS_SHINY
+                    LLRenderPass::PASS_SHINY,
+                    LLRenderPass::PASS_FULLBRIGHT_SHINY,
+                    LLRenderPass::PASS_BUMP,
+                    LLRenderPass::PASS_MATERIAL,
+                    LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE,
+                    LLRenderPass::PASS_SPECMAP,
+                    LLRenderPass::PASS_SPECMAP_EMISSIVE,
+                    LLRenderPass::PASS_NORMMAP,
+                    LLRenderPass::PASS_NORMMAP_EMISSIVE,
+                    LLRenderPass::PASS_NORMSPEC,
+                    LLRenderPass::PASS_NORMSPEC_EMISSIVE
                 };
 
-                U32 num_types = LL_ARRAY_SIZE(types);
                 gOcclusionProgram.bind();
-                for (U32 i = 0; i < num_types; i++)
+                simple_pool->pushUntexturedBatchesMulti(
+                    sStaticOpaquePrePassTypes, LL_ARRAY_SIZE(sStaticOpaquePrePassTypes), false);
+                simple_pool->pushUntexturedGLTFBatches(LLRenderPass::PASS_GLTF_PBR);
+
+                if (gOcclusionProgram.mRiggedVariant && LLVertexBuffer::isRiggedPreSkinActive())
                 {
-                    gPipeline.renderObjects(types[i], LLVertexBuffer::MAP_VERTEX, false);
+                    gOcclusionProgram.bind(true);
+                    // pushUntexturedBatchesMulti(..., rigged=true) internally adds +1 to map each base PASS_* to PASS_*_RIGGED.
+                    simple_pool->pushUntexturedBatchesMulti(
+                        sStaticOpaquePrePassTypes, LL_ARRAY_SIZE(sStaticOpaquePrePassTypes), true);
+                    simple_pool->pushUntexturedRiggedGLTFBatches(LLRenderPass::PASS_GLTF_PBR_RIGGED);
                 }
 
                 gOcclusionProgram.unbind();
-
+                LLVertexBuffer::unbind();
+                gGLLastMatrix = NULL;
+                gGL.loadMatrix(gGLModelView);
+                ran_depth_prepass = true;
             }
+            const U64 t_prez1 = perf_active ? nowUs() : 0ull;
+            if (perf_active) sPerfDiag.cPreZ += static_cast<F64>(t_prez1 - t_prez0) * 1e-3;
 
             gGL.setColorMask(true, true);
-            gPipeline.renderGeomDeferred(*LLViewerCamera::getInstance(), true);
+            if (perf_active) sPerfDiag.stamp(4);
+            const U64 t_gbuf0 = perf_active ? nowUs() : 0ull;
+            {
+                LLGLDepthTest gbuf_depth(GL_TRUE, GL_TRUE, ran_depth_prepass ? GL_LEQUAL : GL_LESS);
+                gPipeline.renderGeomDeferred(*LLViewerCamera::getInstance(), true);
+            }
+            const U64 t_gbuf1 = perf_active ? nowUs() : 0ull;
+            if (perf_active) sPerfDiag.stamp(5);
+            if (perf_active) sPerfDiag.cGBuf += static_cast<F64>(t_gbuf1 - t_gbuf0) * 1e-3;
         }
 
         {
@@ -1242,10 +1516,14 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         LLRenderTarget &rt = (gPipeline.sRenderDeferred ? gPipeline.mRT->deferredScreen : gPipeline.mRT->screen);
         rt.flush();
 
+        if (perf_active) sPerfDiag.stamp(6);
+        const U64 t_dflt0 = perf_active ? nowUs() : 0ull;
         if (LLPipeline::sRenderDeferred)
         {
             gPipeline.renderDeferredLighting();
         }
+        const U64 t_dflt1 = perf_active ? nowUs() : 0ull;
+        if (perf_active) sPerfDiag.stamp(7);
 
         LLPipeline::sUnderWaterRender = false;
 
@@ -1255,10 +1533,38 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
         }
 
         LLAppViewer::instance()->pingMainloopTimeout("Display:RenderUI");
+        if (perf_active) sPerfDiag.stamp(8);
+        const U64 t_ui0 = perf_active ? nowUs() : 0ull;
+        U64 t_ui1 = t_ui0;
+        U64 t_swap1 = t_ui0;
         if (!for_snapshot)
         {
             render_ui();
+            if (perf_active) sPerfDiag.stamp(9);
+            t_ui1 = perf_active ? nowUs() : 0ull;
             swap();
+            t_swap1 = perf_active ? nowUs() : 0ull;
+        }
+        if (perf_active)
+        {
+            sPerfDiag.used[sPerfDiag.slot] = true;
+            sPerfDiag.slot = (sPerfDiag.slot + 1) & (FramePerfDiag::kRing - 1);
+            if (sPerfDiag.prevEndUs > 0 && t_swap1 > sPerfDiag.prevEndUs)
+            {
+                sPerfDiag.cMainLoop += ms_mainloop;
+                sPerfDiag.cHero     += static_cast<F64>(t_hero1 - t_hero0) * 1e-3;
+                sPerfDiag.cPreCull  += static_cast<F64>(t_cull0 - t_hero1) * 1e-3;
+                sPerfDiag.cCull     += static_cast<F64>(t_cull1 - t_cull0) * 1e-3;
+                sPerfDiag.cImg      += static_cast<F64>(t_sort0 - t_img0) * 1e-3;
+                sPerfDiag.cSort     += static_cast<F64>(t_sort1 - t_sort0) * 1e-3;
+                sPerfDiag.cDefLight += static_cast<F64>(t_dflt1 - t_dflt0) * 1e-3;
+                sPerfDiag.cUI       += static_cast<F64>(t_ui1 - t_ui0) * 1e-3;
+                sPerfDiag.cSwap     += static_cast<F64>(t_swap1 - t_ui1) * 1e-3;
+                sPerfDiag.cTotal    += static_cast<F64>(t_swap1 - sPerfDiag.prevEndUs) * 1e-3;
+                ++sPerfDiag.cpuSamples;
+                sPerfDiag.maybeLog();
+            }
+            sPerfDiag.prevEndUs = t_swap1;
         }
 
 

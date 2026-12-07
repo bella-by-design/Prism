@@ -192,14 +192,38 @@ protected:
 public:
     LLVertexBuffer(U32 typemask);
 
-    // Shared Rigged Mega-VBO / Mega-IBO Arena (AZDO single-bind drawing with baseVertex)
-    void    enableMegaArena()               { mWantMegaArena = true; }
-    bool    isMegaArena() const             { return mUseMegaArena; }
+    // Shared Rigged & Static Mega-VBO / Mega-IBO Arenas (AZDO single-bind drawing with baseVertex)
+    enum eMegaArenaKind : U8
+    {
+        MEGA_NONE = 0,
+        MEGA_RIGGED = 1,
+        MEGA_STATIC = 2
+    };
+    void    enableMegaArena(eMegaArenaKind kind = MEGA_RIGGED) { mWantMegaArenaKind = kind; }
+    bool    isMegaArena() const             { return mMegaArenaKind != MEGA_NONE; }
+    bool    isRiggedMegaArena() const       { return mMegaArenaKind == MEGA_RIGGED; }
+    bool    isStaticMegaArena() const       { return mMegaArenaKind == MEGA_STATIC; }
+    eMegaArenaKind getMegaArenaKind() const { return mMegaArenaKind; }
     bool    isMapped() const                { return mMapped; }
     S32     getMegaBaseVertex() const       { return mMegaBaseVertex; }
     U32     getMegaFirstIndex() const       { return mMegaFirstIndex; }
     static bool isMegaArenaActive();
-    static void bindMegaArenaForDraw(U32 data_mask);
+    static bool isStaticMegaArenaActive();
+    static bool isRiggedPreSkinSupported();
+    static bool isRiggedPreSkinActive();
+    static void setRiggedPreSkinActive(bool active);
+    struct PreSkinTask
+    {
+        U32 baseVertex;
+        U32 vertCount;
+        U32 boneBaseInstance;
+        U32 vertOffset;
+    };
+    static bool dispatchRiggedPreSkinning(const PreSkinTask* tasks, U32 num_tasks, U32 total_verts);
+    void    setPreSkinnedFrame(U32 frame)   { mPreSkinnedFrame = frame; }
+    bool    isPreSkinnedThisFrame(U32 frame) const { return mPreSkinnedFrame == frame; }
+    static void getMegaArenaStats(eMegaArenaKind kind, U32& usedVerts, U32& capVerts, U32& usedIndices, U32& capIndices, U64& failVerts, U64& failIndices);
+    static void bindMegaArenaForDraw(U32 data_mask, eMegaArenaKind kind = MEGA_RIGGED);
     static void tickMegaArena(U32 frame_count);
     static void cleanupMegaArena();
     struct DrawElementsIndirectCommand
@@ -381,11 +405,12 @@ private:
     void buildVAO();
     void destroyVAO();
 
-    // Shared Rigged Mega-VBO / Mega-IBO Arena sub-allocation
-    bool mWantMegaArena = false;
-    bool mUseMegaArena = false;
+    // Shared Rigged & Static Mega-VBO / Mega-IBO Arena sub-allocation
+    eMegaArenaKind mWantMegaArenaKind = MEGA_NONE;
+    eMegaArenaKind mMegaArenaKind = MEGA_NONE;
     S32  mMegaBaseVertex = 0;
     U32  mMegaFirstIndex = 0;
+    U32  mPreSkinnedFrame = 0;
 
 public:
 

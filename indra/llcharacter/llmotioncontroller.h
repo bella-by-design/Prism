@@ -33,6 +33,7 @@
 #include <string>
 #include <map>
 #include <deque>
+#include <vector>
 
 #include "llmotion.h"
 #include "llpose.h"
@@ -239,6 +240,8 @@ protected:
     F32                 mPreEvalCurTime = 0.f;
     F32                 mPreEvalNextAnimTime = 0.f;
     bool                mHasDeferredBlend = false;
+    bool                mDeferPoseAdd = false;
+    std::vector<LLMotion*> mDeferredBlendMotions;
 private:
     U32                 mLastCountAfterPurge; //for logging and debugging purposes
 };

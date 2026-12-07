@@ -794,6 +794,86 @@ std::set<U32> LLOcclusionCullingGroup::sPendingQueries;
 
 static std::queue<GLuint> sFreeQueries;
 
+namespace
+{
+    constexpr U32 kQboSlotCount = 16384u; // 64 KB persistent coherent query result ring
+    constexpr GLsizeiptr kQboBytes = static_cast<GLsizeiptr>(kQboSlotCount * sizeof(U32));
+    GLuint sQboBuffer = 0;
+    volatile U32* sQboMapped = nullptr;
+    U32 sQboCursor = 0;
+    U32 sQboLastBarrierFrame = 0xFFFFFFFFu;
+    bool sQboFailed = false;
+
+    bool ensureQueryBuffer()
+    {
+        if (sQboMapped != nullptr)
+        {
+            return true;
+        }
+        if (sQboFailed)
+        {
+            return false;
+        }
+        if (!gGLManager.mInited
+            || gGLManager.mIsApple
+            || gGLManager.mGLVersion < 4.49f
+            || !gGLManager.mGLExtensions.contains("GL_ARB_query_buffer_object")
+            || !glGetQueryBufferObjectuiv
+            || !glBufferStorage
+            || !glMapBufferRange)
+        {
+            sQboFailed = true;
+            return false;
+        }
+
+        glGenBuffers(1, &sQboBuffer);
+        if (!sQboBuffer)
+        {
+            sQboFailed = true;
+            return false;
+        }
+        glBindBuffer(GL_QUERY_BUFFER, sQboBuffer);
+        const GLbitfield flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+        glBufferStorage(GL_QUERY_BUFFER, kQboBytes, nullptr, flags);
+        void* ptr = glMapBufferRange(GL_QUERY_BUFFER, 0, kQboBytes, flags);
+        glBindBuffer(GL_QUERY_BUFFER, 0);
+        if (!ptr)
+        {
+            glDeleteBuffers(1, &sQboBuffer);
+            sQboBuffer = 0;
+            sQboFailed = true;
+            return false;
+        }
+        memset(ptr, 0xFF, static_cast<size_t>(kQboBytes));
+        sQboMapped = static_cast<volatile U32*>(ptr);
+        sQboCursor = 0;
+        LL_INFOS("RenderInit") << "Initialized async GL_QUERY_BUFFER occlusion ring (" << kQboSlotCount << " slots)" << LL_ENDL;
+        return true;
+    }
+}
+
+void LLOcclusionCullingGroup::cleanupQueryBuffer()
+{
+    if (sQboBuffer != 0)
+    {
+        if (sQboMapped != nullptr && gGLManager.mInited)
+        {
+            glBindBuffer(GL_QUERY_BUFFER, sQboBuffer);
+            glUnmapBuffer(GL_QUERY_BUFFER);
+            glBindBuffer(GL_QUERY_BUFFER, 0);
+        }
+        if (gGLManager.mInited)
+        {
+            glDeleteBuffers(1, &sQboBuffer);
+        }
+        sQboBuffer = 0;
+    }
+    sQboMapped = nullptr;
+    sQboCursor = 0;
+    sQboLastBarrierFrame = 0xFFFFFFFFu;
+    sQboFailed = false;
+}
+
 #define QUERY_POOL_SIZE 1024
 
 U32 LLOcclusionCullingGroup::getNewOcclusionQueryObjectName()
@@ -875,6 +955,7 @@ LLOcclusionCullingGroup::LLOcclusionCullingGroup(OctreeNode* node, LLViewerOctre
     {
         mOcclusionQuery[i] = 0;
         mOcclusionCheckCount[i] = 0;
+        mOcclusionQboSlot[i] = 0xFFFFFFFFu;
         mOcclusionIssued[i] = 0;
         mOcclusionState[i] = parent ? SG_STATE_INHERIT_MASK & parent->mOcclusionState[i] : 0;
         mVisible[i] = 0;
@@ -946,6 +1027,7 @@ void LLOcclusionCullingGroup::setOcclusionState(U32 state, S32 mode /* = STATE_M
         {
             releaseOcclusionQueryObjectName(mOcclusionQuery[LLViewerCamera::sCurCameraID]);
             mOcclusionQuery[LLViewerCamera::sCurCameraID] = 0;
+            mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = 0xFFFFFFFFu;
         }
         break;
 
@@ -1122,6 +1204,7 @@ void LLOcclusionCullingGroup::checkOcclusion()
         {   // delete the query to avoid holding onto hundreds of pending queries
             releaseOcclusionQueryObjectName(mOcclusionQuery[LLViewerCamera::sCurCameraID]);
             mOcclusionQuery[LLViewerCamera::sCurCameraID] = 0;
+            mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = 0xFFFFFFFFu;
             // mark non-occluded
             clearOcclusionState(LLOcclusionCullingGroup::OCCLUDED, LLOcclusionCullingGroup::STATE_MODE_DIFF);
             clearOcclusionState(QUERY_PENDING | DISCARD_QUERY);
@@ -1131,12 +1214,24 @@ void LLOcclusionCullingGroup::checkOcclusion()
             U32& check_count = mOcclusionCheckCount[LLViewerCamera::sCurCameraID];
             if (check_count < 2)
             {
-                // Give the GPU 2 frames of pipeline latency before first glGetQueryObjectuiv poll
+                // Give the GPU 2 frames of pipeline latency before first poll
                 ++check_count;
                 return;
             }
             const GLuint qid = mOcclusionQuery[LLViewerCamera::sCurCameraID];
+            const U32 qbo_slot = mOcclusionQboSlot[LLViewerCamera::sCurCameraID];
             GLuint query_result = 0xFFFFFFFFu;
+            if (qbo_slot != 0xFFFFFFFFu && sQboMapped != nullptr)
+            {
+                if (sQboLastBarrierFrame != gFrameCount && glMemoryBarrier)
+                {
+                    glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+                    sQboLastBarrierFrame = gFrameCount;
+                }
+                query_result = sQboMapped[qbo_slot];
+                ++check_count;
+            }
+            else
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("co - query no_wait");
                 glGetQueryObjectuiv(qid, GL_QUERY_RESULT_NO_WAIT, &query_result);
@@ -1148,6 +1243,7 @@ void LLOcclusionCullingGroup::checkOcclusion()
             if (query_result != 0xFFFFFFFFu)
             {
                 mOcclusionCheckCount[LLViewerCamera::sCurCameraID] = 0;
+                mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = 0xFFFFFFFFu;
 #if LL_TRACK_PENDING_OCCLUSION_QUERIES
                 sPendingQueries.erase(qid);
 #endif
@@ -1166,6 +1262,7 @@ void LLOcclusionCullingGroup::checkOcclusion()
             {
                 // Avoid blocking GPU pipeline stall; conservatively treat as visible until next query
                 mOcclusionCheckCount[LLViewerCamera::sCurCameraID] = 0;
+                mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = 0xFFFFFFFFu;
 #if LL_TRACK_PENDING_OCCLUSION_QUERIES
                 sPendingQueries.erase(qid);
 #endif
@@ -1338,6 +1435,22 @@ void LLOcclusionCullingGroup::doOcclusion(LLCamera* camera, const LLVector4a* sh
                         {
                             LL_PROFILE_ZONE_NAMED_CATEGORY_OCTREE("glEndQuery");
                             glEndQuery(mode);
+                            static LLCachedControl<bool> use_qbo(gSavedSettings, "RenderUseQueryBufferObject", true);
+                            if (use_qbo && ensureQueryBuffer())
+                            {
+                                const U32 slot = sQboCursor++ & (kQboSlotCount - 1u);
+                                sQboMapped[slot] = 0xFFFFFFFFu;
+                                glGetQueryBufferObjectuiv(
+                                    mOcclusionQuery[LLViewerCamera::sCurCameraID],
+                                    sQboBuffer,
+                                    GL_QUERY_RESULT,
+                                    static_cast<GLintptr>(slot * sizeof(U32)));
+                                mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = slot;
+                            }
+                            else
+                            {
+                                mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = 0xFFFFFFFFu;
+                            }
                         }
                     }
                 }

@@ -2368,6 +2368,8 @@ void LLGLManager::initExtensions()
         && glGetTextureHandleARB != nullptr
         && glMakeTextureHandleResidentARB != nullptr
         && glMakeTextureHandleNonResidentARB != nullptr;
+    mHasShaderBallot = !mIsApple
+        && mGLExtensions.contains("GL_ARB_shader_ballot");
     mHasRiggedSSBO = !mIsApple
         && mGLVersion >= 4.29f
         && glBindBufferBase != nullptr

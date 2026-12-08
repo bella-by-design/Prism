@@ -473,7 +473,9 @@ bool LLBC7Compressor::compress2D(
         return false;
     }
 
-    const bool use_bc1 = (src_format == GL_RGB && sBC1Program != 0 && sHasS3TC);
+    // Always use BC7 Mode 6 (8-bit endpoints) rather than 5-6-5 BC1 so 3-channel normal/specular maps
+    // and smooth gradients never suffer DXT1 quantization or specular shimmering.
+    const bool use_bc1 = false;
     const LLGLenum dst_internal_fmt = use_bc1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : GL_COMPRESSED_RGBA_BPTC_UNORM;
     const GLenum scratch_fmt = use_bc1 ? GL_RG32UI : GL_RGBA32UI;
     const S32 bytes_per_block = use_bc1 ? 8 : 16;

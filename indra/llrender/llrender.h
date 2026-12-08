@@ -59,7 +59,7 @@ class LLVertexBufferData;
 #define LL_MATRIX_STACK_DEPTH 32
 
 constexpr U32 LL_NUM_TEXTURE_LAYERS = 32;
-constexpr U32 LL_NUM_LIGHT_UNITS = 8;
+constexpr U32 LL_NUM_LIGHT_UNITS = 18;
 
 class LLTexUnit
 {

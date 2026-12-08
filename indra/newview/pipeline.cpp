@@ -448,7 +448,7 @@ LLPipeline::LLPipeline() :
     mTrueNoiseMap = 0;
     mLightFunc = 0;
 
-    for(U32 i = 0; i < 8; i++)
+    for(U32 i = 0; i < LL_NUM_LIGHT_UNITS; i++)
     {
         mHWLightColors[i] = LLColor4::black;
     }
@@ -5282,8 +5282,41 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
                 gGLLastMatrix = NULL;
                 gGL.loadMatrix(gGLModelView);
 
+                // Only static opaque pools rendered in the Mega Depth Pre-Pass need GL_LEQUAL;
+                // alpha-masked, rigged (without compute pre-skin), terrain, and avatar pools use GL_LESS
+                // to match stock Firestorm and prevent coplanar hair/card Z-fighting at medium distance.
+                const bool prepassed_pool =
+                    (cur_type == LLDrawPool::POOL_SIMPLE
+                     || cur_type == LLDrawPool::POOL_FULLBRIGHT
+                     || cur_type == LLDrawPool::POOL_BUMP
+                     || cur_type == LLDrawPool::POOL_MATERIALS
+                     || cur_type == LLDrawPool::POOL_GLTF_PBR);
+
                 for( S32 i = 0; i < poolp->getNumDeferredPasses(); i++ )
                 {
+                    bool force_less = !prepassed_pool;
+                    if (cur_type == LLDrawPool::POOL_MATERIALS)
+                    {
+                        const S32 lp = (i >= 12) ? (i - 12) : i;
+                        const bool is_mask_pass = (lp == 1 || lp == 4 || lp == 7 || lp == 10);
+                        const bool is_unpreskinned_rig = (i >= 12 && !LLVertexBuffer::isRiggedPreSkinActive());
+                        force_less = is_mask_pass || is_unpreskinned_rig;
+                    }
+                    else if (prepassed_pool && !LLVertexBuffer::isRiggedPreSkinActive())
+                    {
+                        // Rigged pass in POOL_SIMPLE / POOL_FULLBRIGHT / POOL_BUMP / POOL_GLTF_PBR (odd pass index)
+                        if (cur_type == LLDrawPool::POOL_GLTF_PBR && i >= 1)
+                        {
+                            force_less = true;
+                        }
+                    }
+
+                    std::optional<LLGLDepthTest> pass_depth;
+                    if (force_less)
+                    {
+                        pass_depth.emplace(GL_TRUE, GL_TRUE, GL_LESS);
+                    }
+
                     LLVertexBuffer::unbind();
                     poolp->beginDeferredPass(i);
                     for (iter2 = iter1; iter2 != mPools.end(); iter2++)
@@ -7426,14 +7459,70 @@ void LLPipeline::setupHWLights()
 
     S32 cur_light = 2;
 
-    // Nearby lights = LIGHT 2-7
+    // Nearby lights = LIGHT 2..(LL_NUM_LIGHT_UNITS-1)
 
     mLightMovingMask = 0;
 
     static LLCachedControl<S32> local_light_count(gSavedSettings, "RenderLocalLightCount", 256);
 
-    if (local_light_count >= 1)
+    if (local_light_count >= 1 && !mNearbyLights.empty())
     {
+        const S32 max_hw_lights = llmin(static_cast<S32>(LL_NUM_LIGHT_UNITS) - 2, static_cast<S32>(local_light_count));
+
+        LLViewerCamera* cam = (!gCubeSnapshot && !sReflectionRender && LLViewerCamera::instanceExists())
+            ? LLViewerCamera::getInstance()
+            : nullptr;
+
+        LLVector3 cam_pos;
+        LLVector3 focus_pos;
+        LLVector3 mid_pos;
+        if (cam)
+        {
+            cam_pos = cam->getOrigin();
+            if (gAgent.getRegion() != nullptr && !gAgentCamera.cameraMouselook())
+            {
+                focus_pos = gAgent.getPosAgentFromGlobal(gAgentCamera.getFocusGlobal());
+            }
+            else
+            {
+                focus_pos = cam_pos + cam->getAtAxis() * 3.0f;
+            }
+            LLVector3 cam_to_focus = focus_pos - cam_pos;
+            F32 focus_dist = cam_to_focus.length();
+            mid_pos = (focus_dist > 0.001f)
+                ? (cam_pos + cam_to_focus * (llmin(focus_dist * 0.5f, 4.0f) / focus_dist))
+                : cam_pos;
+        }
+        else
+        {
+            const glm::mat4& mv = gGL.getModelviewMatrix();
+            const glm::vec3 t(mv[3]);
+            cam_pos.set(
+                -glm::dot(glm::vec3(mv[0]), t),
+                -glm::dot(glm::vec3(mv[1]), t),
+                -glm::dot(glm::vec3(mv[2]), t));
+            focus_pos = cam_pos;
+            mid_pos = cam_pos;
+        }
+
+        struct HWLightCandidate
+        {
+            LLDrawable* drawable;
+            LLVOVolume* light;
+            LLColor4    color;
+            LLVector3   pos;
+            F32         adjusted_radius;
+            F32         primary_score;
+            F32         secondary_score;
+            LLUUID      id;
+        };
+
+        static std::vector<HWLightCandidate> sHWLightCandidates;
+        sHWLightCandidates.clear();
+        sHWLightCandidates.reserve(mNearbyLights.size());
+
+        const F32 radius_scale = sRenderDeferred ? 1.5f : 1.0f;
+
         for (light_set_t::iterator iter = mNearbyLights.begin();
              iter != mNearbyLights.end(); ++iter)
         {
@@ -7444,21 +7533,13 @@ void LLPipeline::setupHWLights()
                 continue;
             }
 
-            if (light->isAttachment())
+            if (light->isAttachment() && !sRenderAttachedLights)
             {
-                if (!sRenderAttachedLights)
-                {
-                    continue;
-                }
-            }
-
-            if (drawable->isState(LLDrawable::ACTIVE))
-            {
-                mLightMovingMask |= (1<<cur_light);
+                continue;
             }
 
             //send linear light color to shader
-            LLColor4  light_color = light->getLightLinearColor() * light_scale;
+            LLColor4 light_color = light->getLightLinearColor() * light_scale;
             light_color.mV[3] = 0.0f;
 
             F32 fade = iter->fade;
@@ -7475,7 +7556,7 @@ void LLPipeline::setupHWLights()
                     fade = 1.f + fade / LIGHT_FADE_TIME;
                     ((Light*) (&(*iter)))->fade -= fade_step;
                 }
-                fade = llclamp(fade,0.f,1.f);
+                fade = llclamp(fade, 0.f, 1.f);
                 light_color *= fade;
             }
 
@@ -7484,23 +7565,104 @@ void LLPipeline::setupHWLights()
                 continue;
             }
 
-            LLVector3 light_pos(light->getRenderPosition());
-            LLVector4 light_pos_gl(light_pos, 1.0f);
-
-            F32 adjusted_radius = light->getLightRadius() * (sRenderDeferred ? 1.5f : 1.0f);
+            const F32 adjusted_radius = light->getLightRadius() * radius_scale;
             if (adjusted_radius <= 0.001f)
             {
                 continue;
             }
 
-            F32 x = (3.f * (1.f + (light->getLightFalloff() * 2.0f)));  // why this magic?  probably trying to match a historic behavior.
-            F32 linatten = x / adjusted_radius;                         // % of brightness at radius
+            const LLVector3 light_pos(light->getRenderPosition());
 
-            mHWLightColors[cur_light] = light_color;
+            if (cam)
+            {
+                LLVector4a center;
+                center.load3(light_pos.mV);
+                LLVector4a sa;
+                sa.splat(adjusted_radius);
+                if (cam->AABBInFrustumNoFarClip(center, sa) == 0)
+                {
+                    continue;
+                }
+            }
+
+            const F32 luma = 0.2126f * light_color.mV[0] + 0.7152f * light_color.mV[1] + 0.0722f * light_color.mV[2];
+            const F32 fa = light->getLightFalloff(DEFERRED_LIGHT_FALLOFF) + 1.f;
+            const F32 inv_r = 1.f / adjusted_radius;
+            const F32 inv_fa = 1.f / llmax(fa, 0.001f);
+            const F32 r_sq = adjusted_radius * adjusted_radius;
+
+            auto point_contrib = [&](const LLVector3& p) -> F32 {
+                const F32 d_sq = dist_vec_squared(light_pos, p);
+                if (d_sq >= r_sq)
+                {
+                    return 0.f;
+                }
+                const F32 norm_d = sqrtf(d_sq) * inv_r;
+                const F32 atten = llclamp((1.f - norm_d) * inv_fa, 0.f, 1.f);
+                return (atten * atten) * luma;
+            };
+
+            F32 primary = point_contrib(focus_pos) * 4.f
+                + point_contrib(mid_pos) * 2.f
+                + point_contrib(cam_pos);
+            if (light->isSelected())
+            {
+                primary += 1000.f;
+            }
+            if (drawable->isState(LLDrawable::ACTIVE))
+            {
+                primary *= 1.1f;
+            }
+
+            const F32 d_focus = dist_vec(light_pos, focus_pos);
+            const F32 secondary = luma * adjusted_radius / (llmax(d_focus - adjusted_radius, 0.f) + 1.f);
+
+            sHWLightCandidates.push_back({ drawable, light, light_color, light_pos, adjusted_radius, primary, secondary, light->getID() });
+        }
+
+        const size_t emit_count = llmin(sHWLightCandidates.size(), static_cast<size_t>(max_hw_lights));
+        auto cmp_candidates = [](const HWLightCandidate& a, const HWLightCandidate& b) -> bool {
+            if (a.primary_score != b.primary_score)
+            {
+                return a.primary_score > b.primary_score;
+            }
+            if (a.secondary_score != b.secondary_score)
+            {
+                return a.secondary_score > b.secondary_score;
+            }
+            return a.id < b.id;
+        };
+
+        if (sHWLightCandidates.size() > emit_count)
+        {
+            std::partial_sort(sHWLightCandidates.begin(), sHWLightCandidates.begin() + emit_count, sHWLightCandidates.end(), cmp_candidates);
+        }
+        else if (emit_count > 1)
+        {
+            std::sort(sHWLightCandidates.begin(), sHWLightCandidates.end(), cmp_candidates);
+        }
+
+        for (size_t idx = 0; idx < emit_count; ++idx)
+        {
+            const HWLightCandidate& cand = sHWLightCandidates[idx];
+            LLDrawable* drawable = cand.drawable;
+            LLVOVolume* light = cand.light;
+
+            if (drawable->isState(LLDrawable::ACTIVE))
+            {
+                mLightMovingMask |= (1u << cur_light);
+            }
+
+            const LLVector4 light_pos_gl(cand.pos, 1.0f);
+            const F32 adjusted_radius = cand.adjusted_radius;
+            const F32 x = (3.f * (1.f + (light->getLightFalloff() * 2.0f)));  // why this magic?  probably trying to match a historic behavior.
+            const F32 linatten = x / adjusted_radius;                         // % of brightness at radius
+
+            mHWLightColors[cur_light] = cand.color;
             LLLightState* light_state = gGL.getLight(cur_light);
 
             light_state->setPosition(light_pos_gl);
-            light_state->setDiffuse(light_color);
+            light_state->setDiffuse(cand.color);
             light_state->setAmbient(LLColor4::black);
             light_state->setConstantAttenuation(0.f);
             light_state->setSize(light->getLightRadius() * 1.5f);
@@ -7516,7 +7678,6 @@ void LLPipeline::setupHWLights()
                 light_state->setLinearAttenuation(linatten);
                 light_state->setQuadraticAttenuation(0.f);
             }
-
 
             if (light->isLightSpotlight() // directional (spot-)light
                 && (LLPipeline::sRenderDeferred || RenderSpotLightsInNondeferred)) // these are only rendered as GL spotlights if we're in deferred rendering mode *or* the setting forces them on
@@ -7544,13 +7705,13 @@ void LLPipeline::setupHWLights()
                 light_state->setSpecular(specular);
             }
             cur_light++;
-            if (cur_light >= 8)
+            if (cur_light >= static_cast<S32>(LL_NUM_LIGHT_UNITS))
             {
                 break; // safety
             }
         }
     }
-    for ( ; cur_light < 8 ; cur_light++)
+    for ( ; cur_light < static_cast<S32>(LL_NUM_LIGHT_UNITS) ; cur_light++)
     {
         mHWLightColors[cur_light] = LLColor4::black;
         LLLightState* light = gGL.getLight(cur_light);
@@ -7558,13 +7719,15 @@ void LLPipeline::setupHWLights()
         light->setDiffuse(LLColor4::black);
         light->setAmbient(LLColor4::black);
         light->setSpecular(LLColor4::black);
+        light->setLinearAttenuation(0.f);
+        light->setSize(0.f);
     }
 
     // Bookmark comment to allow searching for mSpecialRenderMode == 3 (avatar edit mode),
     // prev site of forward (non-deferred) character light injection, removed by SL-13522 09/20
 
     // Init GL state
-    for (S32 i = 0; i < 8; ++i)
+    for (U32 i = 0; i < LL_NUM_LIGHT_UNITS; ++i)
     {
         gGL.getLight(i)->disable();
     }
@@ -7581,10 +7744,10 @@ void LLPipeline::enableLights(U32 mask)
         if (mask)
         {
             stop_glerror();
-            for (S32 i=0; i<8; i++)
+            for (U32 i = 0; i < LL_NUM_LIGHT_UNITS; i++)
             {
                 LLLightState* light = gGL.getLight(i);
-                if (mask & (1<<i))
+                if (mask & (1u << i))
                 {
                     light->enable();
                     light->setDiffuse(mHWLightColors[i]);
@@ -7605,7 +7768,8 @@ void LLPipeline::enableLights(U32 mask)
 void LLPipeline::enableLightsDynamic()
 {
     assertInitialized();
-    U32 mask = 0xff & (~2); // Local lights
+    constexpr U32 ALL_HW_LIGHTS_MASK = (1u << LL_NUM_LIGHT_UNITS) - 1u;
+    U32 mask = ALL_HW_LIGHTS_MASK & (~2u); // Local lights
     enableLights(mask);
 
     if (isAgentAvatarValid())
@@ -7623,7 +7787,8 @@ void LLPipeline::enableLightsDynamic()
 
 void LLPipeline::enableLightsAvatar()
 {
-    U32 mask = 0xff; // All lights
+    constexpr U32 ALL_HW_LIGHTS_MASK = (1u << LL_NUM_LIGHT_UNITS) - 1u;
+    U32 mask = ALL_HW_LIGHTS_MASK; // All lights
     setupAvatarLights(false);
     enableLights(mask);
 }
@@ -7687,7 +7852,7 @@ void LLPipeline::enableLightsPreview()
 
 void LLPipeline::enableLightsAvatarEdit(const LLColor4& color)
 {
-    U32 mask = 0x2002; // Avatar backlight only, set ambient
+    U32 mask = 0x20000002u; // Avatar backlight only, set ambient
     setupAvatarLights(true);
     enableLights(mask);
 
@@ -7697,7 +7862,7 @@ void LLPipeline::enableLightsAvatarEdit(const LLColor4& color)
 void LLPipeline::enableLightsFullbright()
 {
     assertInitialized();
-    U32 mask = 0x1000; // Non-0 mask, set ambient
+    U32 mask = 0x10000000u; // Non-0 mask, set ambient
     enableLights(mask);
 }
 
@@ -10640,6 +10805,18 @@ void LLPipeline::bindDeferredShaderAlphaPass(LLGLSLShader& shader)
             {
                 mReflectionMapManager.setUniforms();
                 setEnvMat(shader);
+
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_ITR_COUNT, (GLfloat)RenderScreenSpaceReflectionIterations);
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_DIST_BIAS, RenderScreenSpaceReflectionDistanceBias);
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_RAY_STEP, RenderScreenSpaceReflectionRayStep);
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_GLOSSY_SAMPLES, (GLfloat)RenderScreenSpaceReflectionGlossySamples);
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_REJECT_BIAS, RenderScreenSpaceReflectionDepthRejectBias);
+                mPoissonOffset++;
+                if (mPoissonOffset > 128 - RenderScreenSpaceReflectionGlossySamples)
+                    mPoissonOffset = 0;
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_NOISE_SINE, (GLfloat)mPoissonOffset);
+                shader.uniform1f(LLShaderMgr::DEFERRED_SSR_ADAPTIVE_STEP_MULT, RenderScreenSpaceReflectionAdaptiveStepMultiplier);
+
                 if (sAlphaEnvUniformCount < kAlphaEnvShaderCacheCap)
                 {
                     sAlphaEnvUniformPrograms[sAlphaEnvUniformCount++] = prog;
@@ -10651,6 +10828,12 @@ void LLPipeline::bindDeferredShaderAlphaPass(LLGLSLShader& shader)
         if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != mSceneMap.getTexture())
         {
             gGL.getTexUnit(channel)->bind(&mSceneMap);
+        }
+
+        channel = shader.enableTexture(LLShaderMgr::SCENE_DEPTH);
+        if (channel > -1 && gGL.getTexUnit(channel)->getCurrTexture() != mSceneMap.getDepth())
+        {
+            gGL.getTexUnit(channel)->bind(&mSceneMap, true);
         }
     }
 }

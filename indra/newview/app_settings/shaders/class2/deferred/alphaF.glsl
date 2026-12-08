@@ -74,10 +74,10 @@ uniform mat4 proj_mat;
 uniform mat4 inv_proj;
 uniform vec2 screen_res;
 uniform int sun_up_factor;
-uniform vec4 light_position[8];
-uniform vec3 light_direction[8];
-uniform vec4 light_attenuation[8];
-uniform vec3 light_diffuse[8];
+uniform vec4 light_position[18];
+uniform vec3 light_direction[18];
+uniform vec4 light_attenuation[18];
+uniform vec3 light_diffuse[18];
 
 void waterClip(vec3 pos);
 
@@ -169,7 +169,7 @@ void main()
     vec4 diffuse_tap;
     if ((dh.x | dh.y) != 0u)
     {
-        diffuse_tap = texture(sampler2D(dh), vary_texcoord0.xy);
+        diffuse_tap = sampleBindless2D(dh, vary_texcoord0.xy);
     }
     else
     {
@@ -219,7 +219,7 @@ void main()
 #endif
 
     // Discard fully transparent pixels BEFORE expensive 4-cascade shadow PCF,
-    // reflection probe IBL, and 7 local-light evaluations.
+    // reflection probe IBL, and local-light evaluations.
     if (final_alpha < max(minimum_alpha, 0.004))
     {
         discard;
@@ -260,12 +260,7 @@ void main()
     vec3 irradiance = amblit;
     vec3 glossenv = vec3(0.0);
     vec3 legacyenv = vec3(0.0);
-    // Skip diffuse-only reflection probe cubemap fetch on near-invisible alpha fringes or distant (>40m) alpha.
-    const float view_dist = -pos.z;
-    if (final_alpha >= 0.06 && view_dist <= 40.0)
-    {
-        sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, frag, pos.xyz, norm.xyz, 0.0, 0.0, true, amblit_linear);
-    }
+    sampleReflectionProbesLegacy(irradiance, glossenv, legacyenv, frag, pos.xyz, norm.xyz, 0.0, 0.0, true, amblit_linear);
 
     vec4 color = vec4(0.0);
 
@@ -293,14 +288,13 @@ void main()
    #define LIGHT_LOOP(i) light.rgb += calcPointLightOrSpotLight(light_diffuse[i].rgb, diffuse_linear.rgb, pos.xyz, norm, light_position[i], light_direction[i].xyz, light_attenuation[i].x, light_attenuation[i].y, light_attenuation[i].z, light_attenuation[i].w);
 
     LIGHT_LOOP(1)
-    LIGHT_LOOP(2)
-    if (final_alpha >= 0.06 && view_dist <= 35.0)
+    for (int i = 2; i < 18; ++i)
     {
-        LIGHT_LOOP(3)
-        LIGHT_LOOP(4)
-        LIGHT_LOOP(5)
-        LIGHT_LOOP(6)
-        LIGHT_LOOP(7)
+        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        {
+            break;
+        }
+        LIGHT_LOOP(i)
     }
 
     // sum local light contrib in linear colorspace

@@ -2,6 +2,23 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.0.7] - 2026-12-07
+
+### Fixed
+- **Hybrid Alpha Hair Lighting Blotches & 1-Frame Popping**: Expanded forward local light units from 6 to 16 (`LL_NUM_LIGHT_UNITS = 18` across `llrender.h`, `pipeline.h`, `pipeline.cpp`, and all 9 forward-lighting GLSL shaders with uniform early-exit loops) and replaced blind pointer-address-sorted top-6 selection in `LLPipeline::setupHWLights()` with view-frustum culling (`AABBInFrustumNoFarClip`) and deterministic physical luminance × attenuation scoring centered on camera focus, midpoint, and camera origin (`sShaderCacheSalt` bumped to `bella-firestorm-r28`).
+- **Night & Indoor Reflection Probe Starvation**: Removed 1-face-per-16-frames throttling on unbaked local reflection probes in `LLReflectionMapManager` so `mDefaultProbe` no longer preempts and permanently starves indoor probes under frame-rate caps, restoring full indoor/night ambient and reflection parity.
+- **Alpha Pass Reflections, Bindless Sampling & Texture Parity**:
+  - Restored `SCENE_DEPTH` binding and all 7 SSR uniforms in `LLPipeline::bindDeferredShaderAlphaPass()`.
+  - Added warp-safe `GL_ARB_shader_ballot` waterfall sampling (`sampleBindless2D`) for non-uniform `GL_ARB_bindless_texture` draws (`llgl.h/.cpp`, `llshadermgr.cpp`, and all 7 bindless fragment shaders).
+  - Disabled BC1 fallback in `llbc7compressor.cpp` (BC7 Mode 6 only for higher-fidelity 3-channel textures), restored exact `step = 2` alpha analysis in `llimagegl.cpp`, restored `GL_LESS` depth test on non-prepassed G-buffer pools, reverted the `0.06` alpha lighting cliff in `alphaF.glsl`, and guarded TexUnit 0 state across `getBindlessHandle()` in `lldrawpoolalpha.cpp` (with live Debug Setting `RenderUseAlphaMDI`).
+  - Updated `scripts/package_inno.ps1` to sync all shader classes and `settings.xml` into release packages.
+
+## [1.0.6] - 2026-12-07
+
+### Performance & Rendering
+- **GPU Compute Pre-Skinning & Mega-VBO/IBO Arenas**: Added persistent Bone UBO ring (`AvatarMatrixPalette`), rigged and static Mega-VBO/IBO arenas with order-preserving bindless `glMultiDrawElementsIndirect` (MDI), multithreaded avatar updates, and faster mesh loading.
+- **OpenGL Driver & Shadow Optimizations**: Eliminated per-VBO `glBindVertexArray` NVIDIA threaded-driver sync stalls, removed unconditional `PerfBreakdown` GPU timer overhead, fixed Cascade 2 & 3 static shadow caching, and restored full 32-bit `GL_FLOAT` normals and tangents in the Mega-Arena for crease-free avatar lighting.
+
 ## [1.0.5] - 2026-12-06
 
 ### Fixed

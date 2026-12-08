@@ -84,10 +84,10 @@ uniform mat4 proj_mat;
 uniform mat4 inv_proj;
 uniform vec2 screen_res;
 
-uniform vec4 light_position[8];
-uniform vec3 light_direction[8];
-uniform vec4 light_attenuation[8];
-uniform vec3 light_diffuse[8];
+uniform vec4 light_position[18];
+uniform vec3 light_direction[18];
+uniform vec4 light_attenuation[18];
+uniform vec3 light_diffuse[18];
 
 float getAmbientClamp();
 void waterClip(vec3 pos);
@@ -246,7 +246,7 @@ vec3 getNormal(inout float glossiness)
 #ifdef HAS_NORMAL_MAP
 #if defined(HAS_RIGGED_BINDLESS)
     uvec2 nh = draw_data[vary_draw_id].normHandle;
-    vec4 vNt = ((nh.x | nh.y) != 0u) ? texture(sampler2D(nh), vary_texcoord1.xy) : texture(bumpMap, vary_texcoord1.xy);
+    vec4 vNt = ((nh.x | nh.y) != 0u) ? sampleBindless2D(nh, vary_texcoord1.xy) : texture(bumpMap, vary_texcoord1.xy);
 #else
     vec4 vNt = texture(bumpMap, vary_texcoord1.xy);
 #endif
@@ -273,7 +273,7 @@ vec4 getSpecular()
     vec3 sc = use_bindless ? dd.specColor.rgb : specular_color.rgb;
 #ifdef HAS_SPECULAR_MAP
     uvec2 sh = dd.specHandle;
-    vec4 spec = ((sh.x | sh.y) != 0u) ? texture(sampler2D(sh), vary_texcoord2.xy) : texture(specularMap, vary_texcoord2.xy);
+    vec4 spec = ((sh.x | sh.y) != 0u) ? sampleBindless2D(sh, vary_texcoord2.xy) : texture(specularMap, vary_texcoord2.xy);
     spec.rgb *= sc;
 #else
     vec4 spec = vec4(sc, 1.0);
@@ -352,7 +352,7 @@ void main()
 #if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd_main = draw_data[vary_draw_id];
     bool use_bindless_main = (dd_main.diffuseHandle.x | dd_main.diffuseHandle.y) != 0u;
-    vec4 diffcol = use_bindless_main ? texture(sampler2D(dd_main.diffuseHandle), vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
+    vec4 diffcol = use_bindless_main ? sampleBindless2D(dd_main.diffuseHandle, vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
     vec4 spec_col_main = use_bindless_main ? dd_main.specColor : specular_color;
 #else
     vec4 diffcol = texture(diffuseMap, vary_texcoord0.xy);
@@ -480,12 +480,14 @@ void main()
 #define LIGHT_LOOP(i) light.rgb += calcPointLightOrSpotLight(light_diffuse[i].rgb, npos, diffuse.rgb, spec, pos.xyz, norm.xyz, light_position[i], light_direction[i].xyz, light_attenuation[i].x, light_attenuation[i].y, light_attenuation[i].z, glare, light_attenuation[i].w );
 
     LIGHT_LOOP(1)
-        LIGHT_LOOP(2)
-        LIGHT_LOOP(3)
-        LIGHT_LOOP(4)
-        LIGHT_LOOP(5)
-        LIGHT_LOOP(6)
-        LIGHT_LOOP(7)
+    for (int i = 2; i < 18; ++i)
+    {
+        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        {
+            break;
+        }
+        LIGHT_LOOP(i)
+    }
 
     color += light;
 

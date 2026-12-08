@@ -23,8 +23,8 @@
  * $/LicenseInfo$
  */
 
-uniform vec4 light_position[8];
-uniform vec3 light_diffuse[8];
+uniform vec4 light_position[18];
+uniform vec3 light_diffuse[18];
 
 float calcDirectionalLight(vec3 n, vec3 l);
 

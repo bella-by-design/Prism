@@ -80,9 +80,9 @@ void main()
     RiggedDrawData dd = draw_data[vary_draw_id];
     bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
 #ifdef HAS_DIFFUSE_LOOKUP
-    vec4 color = use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy);
+    vec4 color = use_bindless ? sampleBindless2D(dd.diffuseHandle, vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy);
 #else
-    vec4 color = use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
+    vec4 color = use_bindless ? sampleBindless2D(dd.diffuseHandle, vary_texcoord0.xy) : texture(diffuseMap, vary_texcoord0.xy);
 #endif
     float final_alpha = color.a * vertex_color.a;
 #ifdef HAS_ALPHA_MASK

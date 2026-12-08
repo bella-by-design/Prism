@@ -2492,9 +2492,8 @@ bool LLImageGL::analyzeAlphaData(
     {
         llassert(w % 2 == 0);
         llassert(h % 2 == 0);
-        // Subsample stride for large textures (>= 256) to keep inline alpha classification ~30us
-        // while preserving statistically uniform 2x2 coverage across the entire image.
-        const U32 step = (w >= 512 && h >= 512) ? 8u : ((w >= 256 && h >= 256) ? 4u : 2u);
+        // Full 2x2 coverage matching stock Firestorm so thin-strand hair textures classify identically for auto-masking.
+        constexpr U32 step = 2u;
         const U32 row_bytes = w * alpha_stride;
         const U32 x_step_bytes = step * alpha_stride;
         U32 sampled_pixels = 0;

@@ -529,33 +529,38 @@ vec3 pbrCalcPointLightOrSpotLight(vec3 diffuseColor, vec3 specularColor,
                     vec3 lightColor,
                     float lightSize, float falloff, float is_pointlight, float ambiance)
 {
-    vec3 color = vec3(0,0,0);
+    if (dot(lightColor, lightColor) <= 0.0 || lightSize <= 0.0)
+    {
+        return vec3(0.0);
+    }
 
     vec3 lv = lp.xyz - p;
-
-    float lightDist = length(lv);
-
-    float dist = lightDist / lightSize;
-    if (dist <= 1.0)
+    float dist_sq = dot(lv, lv);
+    if (dist_sq >= lightSize * lightSize || dist_sq <= 0.0)
     {
-        lv /= lightDist;
-
-        float dist_atten = calcLegacyDistanceAttenuation(dist, falloff);
-
-        // spotlight coefficient.
-        float spot = max(dot(-ld, lv), is_pointlight);
-        // spot*spot => GL_SPOT_EXPONENT=2
-        float spot_atten = spot*spot;
-
-        vec3 intensity = spot_atten * dist_atten * lightColor * 3.0; //magic number to balance with legacy materials
-
-        float nl = 0;
-        vec3 diffPunc = vec3(0);
-        vec3 specPunc = vec3(0);
-
-        pbrPunctual(diffuseColor, specularColor, perceptualRoughness, metallic, n.xyz, v, lv, nl, diffPunc, specPunc);
-        color = intensity * clamp(nl * (diffPunc + specPunc), vec3(0), vec3(10));
+        return vec3(0.0);
     }
+
+    float lightDist = sqrt(dist_sq);
+    float dist = lightDist / lightSize;
+    lv /= lightDist;
+
+    float dist_atten = calcLegacyDistanceAttenuation(dist, falloff);
+
+    // spotlight coefficient.
+    float spot = max(dot(-ld, lv), is_pointlight);
+    // spot*spot => GL_SPOT_EXPONENT=2
+    float spot_atten = spot*spot;
+
+    vec3 intensity = spot_atten * dist_atten * lightColor * 3.0; //magic number to balance with legacy materials
+
+    float nl = 0;
+    vec3 diffPunc = vec3(0);
+    vec3 specPunc = vec3(0);
+
+    pbrPunctual(diffuseColor, specularColor, perceptualRoughness, metallic, n.xyz, v, lv, nl, diffPunc, specPunc);
+    vec3 color = intensity * clamp(nl * (diffPunc + specPunc), vec3(0), vec3(10));
+
     float final_scale = 1.0;
     if (classic_mode > 0)
         final_scale = 0.9;

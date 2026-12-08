@@ -114,11 +114,11 @@ uniform vec2 screen_res;
 
 // Lights
 // See: LLRender::syncLightState()
-uniform vec4 light_position[8];
-uniform vec3 light_direction[8]; // spot direction
-uniform vec4 light_attenuation[8]; // linear, quadratic, is omni, unused, See: LLPipeline::setupHWLights() and syncLightState()
-uniform vec3 light_diffuse[8];
-uniform vec2 light_deferred_attenuation[8]; // light size and falloff
+uniform vec4 light_position[18];
+uniform vec3 light_direction[18]; // spot direction
+uniform vec4 light_attenuation[18]; // linear, quadratic, is omni, unused, See: LLPipeline::setupHWLights() and syncLightState()
+uniform vec3 light_diffuse[18];
+uniform vec2 light_deferred_attenuation[18]; // light size and falloff
 
 uniform int sun_up_factor;
 uniform vec3 sun_dir;
@@ -313,12 +313,14 @@ void main()
 #define LIGHT_LOOP(i) light += pbrCalcPointLightOrSpotLight(diffuseColor, specularColor, perceptualRoughness, metallic, norm.xyz, pos.xyz, v, light_position[i].xyz, light_direction[i].xyz, light_diffuse[i].rgb, light_deferred_attenuation[i].x, light_deferred_attenuation[i].y, light_attenuation[i].z, light_attenuation[i].w);
 
     LIGHT_LOOP(1)
-    LIGHT_LOOP(2)
-    LIGHT_LOOP(3)
-    LIGHT_LOOP(4)
-    LIGHT_LOOP(5)
-    LIGHT_LOOP(6)
-    LIGHT_LOOP(7)
+    for (int i = 2; i < 18; ++i)
+    {
+        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        {
+            break;
+        }
+        LIGHT_LOOP(i)
+    }
 
     color.rgb += light.rgb;
 

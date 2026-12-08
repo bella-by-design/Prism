@@ -62,7 +62,7 @@ void main()
 #if defined(HAS_RIGGED_BINDLESS)
     RiggedDrawData dd = draw_data[vary_draw_id];
     bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
-    vec4 col = (use_bindless ? texture(sampler2D(dd.diffuseHandle), vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy)) * vertex_color;
+    vec4 col = (use_bindless ? sampleBindless2D(dd.diffuseHandle, vary_texcoord0.xy) : diffuseLookup(vary_texcoord0.xy)) * vertex_color;
     float min_a = use_bindless ? dd.params.x : minimum_alpha;
     if (col.a < min_a)
     {

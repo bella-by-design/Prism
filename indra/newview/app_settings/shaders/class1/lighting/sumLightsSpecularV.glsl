@@ -31,8 +31,8 @@ vec3 atmosAffectDirectionalLight(float lightIntensity);
 vec3 atmosGetDiffuseSunlightColor();
 vec3 scaleDownLight(vec3 light);
 
-uniform vec4 light_position[8];
-uniform vec3 light_diffuse[8];
+uniform vec4 light_position[18];
+uniform vec3 light_diffuse[18];
 
 vec4 sumLightsSpecular(vec3 pos, vec3 norm, vec4 color, inout vec4 specularColor)
 {

@@ -622,7 +622,8 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
     // Phase 3B: Back-to-front order-preserving Alpha Bindless MDI run accumulator.
     // Consecutive Mega-Arena draws sharing the same shader & blend mode coalesce into 1 MDI call
     // with zero per-face bindFast / uniform / setBuffer calls while preserving exact Z-sort order.
-    const bool use_alpha_mdi = !LLPipeline::sRenderingHUDs && !depth_only && !LLPipeline::sImpostorRender
+    static LLCachedControl<bool> sUseAlphaMDI(gSavedSettings, "RenderUseAlphaMDI", true);
+    const bool use_alpha_mdi = sUseAlphaMDI && !LLPipeline::sRenderingHUDs && !depth_only && !LLPipeline::sImpostorRender
         && gGLManager.mHasRiggedSSBO && gGLManager.mHasBindlessTexture && glMultiDrawElementsIndirect
         && (rigged ? LLVertexBuffer::isMegaArenaActive() : LLVertexBuffer::isStaticMegaArenaActive());
     const LLVertexBuffer::eMegaArenaKind alpha_mega_kind = rigged ? LLVertexBuffer::MEGA_RIGGED : LLVertexBuffer::MEGA_STATIC;
@@ -840,7 +841,14 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
                                 if (gl_t && gl_t->getTexName() != 0 && gl_t->getTarget() == LLTexUnit::TT_TEXTURE)
                                 {
                                     t->setActive();
-                                    return gl_t->getBindlessHandle();
+                                    const U32 prev_tex0 = gGL.getTexUnit(0)->getCurrTexture();
+                                    const U64 handle = gl_t->getBindlessHandle();
+                                    if (gGL.getTexUnit(0)->getCurrTexture() != prev_tex0)
+                                    {
+                                        // getBindlessHandle() bound unit 0 to flush dirty sampler params
+                                        sAlphaLastDiffuseShader = nullptr;
+                                    }
+                                    return handle;
                                 }
                                 return 0ull;
                             };

@@ -334,10 +334,9 @@ void LLReflectionMapManager::update()
 
     if (mUpdatingProbe != nullptr)
     {
-        // Fast-bake the default sky/env probe on region entry; amortize all other probes to odd slot mod 16 == 11
-        const bool probe_due = (mUpdatingProbe == mDefaultProbe && !mUpdatingProbe->mComplete)
-            ? true
-            : ((gFrameCount & 15u) == 11u);
+        // Fast-bake any unbaked probe (default sky or local indoor probes) immediately so ambient/night
+        // lighting populates at stock speed; pace already-complete refreshes to 1 face every 4 frames.
+        const bool probe_due = !mUpdatingProbe->mComplete || ((gFrameCount & 3u) == 3u);
         if (probe_due)
         {
             did_update = true;
@@ -492,7 +491,7 @@ void LLReflectionMapManager::update()
             mRealtimeFace = 0;
             mRealtimeRadiancePass = !mRealtimeRadiancePass;
         }
-        else if (!did_update && (gFrameCount & 15u) == 14u)
+        else if (!did_update && (!closestDynamic->mComplete || (gFrameCount & 3u) == 2u))
         {
             did_update = true;
             updateProbeFace(closestDynamic, mRealtimeFace);
@@ -515,19 +514,17 @@ void LLReflectionMapManager::update()
             oldestProbe = nullptr;
         }
     }
-    else if (LLPipeline::sReflectionProbeLevel > (S32)LLReflectionMap::ProbeLevel::NONE) // <FS:Beq/> No longer required use the pipeline cached version instead
+    else if (LLPipeline::sReflectionProbeLevel > (S32)LLReflectionMap::ProbeLevel::NONE
+        && (!oldestProbe || oldestProbe->mComplete || !mDefaultProbe->mComplete)) // <FS:Beq/> No longer required use the pipeline cached version instead
     { // when probes are enabled don't update the default probe less often than the prescribed update period
       oldestProbe = mDefaultProbe;
     }
 
-    // Collision-free 8-frame probe schedule:
-    // Initial unbaked probes update quickly; completed probes refresh on frame % 8 == 5
-    // so they never collide with shadow cascades (mod 2 == 0, mod 8 == 1, mod 8 == 3) or realtime probe (mod 8 == 7).
+    // Bake unbaked probes immediately so indoor/local ambient lighting is never starved;
+    // pace already-complete background refreshes to mod 4 == 3.
     if (!did_update && oldestProbe != nullptr)
     {
-        const bool start_due = (oldestProbe == mDefaultProbe && !oldestProbe->mComplete)
-            ? true
-            : ((gFrameCount & 15u) == 11u);
+        const bool start_due = !oldestProbe->mComplete || ((gFrameCount & 3u) == 3u);
         if (start_due)
         {
             LLReflectionMap* probe = oldestProbe;

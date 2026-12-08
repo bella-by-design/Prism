@@ -596,6 +596,10 @@ GLuint LLShaderMgr::loadShaderFile(const std::string& filename, S32 & shader_lev
                 else if (type == GL_FRAGMENT_SHADER)
                 {
                     shader_code_text[shader_code_count++] = strdup("#extension GL_ARB_bindless_texture : enable\n");
+                    if (gGLManager.mHasShaderBallot)
+                    {
+                        shader_code_text[shader_code_count++] = strdup("#extension GL_ARB_shader_ballot : enable\n");
+                    }
                 }
             }
         }
@@ -671,6 +675,53 @@ GLuint LLShaderMgr::loadShaderFile(const std::string& filename, S32 & shader_lev
         if (gGLManager.mHasBindlessTexture)
         {
             extra_code_text[extra_code_count++] = strdup("#define HAS_RIGGED_BINDLESS 1\n");
+            if (type == GL_FRAGMENT_SHADER)
+            {
+                // Only inject sampleBindless2D into fragment shader objects that actually call it.
+                // Linked programs attach multiple GL_FRAGMENT_SHADER objects (e.g. mirrorClipF, srgbF,
+                // main shader), so defining a function in every object causes duplicate-symbol link errors.
+                bool needs_bindless_helper = false;
+                while (NULL != fgets((char *)buff, sizeof(buff), file))
+                {
+                    if (NULL != strstr((const char*)buff, "sampleBindless2D"))
+                    {
+                        needs_bindless_helper = true;
+                        break;
+                    }
+                }
+                rewind(file);
+
+                if (needs_bindless_helper)
+                {
+                    if (gGLManager.mHasShaderBallot)
+                    {
+                        // Warp-safe bindless sampling for MDI draws where small adjacent triangles from
+                        // different draw IDs can share a GPU warp. Uniform warps finish in 1 iteration.
+                        extra_code_text[extra_code_count++] = strdup(
+                            "vec4 sampleBindless2D(uvec2 h, vec2 uv)\n"
+                            "{\n"
+                            "    vec2 ddx = dFdx(uv);\n"
+                            "    vec2 ddy = dFdy(uv);\n"
+                            "    vec4 res = vec4(0.0);\n"
+                            "    for (int _w = 0; _w < 64; ++_w)\n"
+                            "    {\n"
+                            "        uvec2 fh = uvec2(readFirstInvocationARB(h.x), readFirstInvocationARB(h.y));\n"
+                            "        if (fh.x == h.x && fh.y == h.y)\n"
+                            "        {\n"
+                            "            if ((fh.x | fh.y) != 0u) { res = textureGrad(sampler2D(fh), uv, ddx, ddy); }\n"
+                            "            break;\n"
+                            "        }\n"
+                            "    }\n"
+                            "    return res;\n"
+                            "}\n");
+                    }
+                    else
+                    {
+                        extra_code_text[extra_code_count++] = strdup(
+                            "vec4 sampleBindless2D(uvec2 h, vec2 uv) { return texture(sampler2D(h), uv); }\n");
+                    }
+                }
+            }
         }
     }
 

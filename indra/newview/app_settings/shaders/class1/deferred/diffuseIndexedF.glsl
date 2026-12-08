@@ -59,7 +59,7 @@ void main()
     mirrorClip(vary_position);
 #if defined(HAS_RIGGED_BINDLESS)
     uvec2 dh = draw_data[vary_draw_id].diffuseHandle;
-    vec3 col = vertex_color.rgb * (((dh.x | dh.y) != 0u) ? texture(sampler2D(dh), vary_texcoord0.xy).rgb : diffuseLookup(vary_texcoord0.xy).rgb);
+    vec3 col = vertex_color.rgb * (((dh.x | dh.y) != 0u) ? sampleBindless2D(dh, vary_texcoord0.xy).rgb : diffuseLookup(vary_texcoord0.xy).rgb);
 #else
     vec3 col = vertex_color.rgb * diffuseLookup(vary_texcoord0.xy).rgb;
 #endif

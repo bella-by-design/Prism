@@ -36,6 +36,7 @@
 #include "lldrawpoolalpha.h"
 #include "lldrawpoolmaterials.h"
 #include "llgl.h"
+#include "llrender.h"
 #include "lldrawable.h"
 #include "llrendertarget.h"
 #include "llreflectionmapmanager.h"
@@ -899,7 +900,7 @@ protected:
 
     LLDrawable::ordered_drawable_set_t  mLights;
     light_set_t                     mNearbyLights; // lights near camera
-    LLColor4                        mHWLightColors[8];
+    LLColor4                        mHWLightColors[LL_NUM_LIGHT_UNITS];
 
     /////////////////////////////////////////////
     //

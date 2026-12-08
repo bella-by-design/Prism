@@ -110,6 +110,7 @@ public:
     bool mHasGLXMESAQueryRenderer = false;
     bool mHasRiggedSSBO = false;
     bool mHasBindlessTexture = false;
+    bool mHasShaderBallot = false;
 
     bool mIsAMD;
     bool mIsNVIDIA;

@@ -109,6 +109,8 @@ jobs:
       - name: Build PrismBootstrapper & Package Release Artifacts
         shell: pwsh
         run: |
+          $ver = (Get-Content "VERSION" -Raw).Trim()
+          echo "PRISM_VERSION=$ver" >> $env:GITHUB_ENV
           if ($env:BUILD_DIR -ne "build-vc180-64" -and -not (Test-Path "build-vc180-64")) {
             cmd /c mklink /J build-vc180-64 $env:BUILD_DIR
           }
@@ -169,6 +171,8 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.create_release }}
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.PRISM_VERSION }}
+          name: Prism ${{ env.PRISM_VERSION }}
           files: |
             release-dist/Prism-*-x64-Setup.exe
             release-dist/Prism-*-x64-Portable.zip

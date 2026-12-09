@@ -61,7 +61,7 @@ jobs:
             throw "WebView2.h not found after extraction"
           }
 
-      - name: Configure Prism (ReleaseFS)
+      - name: Configure Prism (ReleaseFS_open)
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -69,7 +69,7 @@ jobs:
           $major = ($vsVer -split '\.')[0]
           $env:AUTOBUILD_VSVER = "${major}0"
           Write-Host "Detected Visual Studio $vsVer -> AUTOBUILD_VSVER=$($env:AUTOBUILD_VSVER)"
-          autobuild configure -c ReleaseFS -A64 -- --chan Prism --avx2 --no-opensim --ninja -DUSE_FMODSTUDIO=OFF -DUSE_OPENAL=ON -DUSE_TRACY=OFF -DLL_TESTS=OFF
+          autobuild configure -c ReleaseFS_open -A64 -- --chan Prism --avx2 --no-opensim --ninja -DUSE_KDU=OFF -DUSE_FMODSTUDIO=OFF -DUSE_OPENAL=ON -DUSE_TRACY=OFF -DLL_TESTS=OFF
 
       - name: Build firestorm-bin.exe
         shell: pwsh

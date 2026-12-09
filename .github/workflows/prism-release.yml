@@ -114,7 +114,9 @@ jobs:
 
       # SignPath Foundation OSS Code Signing (activates once SIGNPATH_API_TOKEN is configured)
       - name: Sign Artifacts via SignPath Foundation
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}

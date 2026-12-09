@@ -77,6 +77,7 @@ jobs:
           $buildDir = Get-ChildItem -Directory -Filter "build-vc*" | Select-Object -First 1 -ExpandProperty Name
           if (-not $buildDir) { throw "Build directory not found" }
           echo "BUILD_DIR=$buildDir" >> $env:GITHUB_ENV
+          cmake --build $buildDir --target llwebrtc stage_third_party_libs copy_win_scripts
           cmake --build $buildDir --target firestorm-bin
 
       - name: Sync Release SDL3.dll, shaders, settings.xml & verify Release CRT

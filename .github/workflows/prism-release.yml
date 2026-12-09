@@ -138,6 +138,29 @@ jobs:
           wait-for-completion: true
           output-artifact-directory: './signed-dist'
 
+      - name: Refresh SHA256SUMS.txt & latest.json after signing
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        if: ${{ env.SIGNPATH_API_TOKEN != '' }}
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path ".\signed-dist" -Recurse -Filter "Prism-*-x64-Setup.exe" | ForEach-Object {
+            Copy-Item $_.FullName -Destination "release-dist\$($_.Name)" -Force
+          }
+          $ver = (Get-Content "VERSION" -Raw).Trim()
+          $setupName = "Prism-$ver-x64-Setup.exe"
+          $portableName = "Prism-$ver-x64-Portable.zip"
+          $h1 = (Get-FileHash "release-dist\$setupName" -Algorithm SHA256).Hash.ToLower()
+          $h2 = (Get-FileHash "release-dist\$portableName" -Algorithm SHA256).Hash.ToLower()
+          @("$h1  $setupName", "$h2  $portableName") | Set-Content "release-dist\SHA256SUMS.txt" -Encoding ASCII
+          $latest = [ordered]@{
+            version           = $ver
+            setup_url         = "https://github.com/bella-by-design/Prism/releases/download/v$ver/$setupName"
+            sha256            = $h1
+            release_notes_url = "https://github.com/bella-by-design/Prism/releases/tag/v$ver"
+          }
+          $latest | ConvertTo-Json -Depth 4 | Set-Content "release-dist\latest.json" -Encoding UTF8
+
       - name: Publish GitHub Release
         if: ${{ github.event_name == 'push' || inputs.create_release }}
         uses: softprops/action-gh-release@v2

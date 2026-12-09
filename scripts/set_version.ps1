@@ -85,7 +85,14 @@ if (-not $SkipBootstrapperBuild) {
     $out = Join-Path $repo "build-vc180-64\newview\PrismBootstrapper.exe"
     if (Test-Path "$wv2\include\WebView2.h") {
         Write-Host "  [..] Rebuilding PrismBootstrapper.exe for v$v..."
-        cmd /c "call `"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`" >nul && cd /d `"$bs`" && rc.exe /nologo /fo `"$bs\bootstrapper.res`" `"$bs\bootstrapper.rc`" && cl.exe /nologo /O2 /MT /EHsc /std:c++20 /I`"$wv2\include`" `"$bs\main.cpp`" `"$bs\bootstrapper.res`" `"$wv2\x64\WebView2LoaderStatic.lib`" /Fe:`"$out`" /link /SUBSYSTEM:WINDOWS"
+        $buildCmd = "cd /d `"$bs`" && rc.exe /nologo /fo `"$bs\bootstrapper.res`" `"$bs\bootstrapper.rc`" && cl.exe /nologo /O2 /MT /EHsc /std:c++20 /I`"$wv2\include`" `"$bs\main.cpp`" `"$bs\bootstrapper.res`" `"$wv2\x64\WebView2LoaderStatic.lib`" /Fe:`"$out`" /link /SUBSYSTEM:WINDOWS"
+        if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsPath = if (Test-Path $vswhere) { (& $vswhere -latest -property installationPath).Trim() } else { "C:\Program Files\Microsoft Visual Studio\18\Community" }
+            $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+            $buildCmd = "call `"$vcvars`" >nul && $buildCmd"
+        }
+        cmd /c $buildCmd
         if ($LASTEXITCODE -ne 0) { throw "Failed to rebuild PrismBootstrapper.exe" }
         Remove-Item "$bs\main.obj","$bs\bootstrapper.res" -Force -ErrorAction SilentlyContinue
         Write-Host "  [ok] build-vc180-64/newview/PrismBootstrapper.exe"

@@ -69,7 +69,8 @@ jobs:
           $major = ($vsVer -split '\.')[0]
           $env:AUTOBUILD_VSVER = "${major}0"
           Write-Host "Detected Visual Studio $vsVer -> AUTOBUILD_VSVER=$($env:AUTOBUILD_VSVER)"
-          autobuild configure -c ReleaseFS_open -A64 -- --chan Prism --avx2 --no-opensim --ninja -DUSE_KDU=OFF -DUSE_FMODSTUDIO=OFF -DUSE_OPENAL=ON -DUSE_TRACY=OFF -DLL_TESTS=OFF
+          $artworkDir = (Resolve-Path "indra\newview").Path -replace '\\', '/'
+          autobuild configure -c ReleaseFS_open -A64 -- --avx2 --no-opensim --ninja -DARTWORK_DIR="$artworkDir" -DVIEWER_CHANNEL=Prism -DUSE_KDU=OFF -DUSE_FMODSTUDIO=OFF -DUSE_OPENAL=ON -DUSE_TRACY=OFF -DLL_TESTS=OFF
 
       - name: Build firestorm-bin.exe
         shell: pwsh
@@ -77,7 +78,7 @@ jobs:
           $buildDir = Get-ChildItem -Directory -Filter "build-vc*" | Select-Object -First 1 -ExpandProperty Name
           if (-not $buildDir) { throw "Build directory not found" }
           echo "BUILD_DIR=$buildDir" >> $env:GITHUB_ENV
-          cmake --build $buildDir --target llwebrtc stage_third_party_libs copy_win_scripts
+          cmake --build $buildDir --target llwebrtc stage_third_party_libs copy_win_scripts SLPlugin media_plugin_cef media_plugin_libvlc
           cmake --build $buildDir --target firestorm-bin
 
       - name: Sync Release SDL3.dll, shaders, settings.xml & verify Release CRT

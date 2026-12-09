@@ -1,0 +1,5 @@
+#define IDI_APP_ICON 101
+#define IDR_INSTALLER_HTML 102
+
+IDI_APP_ICON ICON "..\\install_icon.ico"
+IDR_INSTALLER_HTML RCDATA "installer_ui.html"

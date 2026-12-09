@@ -15,7 +15,6 @@ permissions:
   contents: write
 
 env:
-  AUTOBUILD_VSVER: '170'
   AUTOBUILD_ADDRSIZE: '64'
   AUTOBUILD_PLATFORM: 'windows64'
 
@@ -58,6 +57,11 @@ jobs:
       - name: Configure Prism (ReleaseFS)
         shell: pwsh
         run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsVer = (& $vswhere -latest -property installationVersion).Trim()
+          $major = ($vsVer -split '\.')[0]
+          $env:AUTOBUILD_VSVER = "${major}0"
+          Write-Host "Detected Visual Studio $vsVer -> AUTOBUILD_VSVER=$($env:AUTOBUILD_VSVER)"
           autobuild configure -c ReleaseFS -A64 -- -DUSE_FMODSTUDIO=OFF -DUSE_OPENAL=ON -DUSE_TRACY=OFF -DUSE_AVX2=ON -DLL_TESTS=OFF -DVIEWER_CHANNEL=Prism -G Ninja
 
       - name: Build firestorm-bin.exe

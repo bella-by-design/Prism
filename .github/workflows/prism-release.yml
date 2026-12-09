@@ -17,6 +17,7 @@ permissions:
 env:
   AUTOBUILD_ADDRSIZE: '64'
   AUTOBUILD_PLATFORM: 'windows64'
+  AUTOBUILD_VARIABLES_FILE: ${{ github.workspace }}/build-variables/variables
 
 jobs:
   build-windows:
@@ -25,6 +26,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Checkout fs-build-variables
+        uses: actions/checkout@v4
+        with:
+          repository: FirestormViewer/fs-build-variables
+          path: build-variables
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5

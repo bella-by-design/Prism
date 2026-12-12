@@ -2,6 +2,12 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.0.8] - 2026-12-12
+
+### Fixed
+- **Emergency Packaging Hotfix (`settings_files.xml not found` / Missing Files on Launch)**: Updated `scripts/package_inno.ps1` to sync all core runtime asset directories (`app_settings/`, `skins/`, `character/`, `fonts/`, `fs_resources/`, `LICENSES/luau.txt`, `contributors.txt`, `packages-info.txt`, `settings_install.xml`, `build_data.json`, and root viewer metadata) that `viewer_manifest.py --actions=copy` omits on clean CI builds, added a mandatory 36-file pre-packaging completeness check plus ZIP archive verification, and excluded stale local build artifacts from both `Setup.exe` and `Portable.zip`.
+- **Release Pipeline Hardening**: Fixed GitHub Actions tag triggers (`X.Y.Z`), SignPath secret gating (`SIGNPATH_ENABLED` job env), Node 24 action versions, and artifact size/manifest verification in `.github/workflows/prism-release.yml`.
+
 ## [1.0.7] - 2026-12-07
 
 ### Fixed

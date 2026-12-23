@@ -2584,28 +2584,26 @@ void LLVOAvatar::applyDefaultParams()
     // These are params from avs with newly created copies of shape,
     // skin, hair, eyes, plus gender set as noted. Run arche_tool.py
     // to get params from some other xml appearance dump.
-    std::map<S32, U8> male_params = {
+    static constexpr std::pair<S32, U8> male_params[] = {
         {1,33}, {2,61}, {4,85}, {5,23}, {6,58}, {7,127}, {8,63}, {10,85}, {11,63}, {12,42}, {13,0}, {14,85}, {15,63}, {16,36}, {17,85}, {18,95}, {19,153}, {20,63}, {21,34}, {22,0}, {23,63}, {24,109}, {25,88}, {27,132}, {31,63}, {33,136}, {34,81}, {35,85}, {36,103}, {37,136}, {38,127}, {80,255}, {93,203}, {98,0}, {99,0}, {105,127}, {108,0}, {110,0}, {111,127}, {112,0}, {113,0}, {114,127}, {115,0}, {116,0}, {117,0}, {119,127}, {130,114}, {131,127}, {132,99}, {133,63}, {134,127}, {135,140}, {136,127}, {137,127}, {140,0}, {141,0}, {142,0}, {143,191}, {150,0}, {155,104}, {157,0}, {162,0}, {163,0}, {165,0}, {166,0}, {167,0}, {168,0}, {169,0}, {177,0}, {181,145}, {182,216}, {183,133}, {184,0}, {185,127}, {192,0}, {193,127}, {196,170}, {198,0}, {503,0}, {505,127}, {506,127}, {507,109}, {508,85}, {513,127}, {514,127}, {515,63}, {517,85}, {518,42}, {603,100}, {604,216}, {605,214}, {606,204}, {607,204}, {608,204}, {609,51}, {616,25}, {617,89}, {619,76}, {624,204}, {625,0}, {629,127}, {637,0}, {638,0}, {646,144}, {647,85}, {649,127}, {650,132}, {652,127}, {653,85}, {654,0}, {656,127}, {659,127}, {662,127}, {663,127}, {664,127}, {665,127}, {674,59}, {675,127}, {676,85}, {678,127}, {682,127}, {683,106}, {684,47}, {685,79}, {690,127}, {692,127}, {693,204}, {700,63}, {701,0}, {702,0}, {703,0}, {704,0}, {705,127}, {706,127}, {707,0}, {708,0}, {709,0}, {710,0}, {711,127}, {712,0}, {713,159}, {714,0}, {715,0}, {750,178}, {752,127}, {753,36}, {754,85}, {755,131}, {756,127}, {757,127}, {758,127}, {759,153}, {760,95}, {762,0}, {763,140}, {764,74}, {765,27}, {769,127}, {773,127}, {775,0}, {779,214}, {780,204}, {781,198}, {785,0}, {789,0}, {795,63}, {796,30}, {799,127}, {800,226}, {801,255}, {802,198}, {803,255}, {804,255}, {805,255}, {806,255}, {807,255}, {808,255}, {812,255}, {813,255}, {814,255}, {815,204}, {816,0}, {817,255}, {818,255}, {819,255}, {820,255}, {821,255}, {822,255}, {823,255}, {824,255}, {825,255}, {826,255}, {827,255}, {828,0}, {829,255}, {830,255}, {834,255}, {835,255}, {836,255}, {840,0}, {841,127}, {842,127}, {844,255}, {848,25}, {858,100}, {859,255}, {860,255}, {861,255}, {862,255}, {863,84}, {868,0}, {869,0}, {877,0}, {879,51}, {880,132}, {921,255}, {922,255}, {923,255}, {10000,0}, {10001,0}, {10002,25}, {10003,0}, {10004,25}, {10005,23}, {10006,51}, {10007,0}, {10008,25}, {10009,23}, {10010,51}, {10011,0}, {10012,0}, {10013,25}, {10014,0}, {10015,25}, {10016,23}, {10017,51}, {10018,0}, {10019,0}, {10020,25}, {10021,0}, {10022,25}, {10023,23}, {10024,51}, {10025,0}, {10026,25}, {10027,23}, {10028,51}, {10029,0}, {10030,25}, {10031,23}, {10032,51}, {11000,1}, {11001,127}
     };
-    std::map<S32, U8> female_params = {
+    static constexpr std::pair<S32, U8> female_params[] = {
         {1,33}, {2,61}, {4,85}, {5,23}, {6,58}, {7,127}, {8,63}, {10,85}, {11,63}, {12,42}, {13,0}, {14,85}, {15,63}, {16,36}, {17,85}, {18,95}, {19,153}, {20,63}, {21,34}, {22,0}, {23,63}, {24,109}, {25,88}, {27,132}, {31,63}, {33,136}, {34,81}, {35,85}, {36,103}, {37,136}, {38,127}, {80,0}, {93,203}, {98,0}, {99,0}, {105,127}, {108,0}, {110,0}, {111,127}, {112,0}, {113,0}, {114,127}, {115,0}, {116,0}, {117,0}, {119,127}, {130,114}, {131,127}, {132,99}, {133,63}, {134,127}, {135,140}, {136,127}, {137,127}, {140,0}, {141,0}, {142,0}, {143,191}, {150,0}, {155,104}, {157,0}, {162,0}, {163,0}, {165,0}, {166,0}, {167,0}, {168,0}, {169,0}, {177,0}, {181,145}, {182,216}, {183,133}, {184,0}, {185,127}, {192,0}, {193,127}, {196,170}, {198,0}, {503,0}, {505,127}, {506,127}, {507,109}, {508,85}, {513,127}, {514,127}, {515,63}, {517,85}, {518,42}, {603,100}, {604,216}, {605,214}, {606,204}, {607,204}, {608,204}, {609,51}, {616,25}, {617,89}, {619,76}, {624,204}, {625,0}, {629,127}, {637,0}, {638,0}, {646,144}, {647,85}, {649,127}, {650,132}, {652,127}, {653,85}, {654,0}, {656,127}, {659,127}, {662,127}, {663,127}, {664,127}, {665,127}, {674,59}, {675,127}, {676,85}, {678,127}, {682,127}, {683,106}, {684,47}, {685,79}, {690,127}, {692,127}, {693,204}, {700,63}, {701,0}, {702,0}, {703,0}, {704,0}, {705,127}, {706,127}, {707,0}, {708,0}, {709,0}, {710,0}, {711,127}, {712,0}, {713,159}, {714,0}, {715,0}, {750,178}, {752,127}, {753,36}, {754,85}, {755,131}, {756,127}, {757,127}, {758,127}, {759,153}, {760,95}, {762,0}, {763,140}, {764,74}, {765,27}, {769,127}, {773,127}, {775,0}, {779,214}, {780,204}, {781,198}, {785,0}, {789,0}, {795,63}, {796,30}, {799,127}, {800,226}, {801,255}, {802,198}, {803,255}, {804,255}, {805,255}, {806,255}, {807,255}, {808,255}, {812,255}, {813,255}, {814,255}, {815,204}, {816,0}, {817,255}, {818,255}, {819,255}, {820,255}, {821,255}, {822,255}, {823,255}, {824,255}, {825,255}, {826,255}, {827,255}, {828,0}, {829,255}, {830,255}, {834,255}, {835,255}, {836,255}, {840,0}, {841,127}, {842,127}, {844,255}, {848,25}, {858,100}, {859,255}, {860,255}, {861,255}, {862,255}, {863,84}, {868,0}, {869,0}, {877,0}, {879,51}, {880,132}, {921,255}, {922,255}, {923,255}, {10000,0}, {10001,0}, {10002,25}, {10003,0}, {10004,25}, {10005,23}, {10006,51}, {10007,0}, {10008,25}, {10009,23}, {10010,51}, {10011,0}, {10012,0}, {10013,25}, {10014,0}, {10015,25}, {10016,23}, {10017,51}, {10018,0}, {10019,0}, {10020,25}, {10021,0}, {10022,25}, {10023,23}, {10024,51}, {10025,0}, {10026,25}, {10027,23}, {10028,51}, {10029,0}, {10030,25}, {10031,23}, {10032,51}, {11000,1}, {11001,127}
     };
-    std::map<S32, U8> *params = nullptr;
-    if (getSex() == SEX_MALE)
-        params = &male_params;
-    else
-        params = &female_params;
+    const bool is_male = (getSex() == SEX_MALE);
+    const std::pair<S32, U8>* params = is_male ? male_params : female_params;
+    const size_t count = is_male ? LL_ARRAY_SIZE(male_params) : LL_ARRAY_SIZE(female_params);
 
-    for( auto it = params->begin(); it != params->end(); ++it)
+    for (size_t i = 0; i < count; ++i)
     {
-        LLVisualParam* param = getVisualParam(it->first);
-        if( !param )
+        LLVisualParam* param = getVisualParam(params[i].first);
+        if (!param)
         {
             // invalid id
             break;
         }
 
-        U8 value = it->second;
+        U8 value = params[i].second;
         F32 newWeight = U8_to_F32(value, param->getMinWeight(), param->getMaxWeight());
         // <FS:Ansariel> [Legacy Bake]
         //param->setWeight(newWeight);
@@ -5199,8 +5197,27 @@ void LLVOAvatar::updateDebugText()
 //------------------------------------------------------------------------
 void LLVOAvatar::updateFootstepSounds()
 {
-    if (mIsDummy)
+    if (mIsDummy || !gAudiop || isSitting())
     {
+        mWasOnGroundLeft = false;
+        mWasOnGroundRight = false;
+        return;
+    }
+
+    static LLCachedControl<bool> PlayModeUISndFootsteps(gSavedSettings, "PlayModeUISndFootsteps");
+    if (!PlayModeUISndFootsteps)
+    {
+        mWasOnGroundLeft = false;
+        mWasOnGroundRight = false;
+        return;
+    }
+
+    const LLUUID AGENT_FOOTSTEP_ANIMS[] = {ANIM_AGENT_WALK, ANIM_AGENT_RUN, ANIM_AGENT_LAND};
+    const S32 NUM_AGENT_FOOTSTEP_ANIMS = LL_ARRAY_SIZE(AGENT_FOOTSTEP_ANIMS);
+    if (!isAnyAnimationSignaled(AGENT_FOOTSTEP_ANIMS, NUM_AGENT_FOOTSTEP_ANIMS))
+    {
+        mWasOnGroundLeft = false;
+        mWasOnGroundRight = false;
         return;
     }
 
@@ -5220,27 +5237,17 @@ void LLVOAvatar::updateFootstepSounds()
     F32 leftElev = llmax(-0.2f, ankle_left_pos_agent.mV[VZ] - ankle_left_ground_agent.mV[VZ]);
     F32 rightElev = llmax(-0.2f, ankle_right_pos_agent.mV[VZ] - ankle_right_ground_agent.mV[VZ]);
 
-    if (!isSitting())
+    if (!mInAir)
     {
-        //-------------------------------------------------------------------------
-        // Figure out which foot is on ground
-        //-------------------------------------------------------------------------
-        if (!mInAir)
+        if ((leftElev < 0.0f) || (rightElev < 0.0f))
         {
-            if ((leftElev < 0.0f) || (rightElev < 0.0f))
-    {
-                ankle_left_pos_agent = mFootLeftp->getWorldPosition();
-                ankle_right_pos_agent = mFootRightp->getWorldPosition();
-                leftElev = ankle_left_pos_agent.mV[VZ] - ankle_left_ground_agent.mV[VZ];
-                rightElev = ankle_right_pos_agent.mV[VZ] - ankle_right_ground_agent.mV[VZ];
-            }
+            ankle_left_pos_agent = mFootLeftp->getWorldPosition();
+            ankle_right_pos_agent = mFootRightp->getWorldPosition();
+            leftElev = ankle_left_pos_agent.mV[VZ] - ankle_left_ground_agent.mV[VZ];
+            rightElev = ankle_right_pos_agent.mV[VZ] - ankle_right_ground_agent.mV[VZ];
         }
     }
 
-    const LLUUID AGENT_FOOTSTEP_ANIMS[] = {ANIM_AGENT_WALK, ANIM_AGENT_RUN, ANIM_AGENT_LAND};
-    const S32 NUM_AGENT_FOOTSTEP_ANIMS = LL_ARRAY_SIZE(AGENT_FOOTSTEP_ANIMS);
-
-    if ( gAudiop && isAnyAnimationSignaled(AGENT_FOOTSTEP_ANIMS, NUM_AGENT_FOOTSTEP_ANIMS) )
     {
         bool playSound = false;
         LLVector3 foot_pos_agent;
@@ -5257,19 +5264,15 @@ void LLVOAvatar::updateFootstepSounds()
 
         // did right foot hit the ground?
         if ( onGroundRight && !mWasOnGroundRight )
-    {
+        {
             foot_pos_agent = ankle_right_pos_agent;
             playSound = true;
-    }
+        }
 
         mWasOnGroundLeft = onGroundLeft;
         mWasOnGroundRight = onGroundRight;
 
-        // <FS:PP> FIRE-3169: Option to change the default footsteps sound
-        // if ( playSound )
-        static LLCachedControl<bool> PlayModeUISndFootsteps(gSavedSettings, "PlayModeUISndFootsteps");
-        if ( playSound && PlayModeUISndFootsteps )
-        // </FS:PP>
+        if ( playSound )
         {
             const F32 STEP_VOLUME = 0.1f;
             const LLUUID& step_sound_id = getStepSound();
@@ -7509,8 +7512,7 @@ LLJoint* LLVOAvatar::getJoint(std::string_view name)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
     //<FS:Ansariel> Joint-lookup improvements
-    //joint_map_t::iterator iter = mJointMap.find( name );
-    joint_map_t::iterator iter = mJointMap.find(name.data());
+    joint_map_t::iterator iter = mJointMap.find(name);
 
     LLJoint* jointp = nullptr;
 
@@ -8539,7 +8541,28 @@ void LLVOAvatar::dirtyMesh(S32 priority)
 //-----------------------------------------------------------------------------
 LLViewerJoint*  LLVOAvatar::getViewerJoint(S32 idx)
 {
-    return dynamic_cast<LLViewerJoint*>(mMeshLOD[idx]);
+    if (idx < 0 || static_cast<size_t>(idx) >= mMeshLOD.size())
+    {
+        return nullptr;
+    }
+    LLAvatarJoint* joint = mMeshLOD[idx];
+    if (!joint)
+    {
+        return nullptr;
+    }
+    if (static_cast<size_t>(idx) < mViewerMeshLOD.size() &&
+        mViewerMeshLOD[idx] &&
+        static_cast<LLAvatarJoint*>(mViewerMeshLOD[idx]) == joint)
+    {
+        return mViewerMeshLOD[idx];
+    }
+    if (mViewerMeshLOD.size() != mMeshLOD.size())
+    {
+        mViewerMeshLOD.assign(mMeshLOD.size(), nullptr);
+    }
+    LLViewerJoint* vj = dynamic_cast<LLViewerJoint*>(joint);
+    mViewerMeshLOD[idx] = vj;
+    return vj;
 }
 
 //-----------------------------------------------------------------------------

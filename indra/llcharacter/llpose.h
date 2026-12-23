@@ -84,22 +84,35 @@ const S32 JSB_NUM_JOINT_STATES = 6;
 class alignas(16) LLJointStateBlender
 {
     LL_ALIGN_NEW
+public:
+    struct CachedTRS
+    {
+        LLVector3    mPosition;
+        LLVector3    mScale{ 1.f, 1.f, 1.f };
+        LLQuaternion mRotation;
+    };
+
 protected:
-    LLPointer<LLJointState> mJointStates[JSB_NUM_JOINT_STATES];
+    LLJointState*   mJointStates[JSB_NUM_JOINT_STATES];
     S32             mPriorities[JSB_NUM_JOINT_STATES];
     bool            mAdditiveBlends[JSB_NUM_JOINT_STATES];
+    U8              mNumStates = 0;
 public:
     LLJointStateBlender();
     ~LLJointStateBlender();
     void blendJointStates(bool apply_now = true);
-    bool addJointState(const LLPointer<LLJointState>& joint_state, S32 priority, bool additive_blend);
+    bool addJointState(LLJointState* joint_state, S32 priority, bool additive_blend);
+    bool addJointState(const LLPointer<LLJointState>& joint_state, S32 priority, bool additive_blend)
+    {
+        return addJointState(joint_state.get(), priority, additive_blend);
+    }
     void interpolate(F32 u);
     void clear();
     void resetCachedJoint();
 
 public:
-    LLJoint mJointCache;
-    bool    mInActiveList = false;
+    CachedTRS mJointCache;
+    bool      mInActiveList = false;
 };
 
 class LLMotion;

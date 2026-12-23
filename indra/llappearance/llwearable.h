@@ -118,7 +118,7 @@ public:
     void                getVisualParams(visual_param_vec_t &list);
     // <FS:Ansariel> [Legacy Bake]
     //void              animateParams(F32 delta);
-    void                animateParams(F32 delta, bool upload_bake);
+    bool                animateParams(F32 delta, bool upload_bake);
 
     LLColor4            getClothesColor(S32 te) const;
     // <FS:Ansariel> [Legacy Bake]

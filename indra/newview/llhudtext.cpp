@@ -361,6 +361,7 @@ void LLHUDText::setString(const std::string &text_utf8)
 void LLHUDText::clearString()
 {
     mTextSegments.clear();
+    mSizeDirty = true;
 }
 
 
@@ -369,6 +370,7 @@ void LLHUDText::addLine(const std::string &text_utf8,
                         const LLFontGL::StyleFlags style,
                         const LLFontGL* font)
 {
+    mSizeDirty = true;
     LLWString wline = utf8str_to_wstring(text_utf8);
     if (!wline.empty())
     {
@@ -408,7 +410,11 @@ void LLHUDText::setZCompare(const bool zcompare)
 
 void LLHUDText::setFont(const LLFontGL* font)
 {
-    mFontp = font;
+    if (mFontp != font)
+    {
+        mFontp = font;
+        mSizeDirty = true;
+    }
 }
 
 
@@ -619,6 +625,7 @@ LLVector2 LLHUDText::updateScreenPos(LLVector2 &offset)
 
 void LLHUDText::updateSize()
 {
+    mSizeDirty = false;
     F32 height = 0.f;
     F32 width = 0.f;
 
@@ -702,8 +709,11 @@ void LLHUDText::updateAll()
     {
         LLHUDText* textp = (*text_it);
         textp->mTargetPositionOffset.clearVec();
-        textp->updateSize();
         textp->updateVisibility();
+        if (textp->mVisible && textp->mSizeDirty)
+        {
+            textp->updateSize();
+        }
     }
 
     // sort back to front for rendering purposes
@@ -788,6 +798,7 @@ void LLHUDText::reshape()
     for (text_it = sTextObjects.begin(); text_it != sTextObjects.end(); ++text_it)
     {
         LLHUDText* textp = (*text_it);
+        textp->mSizeDirty = true;
         std::vector<LLHUDTextSegment>::iterator segment_iter;
         for (segment_iter = textp->mTextSegments.begin();
              segment_iter != textp->mTextSegments.end(); ++segment_iter )
@@ -801,17 +812,14 @@ void LLHUDText::reshape()
 
 F32 LLHUDText::LLHUDTextSegment::getWidth(const LLFontGL* font)
 {
-    std::map<const LLFontGL*, F32>::iterator iter = mFontWidthMap.find(font);
-    if (iter != mFontWidthMap.end())
+    if (mWidthFont == font && mCachedWidth >= 0.f)
     {
-        return iter->second;
+        return mCachedWidth;
     }
-    else
-    {
-        F32 width = font->getWidthF32(mText.c_str());
-        mFontWidthMap[font] = width;
-        return width;
-    }
+    F32 width = font->getWidthF32(mText.c_str());
+    mWidthFont = font;
+    mCachedWidth = width;
+    return width;
 }
 
 // [RLVa:KB] - Checked: RLVa-2.0.3

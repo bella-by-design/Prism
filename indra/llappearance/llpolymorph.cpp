@@ -575,9 +575,6 @@ void LLPolyMorphTarget::apply( ESex avatar_sex )
         LLVector4a *scaled_normals = mMesh->getScaledNormals();
         LLVector4a *normals = mMesh->getWritableNormals();
 
-        LLVector4a *scaled_binormals = mMesh->getScaledBinormals();
-        LLVector4a *binormals = mMesh->getWritableBinormals();
-
         LLVector4a *clothing_weights = mMesh->getWritableClothingWeights();
         LLVector2 *tex_coords = mMesh->getWritableTexCoords();
 
@@ -617,25 +614,6 @@ void LLPolyMorphTarget::apply( ESex avatar_sex )
             //
             norm.normalize3fast();
             normals[vert_index_mesh] = norm;
-
-            // calculate new binormals
-            LLVector4a binorm = mMorphData->mBinormals[vert_index_morph];
-
-            // guard against degenerate input data before we create NaNs below!
-            //
-            if (!binorm.isFinite3() || (binorm.dot3(binorm).getF32() <= F_APPROXIMATELY_ZERO))
-            {
-                binorm.set(1,0,0,1);
-            }
-
-            binorm.mul(delta_weight*maskWeight*NORMAL_SOFTEN_FACTOR);
-            scaled_binormals[vert_index_mesh].add(binorm);
-            LLVector4a tangent;
-            tangent.setCross3(scaled_binormals[vert_index_mesh], norm);
-            LLVector4a& normalized_binormal = binormals[vert_index_mesh];
-
-            normalized_binormal.setCross3(norm, tangent);
-            normalized_binormal.normalize3fast();
 
             tex_coords[vert_index_mesh] += mMorphData->mTexCoords[vert_index_morph] * delta_weight * maskWeight;
         }
@@ -679,7 +657,6 @@ void    LLPolyMorphTarget::applyMask(const U8 *maskTextureData, S32 width, S32 h
         {
             LLVector4a *coords = mMesh->getWritableCoords();
             LLVector4a *scaled_normals = mMesh->getScaledNormals();
-            LLVector4a *scaled_binormals = mMesh->getScaledBinormals();
             LLVector2 *tex_coords = mMesh->getWritableTexCoords();
 
             LLVector4Logical clothing_mask;
@@ -703,10 +680,6 @@ void    LLPolyMorphTarget::applyMask(const U8 *maskTextureData, S32 width, S32 h
                 t = mMorphData->mNormals[vert];
                 t.mul(lastMaskWeight*NORMAL_SOFTEN_FACTOR);
                 scaled_normals[out_vert].sub(t);
-
-                t = mMorphData->mBinormals[vert];
-                t.mul(lastMaskWeight*NORMAL_SOFTEN_FACTOR);
-                scaled_binormals[out_vert].sub(t);
 
                 tex_coords[out_vert] -= mMorphData->mTexCoords[vert] * lastMaskWeight;
 

@@ -51,8 +51,10 @@ class LLViewerPart : public LLPartData
 {
 public:
     ~LLViewerPart();
-public:
     LLViewerPart();
+
+    static void* operator new(size_t size);
+    static void operator delete(void* ptr) noexcept;
 
     void init(LLPointer<LLViewerPartSource> sourcep, LLViewerTexture *imagep, LLVPCallback cb);
 
@@ -122,6 +124,7 @@ public:
 
     F32 mSkippedTime;
     bool mHud;
+    bool mNeedsRebuild = false;
 
 protected:
     LLVector3 mCenterAgent;
@@ -155,13 +158,14 @@ public:
     static bool shouldAddPart(); // Just decides whether this particle should be added or not (for particle count capping)
     F32 maxRate() // Return maximum particle generation rate
     {
-        if (sParticleCount >= MAX_PART_COUNT)
+        const S32 cur_count = sParticleCount.load(std::memory_order_relaxed);
+        if (cur_count >= MAX_PART_COUNT)
         {
             return 1.f;
         }
-        if (sParticleCount > PART_THROTTLE_THRESHOLD*sMaxParticleCount)
+        if (cur_count > PART_THROTTLE_THRESHOLD*sMaxParticleCount)
         {
-            return (((F32)sParticleCount/(F32)sMaxParticleCount)-PART_THROTTLE_THRESHOLD)*PART_THROTTLE_RESCALE;
+            return (((F32)cur_count/(F32)sMaxParticleCount)-PART_THROTTLE_THRESHOLD)*PART_THROTTLE_RESCALE;
         }
         return 0.f;
     }
@@ -177,7 +181,7 @@ public:
 
     friend class LLViewerPartGroup;
 
-    bool aboveParticleLimit() const { return sParticleCount > sMaxParticleCount; }
+    bool aboveParticleLimit() const { return sParticleCount.load(std::memory_order_relaxed) > sMaxParticleCount; }
     static void setMaxPartCount(const S32 max_parts)    { sMaxParticleCount = max_parts; }
     static S32  getMaxPartCount()                       { return sMaxParticleCount; }
 

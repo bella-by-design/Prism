@@ -63,14 +63,15 @@ protected:
         {}
         F32 getWidth(const LLFontGL* font);
         const LLWString& getText() const { return mText; }
-        void clearFontWidthMap() { mFontWidthMap.clear(); }
+        void clearFontWidthMap() { mWidthFont = nullptr; mCachedWidth = -1.f; }
 
         LLColor4                mColor;
         LLFontGL::StyleFlags    mStyle;
         const LLFontGL*         mFont;
     private:
         LLWString               mText;
-        std::map<const LLFontGL*, F32> mFontWidthMap;
+        const LLFontGL*         mWidthFont = nullptr;
+        F32                     mCachedWidth = -1.f;
     };
 
 public:
@@ -117,10 +118,11 @@ public:
     void setVisibleOffScreen(bool visible) { mVisibleOffScreen = visible; }
 
     // mMaxLines of -1 means unlimited lines.
-    void setMaxLines(S32 max_lines) { mMaxLines = max_lines; }
+    void setMaxLines(S32 max_lines) { if (mMaxLines != max_lines) { mMaxLines = max_lines; mSizeDirty = true; } }
     void setFadeDistance(F32 fade_distance, F32 fade_range) { mFadeDistance = fade_distance; mFadeRange = fade_range; }
     void updateVisibility();
     LLVector2 updateScreenPos(LLVector2 &offset_target);
+    LLVector2 updateScreenPosCached(const LLVector2& offset_target, const LLRect& world_rect);
     void updateSize();
 //  void setMass(F32 mass) { mMass = llmax(0.1f, mass); }
     void setTextAlignment(ETextAlignment alignment) { mTextAlignment = alignment; }
@@ -182,6 +184,9 @@ private:
     EVertAlignment  mVertAlignment;
     S32             mLOD;
     bool            mHidden;
+    bool            mSizeDirty = true;
+    LLVector3       mCachedXPixelVec;
+    LLVector3       mCachedYPixelVec;
     LLPointer<LLUIImage> mRoundedRectImgp;
     LLPointer<LLUIImage> mRoundedRectTopImgp;
 

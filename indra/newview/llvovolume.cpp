@@ -694,12 +694,15 @@ void LLVOVolume::animateTextures()
                 return;
             }
         }
-        shrinkWrap();
         F32 off_s = 0.f, off_t = 0.f, scale_s = 1.f, scale_t = 1.f, rot = 0.f;
         S32 result = mTextureAnimp->animateTextures(off_s, off_t, scale_s, scale_t, rot);
 
         if (result)
         {
+            if (!mShouldShrinkWrap)
+            {
+                shrinkWrap();
+            }
             if (!mTexAnimMode)
             {
                 mFaceMappingChanged = true;
@@ -897,7 +900,11 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
     const S32 num_faces = mDrawable->getNumFaces();
     F32 min_vsize=999999999.f, max_vsize=0.f;
     LLViewerCamera* camera = LLViewerCamera::getInstance();
-    std::stringstream debug_text;
+    const bool is_hud = isHUDAttachment();
+    const bool is_self_attach = !is_hud && isAttachment() && getAvatar() && getAvatar()->isSelf();
+    const bool debug_tex_prio = gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_TEXTURE_PRIORITY);
+    const bool debug_face_area = !debug_tex_prio && gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_FACE_AREA);
+    std::string debug_text;
     for (S32 i = 0; i < num_faces; i++)
     {
         LLFace* face = mDrawable->getFace(i);
@@ -931,7 +938,7 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
         F32 vsize;
         F32 old_size = face->getVirtualSize();
 
-        if (isHUDAttachment())
+        if (is_hud)
         {
             F32 area = (F32) camera->getScreenPixelArea();
             vsize = area;
@@ -942,19 +949,15 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
         else
         {
             vsize = face->getTextureVirtualSize();
-            if (isAttachment())
+            if (is_self_attach)
             {
-                const LLVOAvatar* av = getAvatar();
-                if (av && av->isSelf())
+                for (U32 ch = ch_min; ch <= ch_max; ++ch)
                 {
-                    for (U32 ch = ch_min; ch <= ch_max; ++ch)
+                    if (LLViewerTexture* tex = face->getTexture(ch))
                     {
-                        if (LLViewerTexture* tex = face->getTexture(ch))
+                        if (tex->getBoostLevel() < LLGLTexture::BOOST_AVATAR_SELF)
                         {
-                            if (tex->getBoostLevel() < LLGLTexture::BOOST_AVATAR_SELF)
-                            {
-                                tex->setBoostLevel(LLGLTexture::BOOST_AVATAR_SELF);
-                            }
+                            tex->setBoostLevel(LLGLTexture::BOOST_AVATAR_SELF);
                         }
                     }
                 }
@@ -975,17 +978,6 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
             if ((vsize > MIN_TEX_ANIM_SIZE) != (old_size > MIN_TEX_ANIM_SIZE))
             {
                 gPipeline.markRebuild(mDrawable, LLDrawable::REBUILD_TCOORD);
-                // dirtyGeom+markRebuild tells the engine to call
-                // LLVolumeGeometryManager::rebuildGeom, which rebuilds the
-                // LLDrawInfo for the spatial group containing this LLFace,
-                // safely copying the mTextureMatrix from the LLFace the the
-                // LLDrawInfo. While it's not ideal to call it here, prims with
-                // animated faces get moved to a smaller partition to reduce
-                // side-effects of their updates (see shrinkWrap in
-                // LLVOVolume::animateTextures).
-                // <FS:Beq> LLDrawInfo now shares ownership of the live matrix;
-                // retired batches keep it alive until the rebuild releases them.
-                // </FS:Beq>
                 if (mDrawable->getSpatialGroup())
                 {
                     mDrawable->getSpatialGroup()->dirtyGeom();
@@ -994,15 +986,20 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
             }
         }
 
-        if (gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_TEXTURE_PRIORITY))
+        if (debug_tex_prio)
         {
             LLViewerFetchedTexture* img = LLViewerTextureManager::staticCastToFetchedTexture(imagep) ;
             if(img)
             {
-                debug_text << img->getDiscardLevel() << ":" << img->getDesiredDiscardLevel() << ":" << img->getWidth() << ":" << (S32) sqrtf(vsize) << ":" << (S32) sqrtf(img->getMaxVirtualSize()) << "\n";
+                debug_text += llformat("%d:%d:%d:%d:%d\n",
+                    img->getDiscardLevel(),
+                    img->getDesiredDiscardLevel(),
+                    img->getWidth(),
+                    (S32)sqrtf(vsize),
+                    (S32)sqrtf(img->getMaxVirtualSize()));
             }
         }
-        else if (gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_FACE_AREA))
+        else if (debug_face_area)
         {
             F32 pri = mPixelArea;
             if (pri < min_vsize) min_vsize = pri;
@@ -1059,10 +1056,9 @@ void LLVOVolume::updateTextureVirtualSize(bool forced)
     {
         setDebugText(llformat("%.0f:%.0f", (F32) sqrt(min_vsize),(F32) sqrt(max_vsize)));
     }
-    else if (gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_TEXTURE_PRIORITY))
+    else if (debug_tex_prio)
     {
-        //setDebugText(llformat("%.0f:%.0f", (F32) sqrt(min_vsize),(F32) sqrt(max_vsize)));
-        setDebugText(debug_text.str());
+        setDebugText(debug_text);
     }
     else if (gPipeline.hasRenderDebugMask(LLPipeline::RENDER_DEBUG_FACE_AREA))
     {
@@ -1293,7 +1289,6 @@ bool LLVOVolume::setVolume(const LLVolumeParams &params_in, const S32 detail, bo
 
         if (isSculpted())
         {
-            updateSculptTexture();
             // if it's a mesh
             if ((volume_params.getSculptType() & LL_SCULPT_TYPE_MASK) == LL_SCULPT_TYPE_MESH)
             {
@@ -1301,6 +1296,7 @@ bool LLVOVolume::setVolume(const LLVolumeParams &params_in, const S32 detail, bo
                 {
                     mSkinInfo = nullptr;
                     mSkinInfoUnavaliable = false;
+                    mLastRiggingInfoLOD = -1;
                 }
 
                 if (!getVolume()->isMeshAssetLoaded())
@@ -1442,6 +1438,7 @@ void LLVOVolume::updateVisualComplexity()
 void LLVOVolume::notifyMeshLoaded()
 {
     mSculptChanged = true;
+    mLastRiggingInfoLOD = -1;
     gPipeline.markRebuild(mDrawable, LLDrawable::REBUILD_GEOMETRY);
 
     if (!mSkinInfo && !mSkinInfoUnavaliable)
@@ -1473,6 +1470,7 @@ void LLVOVolume::notifySkinInfoLoaded(const LLMeshSkinInfo* skin)
 {
     mSkinInfoUnavaliable = false;
     mSkinInfo = skin;
+    mLastRiggingInfoLOD = -1;
 
     notifyMeshLoaded();
 }
@@ -4133,7 +4131,7 @@ void LLVOVolume::updateRiggingInfo()
         LLVolume *volume = getVolume();
         if (skin && avatar && volume)
         {
-            if (getLOD()>mLastRiggingInfoLOD || getLOD()==3)
+            if (getLOD() > mLastRiggingInfoLOD)
             {
                 // Rigging info may need update
                 mJointRiggingInfoTab.clear();

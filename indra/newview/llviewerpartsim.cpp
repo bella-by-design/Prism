@@ -28,6 +28,7 @@
 
 #include "llviewerpartsim.h"
 
+#include "llthread.h"
 #include "llviewercontrol.h"
 
 #include "llagent.h"
@@ -72,6 +73,76 @@ F32 calc_desired_size(LLViewerCamera* camera, LLVector3 pos, LLVector2 scale)
     return llclamp(desired_size, scale.magVec()*0.5f, PART_SIM_BOX_SIDE*2);
 }
 
+namespace
+{
+    struct LLViewerPartSlabPool
+    {
+        alignas(alignof(LLViewerPart)) U8 mStorage[LL_MAX_PARTICLE_COUNT * sizeof(LLViewerPart)];
+        U16 mFreeIndices[LL_MAX_PARTICLE_COUNT];
+        U32 mFreeCount = 0;
+        U32 mNextFresh = 0;
+
+        void* allocate() noexcept
+        {
+            if (mFreeCount > 0)
+            {
+                const U16 idx = mFreeIndices[--mFreeCount];
+                return mStorage + static_cast<size_t>(idx) * sizeof(LLViewerPart);
+            }
+            if (mNextFresh < LL_MAX_PARTICLE_COUNT)
+            {
+                const U32 idx = mNextFresh++;
+                return mStorage + static_cast<size_t>(idx) * sizeof(LLViewerPart);
+            }
+            return nullptr;
+        }
+
+        bool deallocate(void* ptr) noexcept
+        {
+            const U8* byte_ptr = static_cast<const U8*>(ptr);
+            if (byte_ptr >= mStorage && byte_ptr < mStorage + sizeof(mStorage))
+            {
+                const size_t offset = static_cast<size_t>(byte_ptr - mStorage);
+                const U16 idx = static_cast<U16>(offset / sizeof(LLViewerPart));
+                mFreeIndices[mFreeCount++] = idx;
+                return true;
+            }
+            return false;
+        }
+    };
+
+    LLViewerPartSlabPool& get_viewer_part_pool() noexcept
+    {
+        static LLViewerPartSlabPool sPool;
+        return sPool;
+    }
+}
+
+void* LLViewerPart::operator new(size_t size)
+{
+    if (size == sizeof(LLViewerPart) && on_main_thread())
+    {
+        if (void* slot = get_viewer_part_pool().allocate())
+        {
+            return slot;
+        }
+    }
+    return ::operator new(size);
+}
+
+void LLViewerPart::operator delete(void* ptr) noexcept
+{
+    if (!ptr)
+    {
+        return;
+    }
+    if (on_main_thread() && get_viewer_part_pool().deallocate(ptr))
+    {
+        return;
+    }
+    ::operator delete(ptr);
+}
+
 LLViewerPart::LLViewerPart() :
     mPartID(0),
     mLastUpdateTime(0.f),
@@ -82,7 +153,7 @@ LLViewerPart::LLViewerPart() :
     mPartSourcep = nullptr;
     mParent      = nullptr;
     mChild       = nullptr;
-    ++LLViewerPartSim::sParticleCount2 ;
+    LLViewerPartSim::sParticleCount2.fetch_add(1, std::memory_order_relaxed);
 }
 
 LLViewerPart::~LLViewerPart()
@@ -107,7 +178,7 @@ LLViewerPart::~LLViewerPart()
 
     mPartSourcep = nullptr;
 
-    --LLViewerPartSim::sParticleCount2 ;
+    LLViewerPartSim::sParticleCount2.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void LLViewerPart::init(LLPointer<LLViewerPartSource> sourcep, LLViewerTexture *imagep, LLVPCallback cb)
@@ -205,7 +276,7 @@ LLViewerPartGroup::~LLViewerPartGroup()
     }
     mParticles.clear();
 
-    LLViewerPartSim::sParticleCount -= count; // <FS:Beq/> FIRE-34600 - bugsplat AVX2 particle count mismatch
+    LLViewerPartSim::sParticleCount.fetch_sub(count, std::memory_order_relaxed); // <FS:Beq/> FIRE-34600 - bugsplat AVX2 particle count mismatch
 }
 
 void LLViewerPartGroup::cleanup()
@@ -264,11 +335,11 @@ bool LLViewerPartGroup::addPart(LLViewerPart* part, F32 desired_size)
         return false;
     }
 
-    gPipeline.markRebuild(mVOPartGroupp->mDrawable, LLDrawable::REBUILD_ALL);
+    mNeedsRebuild = true;
 
     mParticles.push_back(part);
     part->mSkipOffset=mSkippedTime;
-    ++LLViewerPartSim::sParticleCount; // <FS:Beq/> FIRE-34600 - bugsplat AVX2 particle count mismatch
+    LLViewerPartSim::sParticleCount.fetch_add(1, std::memory_order_relaxed); // <FS:Beq/> FIRE-34600 - bugsplat AVX2 particle count mismatch
     return true;
 }
 
@@ -774,7 +845,8 @@ void LLViewerPartSim::updateSimulation()
 
             if (upd && vobj && (vobj->getPCode() == LL_PCODE_VOLUME))
             {
-                if(vobj->getAvatar() && vobj->getAvatar()->isTooComplex() && vobj->getAvatar()->isTooSlow())
+                LLVOAvatar* av = vobj->getAvatar();
+                if (av && av->isTooComplex() && av->isTooSlow())
                 {
                     upd = false;
                 }
@@ -835,6 +907,7 @@ void LLViewerPartSim::updateSimulation()
             if (vobj && !vobj->isDead() && vobj->mDrawable)
             {
                 gPipeline.markRebuild(vobj->mDrawable, LLDrawable::REBUILD_ALL);
+                mViewerPartGroups[i]->mNeedsRebuild = false;
             }
             mViewerPartGroups[i]->updateParticles(dt * visirate);
             mViewerPartGroups[i]->mSkippedTime=0.0f;
@@ -849,6 +922,14 @@ void LLViewerPartSim::updateSimulation()
         else
         {
             mViewerPartGroups[i]->mSkippedTime+=dt;
+            if (mViewerPartGroups[i]->mNeedsRebuild)
+            {
+                if (vobj && !vobj->isDead() && vobj->mDrawable)
+                {
+                    gPipeline.markRebuild(vobj->mDrawable, LLDrawable::REBUILD_ALL);
+                }
+                mViewerPartGroups[i]->mNeedsRebuild = false;
+            }
         }
 
     }

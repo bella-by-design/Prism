@@ -297,6 +297,14 @@ protected:
 
     typedef std::map<std::string, void *> animation_data_map_t;
     animation_data_map_t mAnimationData;
+    void*               mLookAtPointData = nullptr;
+    void*               mHandPoseData = nullptr;
+    void*               mHandPosePriorityData = nullptr;
+    void*               mPelvisOffsetData = nullptr;
+    bool                mHasLookAtPointData = false;
+    bool                mHasHandPoseData = false;
+    bool                mHasHandPosePriorityData = false;
+    bool                mHasPelvisOffsetData = false;
 
     F32                 mPreferredPelvisHeight;
     ESex                mSex;

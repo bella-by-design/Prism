@@ -148,7 +148,14 @@ private:
     LLSafeHandle<LLObjectSelection> mLeftClickSelection;
     bool                mClickActionBuyEnabled;
     bool                mClickActionPayEnabled;
-    LLFrameTimer mDoubleClickTimer;
+    LLFrameTimer        mDoubleClickTimer;
+    LLFrameTimer        mHoverPickTimer;
+    S32                 mLastHoverX = -1;
+    S32                 mLastHoverY = -1;
+    MASK                mLastHoverMask = 0xFFFFFFFFu;
+    LLVector3           mLastHoverCamOrigin;
+    LLVector3           mLastHoverCamAt;
+    LLVector3           mLastHoverCamUp;
 
     // <FS:ND> Keep track of name resolutions we made and delete them if needed to avoid crashing if this instance dies.
 private:

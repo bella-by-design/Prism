@@ -1655,11 +1655,13 @@ bool LLAgentWearables::canWearableBeRemoved(const LLViewerWearable* wearable) co
 
 // <FS:Ansariel> [Legacy Bake]
 //void LLAgentWearables::animateAllWearableParams(F32 delta)
-void LLAgentWearables::animateAllWearableParams(F32 delta, bool upload_bake)
+bool LLAgentWearables::animateAllWearableParams(F32 delta, bool upload_bake)
 {
+    bool any_animating = false;
     for( S32 type = 0; type < LLWearableType::WT_COUNT; ++type )
     {
-        for (S32 count = 0; count < (S32)getWearableCount((LLWearableType::EType)type); ++count)
+        const S32 wearable_count = (S32)getWearableCount((LLWearableType::EType)type);
+        for (S32 count = 0; count < wearable_count; ++count)
         {
             LLViewerWearable *wearable = getViewerWearable((LLWearableType::EType)type,count);
             llassert(wearable);
@@ -1667,10 +1669,11 @@ void LLAgentWearables::animateAllWearableParams(F32 delta, bool upload_bake)
             {
                 // <FS:Ansariel> [Legacy Bake]
                 //wearable->animateParams(delta);
-                wearable->animateParams(delta, upload_bake);
+                any_animating |= wearable->animateParams(delta, upload_bake);
             }
         }
     }
+    return any_animating;
 }
 
 bool LLAgentWearables::moveWearable(const LLViewerInventoryItem* item, bool closer_to_body)

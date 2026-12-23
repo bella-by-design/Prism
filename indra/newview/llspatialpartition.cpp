@@ -3731,6 +3731,19 @@ public:
             mNodeIsDead = true;
     }
 
+    void attach( OctreeNode *aNode )
+    {
+        removeObserver();
+        mNode = aNode;
+        mNodeIsDead = false;
+        mNodeChildrenChanged = false;
+        mNodeDataChanged = false;
+        if ( mNode )
+            mNode->addListener( this );
+        else
+            mNodeIsDead = true;
+    }
+
     ~ndOctreeListener()
     { removeObserver(); }
 
@@ -3750,12 +3763,25 @@ public:
     {
         if( mNode && !getNodeIsDead() )
         {
-            for( typename tListener::iterator itr = mNode->mListeners.begin(); itr != mNode->mListeners.end(); ++itr )
+            auto& listeners = mNode->mListeners;
+            if (!listeners.empty() && listeners.back().get() == this)
             {
-                if( (*itr).get() == this )
+                if (mNode->mPrimaryListener == this)
                 {
-                    mNode->mListeners.erase( itr );
-                    break;
+                    mNode->mPrimaryListener = nullptr;
+                }
+                listeners.pop_back();
+            }
+            else
+            {
+                for( typename tListener::iterator itr = listeners.begin(); itr != listeners.end(); ++itr )
+                {
+                    if( (*itr).get() == this )
+                    {
+                        listeners.erase( itr );
+                        mNode->mPrimaryListener = listeners.empty() ? nullptr : listeners.front().get();
+                        break;
+                    }
                 }
             }
         }
@@ -3766,6 +3792,60 @@ public:
 
 typedef ndOctreeListener< LLViewerOctreeEntry, LLPointer<LLViewerOctreeEntry> > ndDrawableOctreeListener;
 typedef LLPointer< ndDrawableOctreeListener > ndDrawableOctreeListenerPtr;
+
+namespace
+{
+    struct ScopedDrawableOctreeObserver
+    {
+        ndDrawableOctreeListener* mObs = nullptr;
+
+        static std::vector<ndDrawableOctreeListenerPtr>& pool()
+        {
+            static thread_local std::vector<ndDrawableOctreeListenerPtr> sPool;
+            return sPool;
+        }
+
+        static U32& depthCounter()
+        {
+            static thread_local U32 sDepthVal = 0;
+            return sDepthVal;
+        }
+
+        explicit ScopedDrawableOctreeObserver(OctreeNode* node)
+        {
+            auto& p = pool();
+            U32& depth = depthCounter();
+            const U32 slot = depth++;
+            if (slot >= p.size())
+            {
+                p.emplace_back(new ndDrawableOctreeListener(node));
+            }
+            else
+            {
+                p[slot]->attach(node);
+            }
+            mObs = p[slot].get();
+        }
+
+        ~ScopedDrawableOctreeObserver()
+        {
+            if (mObs)
+            {
+                mObs->removeObserver();
+            }
+            U32& depth = depthCounter();
+            if (depth > 0)
+            {
+                --depth;
+            }
+        }
+
+        ScopedDrawableOctreeObserver(const ScopedDrawableOctreeObserver&) = delete;
+        ScopedDrawableOctreeObserver& operator=(const ScopedDrawableOctreeObserver&) = delete;
+
+        ndDrawableOctreeListener* operator->() const { return mObs; }
+    };
+}
 // </FS:ND>
 
 class alignas(16) LLOctreeIntersect : public LLOctreeTraveler<LLViewerOctreeEntry, LLPointer<LLViewerOctreeEntry>>
@@ -3805,7 +3885,7 @@ public:
     virtual void visit(const OctreeNode* branch)
     {
         // <FS:ND> Make sure we catch any changes to this node while we iterate over it
-        ndDrawableOctreeListenerPtr nodeObserver = new ndDrawableOctreeListener ( const_cast<OctreeNode*>(branch) );
+        ScopedDrawableOctreeObserver nodeObserver(const_cast<OctreeNode*>(branch));
 
         // for (OctreeNode::const_element_iter i = branch->getDataBegin(); i != branch->getDataEnd(); ++i)
         for (OctreeNode::const_element_iter i = branch->getDataBegin(); i != branch->getDataEnd(); )
@@ -3833,8 +3913,6 @@ public:
 
             // </FS:ND>
         }
-
-        nodeObserver->removeObserver();
     }
 
     virtual LLDrawable* check(const OctreeNode* node)
@@ -3842,7 +3920,7 @@ public:
         node->accept(this);
 
         // <FS:ND> Make sure we catch any changes to this node while we iterate over it
-        ndDrawableOctreeListenerPtr nodeObserver = new ndDrawableOctreeListener ( const_cast<OctreeNode*>(node) );
+        ScopedDrawableOctreeObserver nodeObserver(const_cast<OctreeNode*>(node));
 
         // for (U32 i = 0; i < node->getChildCount(); i++)
         for (U32 i = 0; i < node->getChildCount(); )
@@ -3903,7 +3981,6 @@ public:
             // </FS:ND>
         }
 
-        nodeObserver->removeObserver();
         return mHit;
     }
 

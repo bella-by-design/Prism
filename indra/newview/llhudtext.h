@@ -78,7 +78,7 @@ protected:
         // </FS:minerjr> [FIRE-35019]
         F32 getWidth(const LLFontGL* font);
         const LLWString& getText() const { return mText; }
-        void clearFontWidthMap() { mFontWidthMap.clear(); }
+        void clearFontWidthMap() { mWidthFont = nullptr; mCachedWidth = -1.f; }
 
         // <FS:minerjr> [FIRE-35019] Add LLHUDNameTag background to floating text and hover highlights
         bool isBlank() { return mbIsBlank; } // Accessor method for checking to see if the current Text Segment is blank
@@ -89,7 +89,8 @@ protected:
         LLFontVertexBuffer      mFontBuffer;
     private:
         LLWString               mText;
-        std::map<const LLFontGL*, F32> mFontWidthMap;
+        const LLFontGL*         mWidthFont = nullptr;
+        F32                     mCachedWidth = -1.f;
         // <FS:minerjr> [FIRE-35019] Add LLHUDNameTag background to floating text and hover highlights
         bool                    mbIsBlank; // True if mText length is 0, or only contains " " characters, otherwise false
         // <FS:minerjr> [FIRE-35019]
@@ -126,7 +127,7 @@ public:
 //  void setVisibleOffScreen(bool visible) { mVisibleOffScreen = visible; }
 
     // mMaxLines of -1 means unlimited lines.
-    void setMaxLines(S32 max_lines) { mMaxLines = max_lines; }
+    void setMaxLines(S32 max_lines) { if (mMaxLines != max_lines) { mMaxLines = max_lines; mSizeDirty = true; } }
     void setFadeDistance(F32 fade_distance, F32 fade_range) { mFadeDistance = fade_distance; mFadeRange = fade_range; }
     void updateVisibility();
     LLVector2 updateScreenPos(LLVector2 &offset_target);
@@ -196,6 +197,7 @@ private:
     ETextAlignment  mTextAlignment;
     EVertAlignment  mVertAlignment;
     bool            mHidden;
+    bool            mSizeDirty = true;
 // [RLVa:KB] - Checked: RLVa-1.0.0
     std::string     mObjText;
 // [/RLVa:KB]

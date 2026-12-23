@@ -105,8 +105,10 @@ public:
                 mJointName(joint_name),
                 mMotionDirectionVec(motion_direction_vec),
                 mParamDriver(nullptr),
+                mDriverParam(nullptr),
                 mParamControllers(controllers),
                 mCharacter(character),
+                mIsSelf(false),
                 mLastTime(0),
                 mPosition_local(0),
                 mVelocityJoint_local(0),
@@ -117,6 +119,8 @@ public:
                 for (U32 i = 0; i < NUM_PARAMS; ++i)
                 {
                     mParamCache[i] = nullptr;
+                    mParamCacheResolved[i] = false;
+                    mDefaultValues[i] = 0.f;
                 }
         }
 
@@ -134,37 +138,31 @@ protected:
 
         F32 getParamValue(eParamName param)
         {
-            static std::string controller_key[] =
+            if (!mParamCacheResolved[param])
             {
-                "Smoothing",
-                "Mass",
-                "Gravity",
-                "Spring",
-                "Gain",
-                "Damping",
-                "Drag",
-                "MaxEffect"
-            };
-
-            if (!mParamCache[param])
-            {
-                const controller_map_t::const_iterator& entry = mParamControllers.find(controller_key[param]);
-                if (entry == mParamControllers.end())
+                static const char* const controller_key[NUM_PARAMS] =
                 {
-                        return sDefaultController[controller_key[param]];
+                    "Smoothing",
+                    "Mass",
+                    "Gravity",
+                    "Spring",
+                    "Gain",
+                    "Damping",
+                    "Drag",
+                    "MaxEffect"
+                };
+                mParamCacheResolved[param] = true;
+                auto default_it = sDefaultController.find(controller_key[param]);
+                mDefaultValues[param] = (default_it != sDefaultController.end()) ? default_it->second : 0.f;
+
+                const controller_map_t::const_iterator entry = mParamControllers.find(controller_key[param]);
+                if (entry != mParamControllers.end())
+                {
+                    mParamCache[param] = mCharacter->getVisualParam(entry->second.c_str());
                 }
-                const std::string& param_name = (*entry).second.c_str();
-                mParamCache[param] = mCharacter->getVisualParam(param_name.c_str());
             }
 
-            if (mParamCache[param])
-            {
-                return mParamCache[param]->getWeight();
-            }
-            else
-            {
-                return sDefaultController[controller_key[param]];
-            }
+            return mParamCache[param] ? mParamCache[param]->getWeight() : mDefaultValues[param];
         }
 
 
@@ -190,14 +188,18 @@ private:
         LLVector3 mPosition_world;
 
         LLViewerVisualParam *mParamDriver;
+        LLDriverParam *mDriverParam;
         const controller_map_t mParamControllers;
 
         LLPointer<LLJointState> mJointState;
         LLCharacter *mCharacter;
+        bool mIsSelf;
 
         F32 mLastTime;
 
         LLVisualParam* mParamCache[NUM_PARAMS];
+        bool mParamCacheResolved[NUM_PARAMS];
+        F32 mDefaultValues[NUM_PARAMS];
 
         static default_controller_map_t sDefaultController;
 };
@@ -229,6 +231,8 @@ bool LLPhysicsMotion::initialize()
                 LL_INFOS() << "Failure reading in  [ " << mParamDriverName << " ]" << LL_ENDL;
                 return false;
         }
+        mDriverParam = dynamic_cast<LLDriverParam*>(mParamDriver);
+        mIsSelf = (dynamic_cast<LLVOAvatarSelf*>(mCharacter) != nullptr);
 
         return true;
 }
@@ -262,6 +266,7 @@ void LLPhysicsMotionController::onDeactivate()
 LLMotion::LLMotionInitStatus LLPhysicsMotionController::onInitialize(LLCharacter *character)
 {
         mCharacter = character;
+        mAvatar = dynamic_cast<LLVOAvatar*>(character);
 
         mMotions.clear();
 
@@ -462,12 +467,9 @@ bool LLPhysicsMotionController::onUpdate(F32 time, U8* joint_mask)
     }
 
     // Skip physics simulation & visual-param morphs for off-screen non-self avatars
-    if (LLVOAvatar* av = dynamic_cast<LLVOAvatar*>(mCharacter))
+    if (mAvatar && !mAvatar->isSelf() && !mAvatar->isVisible())
     {
-        if (!av->isSelf() && !av->isVisible())
-        {
-            return true;
-        }
+        return true;
     }
 
     bool update_visuals = false;
@@ -678,7 +680,7 @@ bool LLPhysicsMotion::onUpdate(F32 time)
                                    0.0f,
                                    1.0f);
 
-        LLDriverParam *driver_param = dynamic_cast<LLDriverParam *>(mParamDriver);
+        LLDriverParam *driver_param = mDriverParam;
         llassert_always(driver_param);
         if (driver_param)
         {
@@ -715,10 +717,9 @@ bool LLPhysicsMotion::onUpdate(F32 time)
         const F32 area_for_max_settings = 0.0;
         const F32 area_for_min_settings = 1400.0;
         const F32 area_for_this_setting = area_for_max_settings + (area_for_min_settings-area_for_max_settings)*(1.0f-lod_factor);
-            const F32 pixel_area = sqrtf(mCharacter->getPixelArea());
+        const F32 pixel_area = sqrtf(mCharacter->getPixelArea());
 
-        const bool is_self = (dynamic_cast<LLVOAvatarSelf *>(mCharacter) != nullptr);
-        if ((pixel_area > area_for_this_setting) || is_self)
+        if ((pixel_area > area_for_this_setting) || mIsSelf)
         {
             const F32 position_diff_local = llabs(mPositionLastUpdate_local-position_new_local_clamped);
             const F32 min_delta = (1.0001f-lod_factor)*0.4f;

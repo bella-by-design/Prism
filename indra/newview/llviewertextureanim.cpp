@@ -27,6 +27,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "llviewertextureanim.h"
+#include "lldrawable.h"
 #include "llvovolume.h"
 
 #include "llmath.h"
@@ -69,9 +70,31 @@ void LLViewerTextureAnim::reset()
 //static
 void LLViewerTextureAnim::updateClass()
 {
-    for (std::vector<LLViewerTextureAnim*>::iterator iter = sInstanceList.begin(); iter != sInstanceList.end(); ++iter)
+    for (LLViewerTextureAnim* animp : sInstanceList)
     {
-        (*iter)->mVObj->animateTextures();
+        LLVOVolume* vobj = animp->mVObj;
+        if (!vobj || vobj->isDead())
+        {
+            continue;
+        }
+        if (!(animp->mMode & ON))
+        {
+            if (vobj->mTexAnimMode)
+            {
+                vobj->animateTextures();
+            }
+            continue;
+        }
+        LLDrawable* drawablep = vobj->mDrawable;
+        if (!drawablep)
+        {
+            continue;
+        }
+        if (vobj->mTexAnimMode && !drawablep->isVisible() && !vobj->isHUDAttachment())
+        {
+            continue;
+        }
+        vobj->animateTextures();
     }
 }
 

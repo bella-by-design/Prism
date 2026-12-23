@@ -698,15 +698,21 @@ void LLWearable::getVisualParams(visual_param_vec_t &list)
 
 // <FS:Ansariel> [Legacy Bake]
 //void LLWearable::animateParams(F32 delta)
-void LLWearable::animateParams(F32 delta, bool upload_bake)
+bool LLWearable::animateParams(F32 delta, bool upload_bake)
 {
+    bool any_animating = false;
     for(visual_param_index_map_t::value_type& vp_pair : mVisualParamIndexMap)
     {
         LLVisualParam *param = (LLVisualParam*)vp_pair.second;
-        // <FS:Ansariel> [Legacy Bake]
-        //param->animate(delta);
-        param->animate(delta, upload_bake);
+        if (param->isAnimating())
+        {
+            any_animating = true;
+            // <FS:Ansariel> [Legacy Bake]
+            //param->animate(delta);
+            param->animate(delta, upload_bake);
+        }
     }
+    return any_animating;
 }
 
 LLColor4 LLWearable::getClothesColor(S32 te) const

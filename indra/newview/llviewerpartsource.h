@@ -128,6 +128,8 @@ public:
 protected:
     LLQuaternion                mRotation;          // Current rotation for particle source
     LLPointer<LLViewerObject>   mTargetObjectp;     // Target object for the particle source
+    bool                        mCheckedOwnerOnce = false;
+    bool                        mCheckedTargetOnce = false;
 };
 
 

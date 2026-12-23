@@ -46,20 +46,14 @@ bool attachment_map_iter_compare_key(const T& a, const T& b)
 
 bool LLVector3OverrideMap::findActiveOverride(LLUUID& mesh_id, LLVector3& pos) const
 {
-    pos = LLVector3(0,0,0);
-    mesh_id = LLUUID();
-    bool found = false;
-
-    map_type::const_iterator it = std::max_element(m_map.begin(),
-                                                   m_map.end(),
-                                                   attachment_map_iter_compare_key<map_type::value_type>);
-    if (it != m_map.end())
+    if (m_map.empty())
     {
-        found = true;
-        pos = it->second;
-        mesh_id = it->first;
+        return false;
     }
-    return found;
+    const auto it = m_map.rbegin();
+    pos = it->second;
+    mesh_id = it->first;
+    return true;
 }
 
 void LLVector3OverrideMap::showJointVector3Overrides( std::ostringstream& os ) const
@@ -333,11 +327,11 @@ const LLVector3& LLJoint::getPosition()
 
 bool do_debug_joint(const std::string& name)
 {
-    if (std::find(LLJoint::s_debugJointNames.begin(), LLJoint::s_debugJointNames.end(),name) != LLJoint::s_debugJointNames.end())
+    if (LLJoint::s_debugJointNames.empty())
     {
-        return true;
+        return false;
     }
-    return false;
+    return std::find(LLJoint::s_debugJointNames.begin(), LLJoint::s_debugJointNames.end(), name) != LLJoint::s_debugJointNames.end();
 }
 
 //--------------------------------------------------------------------
@@ -1012,8 +1006,45 @@ void LLJoint::updateWorldMatrix()
         {
             sNumUpdates++;
         }
-        mXform.updateMatrix(false);
-        mWorldMatrix.loadu(mXform.getWorldMatrix());
+        mXform.update();
+
+        const LLVector3& scale = mXform.getScale();
+        const LLQuaternion& q = mXform.getWorldRotation();
+        const LLVector3& pos = mXform.getWorldPosition();
+
+        const F32 sx = scale.mV[0];
+        const F32 sy = scale.mV[1];
+        const F32 sz = scale.mV[2];
+
+        const F32 xx = q.mQ[VX] * q.mQ[VX];
+        const F32 xy = q.mQ[VX] * q.mQ[VY];
+        const F32 xz = q.mQ[VX] * q.mQ[VZ];
+        const F32 xw = q.mQ[VX] * q.mQ[VW];
+
+        const F32 yy = q.mQ[VY] * q.mQ[VY];
+        const F32 yz = q.mQ[VY] * q.mQ[VZ];
+        const F32 yw = q.mQ[VY] * q.mQ[VW];
+
+        const F32 zz = q.mQ[VZ] * q.mQ[VZ];
+        const F32 zw = q.mQ[VZ] * q.mQ[VW];
+
+        const __m128 r0 = _mm_setr_ps((1.f - 2.f * (yy + zz)) * sx, (2.f * (xy + zw)) * sx, (2.f * (xz - yw)) * sx, 0.f);
+        const __m128 r1 = _mm_setr_ps((2.f * (xy - zw)) * sy, (1.f - 2.f * (xx + zz)) * sy, (2.f * (yz + xw)) * sy, 0.f);
+        const __m128 r2 = _mm_setr_ps((2.f * (xz + yw)) * sz, (2.f * (yz - xw)) * sz, (1.f - 2.f * (xx + yy)) * sz, 0.f);
+        const __m128 r3 = _mm_setr_ps(pos.mV[0], pos.mV[1], pos.mV[2], 1.f);
+
+        F32* aligned_dst = mWorldMatrix.getF32ptr();
+        _mm_store_ps(aligned_dst + 0,  r0);
+        _mm_store_ps(aligned_dst + 4,  r1);
+        _mm_store_ps(aligned_dst + 8,  r2);
+        _mm_store_ps(aligned_dst + 12, r3);
+
+        F32* legacy_dst = const_cast<F32*>(&mXform.getWorldMatrix().mMatrix[0][0]);
+        _mm_storeu_ps(legacy_dst + 0,  r0);
+        _mm_storeu_ps(legacy_dst + 4,  r1);
+        _mm_storeu_ps(legacy_dst + 8,  r2);
+        _mm_storeu_ps(legacy_dst + 12, r3);
+
         mDirtyFlags = 0x0;
     }
 }

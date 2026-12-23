@@ -98,7 +98,7 @@ public:
 
     // <FS:Ansariel> [Legacy Bake]
     //void          animateAllWearableParams(F32 delta);
-    void            animateAllWearableParams(F32 delta, bool upload_bake);
+    bool            animateAllWearableParams(F32 delta, bool upload_bake);
 
     //--------------------------------------------------------------------
     // Accessors

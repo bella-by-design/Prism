@@ -650,6 +650,7 @@ void LLToolPie::resetSelection()
     mLeftClickSelection = nullptr;
     mClickActionObject = nullptr;
     mClickAction = 0;
+    mLastHoverX = -1;
 }
 
 bool LLToolPie::walkToClickedLocation()
@@ -878,7 +879,36 @@ bool LLToolPie::handleHover(S32 x, S32 y, MASK mask)
         }
     }
     // <FS:minerjr> [FIRE-35019]
-    mHoverPick = gViewerWindow->pickImmediate(x, y, false, pick_rigged);
+
+    LLViewerCamera* cam = LLViewerCamera::getInstance();
+    const LLVector3& cam_origin = cam->getOrigin();
+    const LLVector3& cam_at = cam->getAtAxis();
+    const LLVector3& cam_up = cam->getUpAxis();
+    const bool hover_obj_dead = mHoverPick.mObjectID.notNull() && (!oldObject || oldObject->isDead());
+    const bool need_fresh_pick =
+        !mHoverPick.isValid()
+        || hover_obj_dead
+        || x != mLastHoverX
+        || y != mLastHoverY
+        || mask != mLastHoverMask
+        || mMouseButtonDown
+        || inCameraSteerMode()
+        || cam_origin != mLastHoverCamOrigin
+        || cam_at != mLastHoverCamAt
+        || cam_up != mLastHoverCamUp
+        || mHoverPickTimer.getElapsedTimeF32() >= 0.08f;
+
+    if (need_fresh_pick)
+    {
+        mHoverPick = gViewerWindow->pickImmediate(x, y, false, pick_rigged);
+        mLastHoverX = x;
+        mLastHoverY = y;
+        mLastHoverMask = mask;
+        mLastHoverCamOrigin = cam_origin;
+        mLastHoverCamAt = cam_at;
+        mLastHoverCamUp = cam_up;
+        mHoverPickTimer.reset();
+    }
     LLViewerObject *parent = nullptr;
     LLViewerObject *object = mHoverPick.getObject();
 // [RLVa:KB] - Checked: RLVa-1.1.0
@@ -928,9 +958,7 @@ bool LLToolPie::handleHover(S32 x, S32 y, MASK mask)
     }
     else
     {
-        // perform a separate pick that detects transparent objects since they respond to 1-click actions
-        LLPickInfo click_action_pick = gViewerWindow->pickImmediate(x, y, false, pick_rigged);
-
+        const LLPickInfo& click_action_pick = mHoverPick;
         LLViewerObject* click_action_object = click_action_pick.getObject();
 
         // <FS:Trish> Ctrl over a HUD that Ctrl+drag can move

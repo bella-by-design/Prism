@@ -37,6 +37,7 @@
 #define PHYSICS_MOTION_FADEOUT_TIME 1.0f
 
 class LLPhysicsMotion;
+class LLVOAvatar;
 
 //-----------------------------------------------------------------------------
 // class LLPhysicsMotion
@@ -109,6 +110,7 @@ protected:
     void addMotion(LLPhysicsMotion *motion);
 private:
     LLCharacter*        mCharacter;
+    LLVOAvatar*         mAvatar = nullptr;
 
     typedef std::vector<LLPhysicsMotion *> motion_vec_t;
     motion_vec_t mMotions;

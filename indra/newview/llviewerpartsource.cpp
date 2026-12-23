@@ -114,9 +114,14 @@ void LLViewerPartSourceScript::update(const F32 dt)
     if( mIsSuspended )
         return;
 
+    const U32 retry_slot = (LLDrawable::getCurrentFrame() + mID) & 31u;
     if (mOwnerAvatarp.isNull() && mOwnerUUID != LLUUID::null)
     {
-        mOwnerAvatarp = LLVOAvatar::findAvatar(mOwnerUUID);
+        if (!mCheckedOwnerOnce || retry_slot == 0u)
+        {
+            mCheckedOwnerOnce = true;
+            mOwnerAvatarp = LLVOAvatar::findAvatar(mOwnerUUID);
+        }
     }
     if (mOwnerAvatarp.notNull() && LLVOAvatar::AOA_NORMAL != mOwnerAvatarp->getOverallAppearance())
     {
@@ -146,12 +151,12 @@ void LLViewerPartSourceScript::update(const F32 dt)
     if (mTargetObjectp.isNull()
         && mPartSysData.mTargetUUID.notNull())
     {
-        //
-        // Hmm, missing object, let's see if we can find it...
-        //
-
-        LLViewerObject *target_objp = gObjectList.findObject(mPartSysData.mTargetUUID);
-        setTargetObject(target_objp);
+        if (!mCheckedTargetOnce || retry_slot == 0u)
+        {
+            mCheckedTargetOnce = true;
+            LLViewerObject *target_objp = gObjectList.findObject(mPartSysData.mTargetUUID);
+            setTargetObject(target_objp);
+        }
     }
 
     if (!mTargetObjectp.isNull())

@@ -1176,17 +1176,15 @@ void LLVOAvatarSelf::writeWearablesToAvatar()
 /*virtual*/
 void LLVOAvatarSelf::idleUpdateAppearanceAnimation()
 {
-    // Animate all top-level wearable visual parameters
-    // <FS:Ansariel> [Legacy Bake]
-    //gAgentWearables.animateAllWearableParams(calcMorphAmount());
-    gAgentWearables.animateAllWearableParams(calcMorphAmount(), false);
-
-    // Apply wearable visual params to avatar
-    writeWearablesToAvatar();
+    // Animate all top-level wearable visual parameters; only write wearables to avatar when parameters actually animated
+    const bool any_wearable_animating = gAgentWearables.animateAllWearableParams(calcMorphAmount(), false);
+    if (any_wearable_animating || mAppearanceAnimating)
+    {
+        writeWearablesToAvatar();
+    }
 
     //allow avatar to process updates
     LLVOAvatar::idleUpdateAppearanceAnimation();
-
 }
 
 // virtual

@@ -1075,6 +1075,7 @@ private:
     void            syncSelfBakedReadyState(const std::vector<bool>& is_layer_baked, bool other_culled);
     S32             mDirtyMesh; // 0 -- not dirty, 1 -- morphed, 2 -- LOD
     bool            mMeshTexturesDirty;
+    std::vector<LLViewerJoint*> mViewerMeshLOD;
 
     //--------------------------------------------------------------------
     // Destroy invisible mesh

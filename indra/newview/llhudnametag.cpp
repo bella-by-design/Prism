@@ -402,12 +402,14 @@ void LLHUDNameTag::renderText()
 void LLHUDNameTag::setString(const std::string &text_utf8)
 {
     mTextSegments.clear();
+    mSizeDirty = true;
     addLine(text_utf8, mColor);
 }
 
 void LLHUDNameTag::clearString()
 {
     mTextSegments.clear();
+    mSizeDirty = true;
 }
 
 
@@ -418,6 +420,7 @@ void LLHUDNameTag::addLine(const std::string &text_utf8,
                         const bool use_ellipses,
                         F32 max_pixels)
 {
+    mSizeDirty = true;
     LLWString wline = utf8str_to_wstring(text_utf8);
     if (!wline.empty())
     {
@@ -487,11 +490,13 @@ void LLHUDNameTag::addLine(const std::string &text_utf8,
 void LLHUDNameTag::setLabel(const std::string &label_utf8)
 {
     mLabelSegments.clear();
+    mSizeDirty = true;
     addLabel(label_utf8);
 }
 
 void LLHUDNameTag::addLabel(const std::string& label_utf8, F32 max_pixels)
 {
+    mSizeDirty = true;
     LLWString wstr = utf8string_to_wstring(label_utf8);
     if (!wstr.empty())
     {
@@ -530,7 +535,11 @@ void LLHUDNameTag::setZCompare(const bool zcompare)
 
 void LLHUDNameTag::setFont(const LLFontGL* font)
 {
-    mFontp = font;
+    if (mFontp != font)
+    {
+        mFontp = font;
+        mSizeDirty = true;
+    }
 }
 
 
@@ -680,8 +689,44 @@ LLVector2 LLHUDNameTag::updateScreenPos(LLVector2 &offset)
     return offset + (screen_center - LLVector2((F32)screen_pos.mX, (F32)screen_pos.mY));
 }
 
+LLVector2 LLHUDNameTag::updateScreenPosCached(const LLVector2& offset, const LLRect& world_rect)
+{
+    LLCoordGL screen_pos;
+    LLViewerCamera* cam = LLViewerCamera::getInstance();
+    const LLVector3 world_pos = mPositionAgent + (offset.mV[VX] * mCachedXPixelVec) + (offset.mV[VY] * mCachedYPixelVec);
+    if (!cam->projectPosAgentToScreen(world_pos, screen_pos, false) && mVisibleOffScreen)
+    {
+        cam->projectPosAgentToScreenEdge(world_pos, screen_pos);
+    }
+
+    const LLVector2 screen_pos_vec((F32)screen_pos.mX, (F32)screen_pos.mY);
+    const S32 bottom = world_rect.mBottom + STATUS_BAR_HEIGHT;
+
+    LLVector2 screen_center;
+    screen_center.mV[VX] = llclamp(screen_pos_vec.mV[VX], (F32)world_rect.mLeft + mWidth * 0.5f, (F32)world_rect.mRight - mWidth * 0.5f);
+
+    if (mVertAlignment == ALIGN_VERT_TOP)
+    {
+        screen_center.mV[VY] = llclamp(screen_pos_vec.mV[VY],
+            (F32)bottom,
+            (F32)world_rect.mTop - mHeight - (F32)MENU_BAR_HEIGHT);
+        mSoftScreenRect.setLeftTopAndSize(screen_center.mV[VX] - (mWidth + BUFFER_SIZE) * 0.5f,
+            screen_center.mV[VY] + (mHeight + BUFFER_SIZE), mWidth + BUFFER_SIZE, mHeight + BUFFER_SIZE);
+    }
+    else
+    {
+        screen_center.mV[VY] = llclamp(screen_pos_vec.mV[VY],
+            (F32)bottom + mHeight * 0.5f,
+            (F32)world_rect.mTop - mHeight * 0.5f - (F32)MENU_BAR_HEIGHT);
+        mSoftScreenRect.setCenterAndSize(screen_center.mV[VX], screen_center.mV[VY], mWidth + BUFFER_SIZE, mHeight + BUFFER_SIZE);
+    }
+
+    return offset + (screen_center - screen_pos_vec);
+}
+
 void LLHUDNameTag::updateSize()
 {
+    mSizeDirty = false;
     F32 height = 0.f;
     F32 width = 0.f;
 
@@ -744,7 +789,6 @@ void LLHUDNameTag::updateAll()
     {
         LLHUDNameTag* textp = (*text_it);
         textp->mTargetPositionOffset.clearVec();
-        textp->updateSize();
         textp->updateVisibility();
     }
 
@@ -753,6 +797,8 @@ void LLHUDNameTag::updateAll()
 
     // iterate from front to back, and set LOD based on current screen coverage
     F32 screen_area = (F32)(gViewerWindow->getWindowWidthScaled() * gViewerWindow->getWindowHeightScaled());
+    const LLRect world_rect = gViewerWindow->getWorldViewRectScaled();
+    LLViewerCamera* cam = LLViewerCamera::getInstance();
     F32 current_screen_area = 0.f;
     std::vector<LLPointer<LLHUDNameTag> >::reverse_iterator r_it;
     for (r_it = sVisibleTextObjects.rbegin(); r_it != sVisibleTextObjects.rend(); ++r_it)
@@ -774,9 +820,13 @@ void LLHUDNameTag::updateAll()
         {
             textp->setLOD(0);
         }
-        textp->updateSize();
+        if (textp->mSizeDirty)
+        {
+            textp->updateSize();
+        }
+        cam->getPixelVectors(textp->mPositionAgent, textp->mCachedYPixelVec, textp->mCachedXPixelVec);
         // find on-screen position and initialize collision rectangle
-        textp->mTargetPositionOffset = textp->updateScreenPos(LLVector2::zero);
+        textp->mTargetPositionOffset = textp->updateScreenPosCached(LLVector2::zero, world_rect);
         current_screen_area += (F32)(textp->mSoftScreenRect.getWidth() * textp->mSoftScreenRect.getHeight());
     }
 
@@ -839,8 +889,8 @@ void LLHUDNameTag::updateAll()
 
                     src_textp->mTargetPositionOffset += src_force;
                     dst_textp->mTargetPositionOffset += dst_force;
-                    src_textp->mTargetPositionOffset = src_textp->updateScreenPos(src_textp->mTargetPositionOffset);
-                    dst_textp->mTargetPositionOffset = dst_textp->updateScreenPos(dst_textp->mTargetPositionOffset);
+                    src_textp->mTargetPositionOffset = src_textp->updateScreenPosCached(src_textp->mTargetPositionOffset, world_rect);
+                    dst_textp->mTargetPositionOffset = dst_textp->updateScreenPosCached(dst_textp->mTargetPositionOffset, world_rect);
                 }
             }
         }
@@ -855,10 +905,11 @@ void LLHUDNameTag::updateAll()
 
 void LLHUDNameTag::setLOD(S32 lod)
 {
-    mLOD = lod;
-    //RN: uncomment this to visualize LOD levels
-    //std::string label = llformat("%d", lod);
-    //setLabel(label);
+    if (mLOD != lod)
+    {
+        mLOD = lod;
+        mSizeDirty = true;
+    }
 }
 
 S32 LLHUDNameTag::getMaxLines()
@@ -927,6 +978,7 @@ void LLHUDNameTag::reshape()
     for (text_it = sTextObjects.begin(); text_it != sTextObjects.end(); ++text_it)
     {
         LLHUDNameTag* textp = (*text_it);
+        textp->mSizeDirty = true;
         std::vector<LLHUDTextSegment>::iterator segment_iter;
         for (segment_iter = textp->mTextSegments.begin();
              segment_iter != textp->mTextSegments.end(); ++segment_iter )
@@ -945,15 +997,12 @@ void LLHUDNameTag::reshape()
 
 F32 LLHUDNameTag::LLHUDTextSegment::getWidth(const LLFontGL* font)
 {
-    std::map<const LLFontGL*, F32>::iterator iter = mFontWidthMap.find(font);
-    if (iter != mFontWidthMap.end())
+    if (mWidthFont == font && mCachedWidth >= 0.f)
     {
-        return iter->second;
+        return mCachedWidth;
     }
-    else
-    {
-        F32 width = font->getWidthF32(mText.c_str());
-        mFontWidthMap[font] = width;
-        return width;
-    }
+    F32 width = font->getWidthF32(mText.c_str());
+    mWidthFont = font;
+    mCachedWidth = width;
+    return width;
 }

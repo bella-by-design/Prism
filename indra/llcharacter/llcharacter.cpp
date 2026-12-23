@@ -238,6 +238,30 @@ void LLCharacter::dumpCharacter( LLJoint* joint )
 //-----------------------------------------------------------------------------
 void LLCharacter::setAnimationData(const std::string& name, void *data)
 {
+    if (name == "Hand Pose")
+    {
+        mHandPoseData = data;
+        mHasHandPoseData = true;
+        return;
+    }
+    if (name == "Hand Pose Priority")
+    {
+        mHandPosePriorityData = data;
+        mHasHandPosePriorityData = true;
+        return;
+    }
+    if (name == "LookAtPoint")
+    {
+        mLookAtPointData = data;
+        mHasLookAtPointData = true;
+        return;
+    }
+    if (name == "Pelvis Offset")
+    {
+        mPelvisOffsetData = data;
+        mHasPelvisOffsetData = true;
+        return;
+    }
     mAnimationData[name] = data;
 }
 
@@ -246,6 +270,22 @@ void LLCharacter::setAnimationData(const std::string& name, void *data)
 //-----------------------------------------------------------------------------
 void* LLCharacter::getAnimationData(const std::string& name)
 {
+    if (name == "LookAtPoint")
+    {
+        return mHasLookAtPointData ? mLookAtPointData : nullptr;
+    }
+    if (name == "Hand Pose")
+    {
+        return mHasHandPoseData ? mHandPoseData : nullptr;
+    }
+    if (name == "Hand Pose Priority")
+    {
+        return mHasHandPosePriorityData ? mHandPosePriorityData : nullptr;
+    }
+    if (name == "Pelvis Offset")
+    {
+        return mHasPelvisOffsetData ? mPelvisOffsetData : nullptr;
+    }
     return get_if_there(mAnimationData, name, (void*)nullptr);
 }
 
@@ -254,6 +294,30 @@ void* LLCharacter::getAnimationData(const std::string& name)
 //-----------------------------------------------------------------------------
 void LLCharacter::removeAnimationData(const std::string& name)
 {
+    if (name == "Hand Pose")
+    {
+        mHandPoseData = nullptr;
+        mHasHandPoseData = false;
+        return;
+    }
+    if (name == "Hand Pose Priority")
+    {
+        mHandPosePriorityData = nullptr;
+        mHasHandPosePriorityData = false;
+        return;
+    }
+    if (name == "LookAtPoint")
+    {
+        mLookAtPointData = nullptr;
+        mHasLookAtPointData = false;
+        return;
+    }
+    if (name == "Pelvis Offset")
+    {
+        mPelvisOffsetData = nullptr;
+        mHasPelvisOffsetData = false;
+        return;
+    }
     mAnimationData.erase(name);
 }
 

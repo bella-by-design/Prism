@@ -288,7 +288,7 @@ void LLVOWLSky::drawStars(void)
     if (mStarsVerts.notNull())
     {
         mStarsVerts->setBuffer();
-        mStarsVerts->drawArrays(LLRender::TRIANGLES, 0, getStarsNumVerts()*4);
+        mStarsVerts->drawArrays(LLRender::TRIANGLES, 0, getStarsNumVerts() * 6);
     }
 }
 
@@ -461,34 +461,19 @@ void LLVOWLSky::updateStarColors()
 {
     std::vector<LLColor4>::iterator v_c = mStarColors.begin();
     std::vector<F32>::iterator v_i = mStarIntensities.begin();
-    std::vector<LLVector3>::iterator v_p = mStarVertices.begin();
 
     const F32 var = 0.15f;
     const F32 min = 0.5f; //0.75f;
-    //const F32 sunclose_max = 0.6f;
-    //const F32 sunclose_range = 1 - sunclose_max;
-
-    //F32 below_horizon = - llmin(0.0f, gSky.mVOSkyp->getToSunLast().mV[2]);
-    //F32 brightness_factor = llmin(1.0f, below_horizon * 20);
 
     static S32 swap = 0;
     swap++;
 
     if ((swap % 2) == 1)
     {
-        F32 intensity;                      //  max intensity of each star
-        U32 x;
-        for (x = 0; x < getStarsNumVerts(); ++x)
+        const U32 num_stars = getStarsNumVerts();
+        for (U32 x = 0; x < num_stars; ++x)
         {
-            //F32 sundir_factor = 1;
-            LLVector3 tostar = *v_p;
-            tostar.normVec();
-            //const F32 how_close_to_sun = tostar * gSky.mVOSkyp->getToSunLast();
-            //if (how_close_to_sun > sunclose_max)
-            //{
-            //  sundir_factor = (1 - how_close_to_sun) / sunclose_range;
-            //}
-            intensity = *(v_i);
+            const F32 intensity = *v_i;
             F32 alpha = v_c->mV[VALPHA] + (ll_frand() - 0.5f) * var * intensity;
             if (alpha < min * intensity)
             {
@@ -498,13 +483,11 @@ void LLVOWLSky::updateStarColors()
             {
                 alpha = intensity;
             }
-            //alpha *= brightness_factor * sundir_factor;
 
             alpha = llclamp(alpha, 0.f, 1.f);
             v_c->mV[VALPHA] = alpha;
-            v_c++;
-            v_i++;
-            v_p++;
+            ++v_c;
+            ++v_i;
         }
     }
 }

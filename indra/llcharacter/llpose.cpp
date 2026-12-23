@@ -199,6 +199,7 @@ LLJointStateBlender::LLJointStateBlender()
         mPriorities[i] = S32_MIN;
         mAdditiveBlends[i] = false;
     }
+    mNumStates = 0;
 }
 
 LLJointStateBlender::~LLJointStateBlender()
@@ -209,40 +210,44 @@ LLJointStateBlender::~LLJointStateBlender()
 //-----------------------------------------------------------------------------
 // addJointState()
 //-----------------------------------------------------------------------------
-bool LLJointStateBlender::addJointState(const LLPointer<LLJointState>& joint_state, S32 priority, bool additive_blend)
+bool LLJointStateBlender::addJointState(LLJointState* joint_state, S32 priority, bool additive_blend)
 {
     llassert(joint_state);
 
-    if (!joint_state->getJoint())
+    if (!joint_state || !joint_state->getJoint())
         // this joint state doesn't point to an actual joint, so we don't care about applying it
         return false;
 
-    for(S32 i = 0; i < JSB_NUM_JOINT_STATES; i++)
+    const S32 count = static_cast<S32>(mNumStates);
+    for (S32 i = 0; i < count; i++)
     {
-        if (mJointStates[i].isNull())
+        if (priority > mPriorities[i])
         {
-            mJointStates[i] = joint_state;
-            mPriorities[i] = priority;
-            mAdditiveBlends[i] = additive_blend;
-            return true;
-        }
-        else if (priority > mPriorities[i])
-        {
-            // we're at a higher priority than the current joint state in this slot
-            // so shift everyone over
-            // previous joint states (newer motions) with same priority should stay in place
-            for (S32 j = JSB_NUM_JOINT_STATES - 1; j > i; j--)
+            const S32 end_idx = llmin(count, JSB_NUM_JOINT_STATES - 1);
+            for (S32 j = end_idx; j > i; j--)
             {
                 mJointStates[j] = mJointStates[j - 1];
                 mPriorities[j] = mPriorities[j - 1];
                 mAdditiveBlends[j] = mAdditiveBlends[j - 1];
             }
-            // now store ourselves in this slot
             mJointStates[i] = joint_state;
             mPriorities[i] = priority;
             mAdditiveBlends[i] = additive_blend;
+            if (mNumStates < JSB_NUM_JOINT_STATES)
+            {
+                ++mNumStates;
+            }
             return true;
         }
+    }
+
+    if (count < JSB_NUM_JOINT_STATES)
+    {
+        mJointStates[count] = joint_state;
+        mPriorities[count] = priority;
+        mAdditiveBlends[count] = additive_blend;
+        ++mNumStates;
+        return true;
     }
 
     return false;
@@ -256,12 +261,20 @@ void LLJointStateBlender::blendJointStates(bool apply_now)
     // we need at least one joint to blend
     // if there is one, it will be in slot zero according to insertion logic
     // instead of resetting joint state to default, just leave it unchanged from last frame
-    if (mJointStates[0].isNull())
+    if (mNumStates == 0 || mJointStates[0] == nullptr)
     {
         return;
     }
 
-    LLJoint* target_joint = apply_now ? mJointStates[0]->getJoint() : &mJointCache;
+    LLJoint* target_joint = mJointStates[0]->getJoint();
+    if (!target_joint)
+    {
+        if (apply_now)
+        {
+            mNumStates = 0;
+        }
+        return;
+    }
 
     const S32 POS_WEIGHT = 0;
     const S32 ROT_WEIGHT = 1;
@@ -269,24 +282,22 @@ void LLJointStateBlender::blendJointStates(bool apply_now)
 
     F32             sum_weights[3];
     U32             sum_usage = 0;
+    U32             additive_usage = 0;
 
-    LLVector3       blended_pos = target_joint->getPosition();
-    LLQuaternion    blended_rot = target_joint->getRotation();
-    LLVector3       blended_scale = target_joint->getScale();
+    LLVector3       blended_pos = apply_now ? target_joint->getPosition() : mJointCache.mPosition;
+    LLQuaternion    blended_rot = apply_now ? target_joint->getRotation() : mJointCache.mRotation;
+    LLVector3       blended_scale = apply_now ? target_joint->getScale() : mJointCache.mScale;
 
     LLVector3       added_pos;
     LLQuaternion    added_rot;
     LLVector3       added_scale;
 
-    //S32               joint_state_index;
-
     sum_weights[POS_WEIGHT] = 0.f;
     sum_weights[ROT_WEIGHT] = 0.f;
     sum_weights[SCALE_WEIGHT] = 0.f;
 
-    for(S32 joint_state_index = 0;
-        joint_state_index < JSB_NUM_JOINT_STATES && mJointStates[joint_state_index].notNull();
-        joint_state_index++)
+    const S32 num_states = static_cast<S32>(mNumStates);
+    for (S32 joint_state_index = 0; joint_state_index < num_states; joint_state_index++)
     {
         LLJointState* jsp = mJointStates[joint_state_index];
         U32 current_usage = jsp->getUsage();
@@ -322,6 +333,8 @@ void LLJointStateBlender::blendJointStates(bool apply_now)
                 // add in rotation for this jointstate modulated by weight
                 added_rot = nlerp((new_weight_sum - sum_weights[ROT_WEIGHT]), added_rot, jsp->getRotation()) * added_rot;
             }
+
+            additive_usage |= current_usage;
         }
         else
         {
@@ -389,28 +402,51 @@ void LLJointStateBlender::blendJointStates(bool apply_now)
         }
     }
 
-    if (!added_scale.isFinite())
+    const U32 total_usage = sum_usage | additive_usage;
+
+    if (total_usage & LLJointState::SCALE)
     {
-        added_scale.clearVec();
+        if (!added_scale.isFinite())
+        {
+            added_scale.clearVec();
+        }
+
+        if (!blended_scale.isFinite())
+        {
+            blended_scale.setVec(1,1,1);
+        }
     }
 
-    if (!blended_scale.isFinite())
-    {
-        blended_scale.setVec(1,1,1);
-    }
-
-    // apply transforms
-    // SL-315
-    target_joint->setPosition(blended_pos + added_pos);
-    target_joint->setScale(blended_scale + added_scale);
-    target_joint->setRotation(added_rot * blended_rot);
-
+    // apply only animated transform channels
     if (apply_now)
     {
-        // now clear joint states
-        for(S32 i = 0; i < JSB_NUM_JOINT_STATES; i++)
+        if (total_usage & LLJointState::POS)
         {
-            mJointStates[i] = nullptr;
+            target_joint->setPosition(blended_pos + added_pos);
+        }
+        if (total_usage & LLJointState::SCALE)
+        {
+            target_joint->setScale(blended_scale + added_scale);
+        }
+        if (total_usage & LLJointState::ROT)
+        {
+            target_joint->setRotation(added_rot * blended_rot);
+        }
+        mNumStates = 0;
+    }
+    else
+    {
+        if (total_usage & LLJointState::POS)
+        {
+            mJointCache.mPosition = blended_pos + added_pos;
+        }
+        if (total_usage & LLJointState::SCALE)
+        {
+            mJointCache.mScale = blended_scale + added_scale;
+        }
+        if (total_usage & LLJointState::ROT)
+        {
+            mJointCache.mRotation = added_rot * blended_rot;
         }
     }
 }
@@ -421,7 +457,7 @@ void LLJointStateBlender::blendJointStates(bool apply_now)
 void LLJointStateBlender::interpolate(F32 u)
 {
     // only interpolate if we have a joint state
-    if (!mJointStates[0])
+    if (mNumStates == 0 || !mJointStates[0])
     {
         return;
     }
@@ -433,9 +469,9 @@ void LLJointStateBlender::interpolate(F32 u)
     }
 
     // SL-315
-    target_joint->setPosition(lerp(target_joint->getPosition(), mJointCache.getPosition(), u));
-    target_joint->setScale(lerp(target_joint->getScale(), mJointCache.getScale(), u));
-    target_joint->setRotation(nlerp(u, target_joint->getRotation(), mJointCache.getRotation()));
+    target_joint->setPosition(lerp(target_joint->getPosition(), mJointCache.mPosition, u));
+    target_joint->setScale(lerp(target_joint->getScale(), mJointCache.mScale, u));
+    target_joint->setRotation(nlerp(u, target_joint->getRotation(), mJointCache.mRotation));
 }
 
 //-----------------------------------------------------------------------------
@@ -443,11 +479,7 @@ void LLJointStateBlender::interpolate(F32 u)
 //-----------------------------------------------------------------------------
 void LLJointStateBlender::clear()
 {
-    // now clear joint states
-    for(S32 i = 0; i < JSB_NUM_JOINT_STATES; i++)
-    {
-        mJointStates[i] = nullptr;
-    }
+    mNumStates = 0;
 }
 
 //-----------------------------------------------------------------------------
@@ -455,15 +487,19 @@ void LLJointStateBlender::clear()
 //-----------------------------------------------------------------------------
 void LLJointStateBlender::resetCachedJoint()
 {
-    if (!mJointStates[0])
+    if (mNumStates == 0 || !mJointStates[0])
     {
         return;
     }
     LLJoint* source_joint = mJointStates[0]->getJoint();
+    if (!source_joint)
+    {
+        return;
+    }
     // SL-315
-    mJointCache.setPosition(source_joint->getPosition());
-    mJointCache.setScale(source_joint->getScale());
-    mJointCache.setRotation(source_joint->getRotation());
+    mJointCache.mPosition = source_joint->getPosition();
+    mJointCache.mScale = source_joint->getScale();
+    mJointCache.mRotation = source_joint->getRotation();
 }
 
 //-----------------------------------------------------------------------------

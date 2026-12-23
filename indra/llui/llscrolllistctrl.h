@@ -235,6 +235,7 @@ public:
     bool            selectItemAt(S32 x, S32 y, MASK mask);
 
     void            deleteSingleItem( S32 index );
+    void            deleteItem(LLScrollListItem* target_item);
     void            deleteItems(const LLSD& sd);
     void            deleteSelectedItems();
     void            deselectAllItems(bool no_commit_on_change = false); // by default, go ahead and commit on selection change
@@ -353,9 +354,11 @@ public:
 
     // <FS:Ansariel> Fix for FS-specific people list (radar)
     void            setFilterString(const std::string& str);
-    void            setFilterColumn(S32 col) { mFilterColumn = col; }
+    void            setFilterColumn(S32 col) { if (mFilterColumn != col) { mFilterColumn = col; bumpFilterGeneration(); } }
     bool            isFiltered(const LLScrollListItem* item) const;
     bool            isFiltered() const { return mIsFiltered; }
+    void            invalidateFilterCache() { bumpFilterGeneration(); }
+    void            setSuspendLayout(bool suspend);
     // </FS:Ansariel> Fix for FS-specific people list (radar)
 
     // support right-click context menus for avatar/group lists
@@ -579,6 +582,19 @@ private:
     std::string     mFilterString;
     S32             mFilterColumn;
     bool            mIsFiltered;
+    U32             mFilterGeneration{ 1 };
+    mutable U32     mCachedFilteredCountGen{ 0 };
+    mutable S32     mCachedFilteredItemCount{ 0 };
+    bool            mSuspendLayout{ false };
+    bool            mLayoutDirtyWhileSuspended{ false };
+    void            bumpFilterGeneration()
+    {
+        if (++mFilterGeneration == 0)
+        {
+            mFilterGeneration = 1;
+        }
+        mCachedFilteredCountGen = 0;
+    }
 
     S32             mSearchColumn;
     S32             mNumDynamicWidthColumns;

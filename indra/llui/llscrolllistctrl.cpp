@@ -441,11 +441,20 @@ S32 LLScrollListCtrl::getItemCount() const
     // <FS:Ansariel> Fix for FS-specific people list (radar)
     if (mIsFiltered)
     {
-        return (S32)std::ranges::count_if(mItemList, [&](const LLScrollListItem* item) {
-            std::string filterColumnValue = item->getColumn(mFilterColumn)->getValue().asString();
-            std::transform(filterColumnValue.begin(), filterColumnValue.end(), filterColumnValue.begin(), ::tolower);
-            return filterColumnValue.find(mFilterString) != std::string::npos;
-            });
+        if (mCachedFilteredCountGen != mFilterGeneration)
+        {
+            S32 count = 0;
+            for (const LLScrollListItem* item : mItemList)
+            {
+                if (!isFiltered(item))
+                {
+                    ++count;
+                }
+            }
+            mCachedFilteredItemCount = count;
+            mCachedFilteredCountGen = mFilterGeneration;
+        }
+        return mCachedFilteredItemCount;
     }
     // </FS:Ansariel> Fix for FS-specific people list (radar)
 
@@ -471,6 +480,7 @@ void LLScrollListCtrl::clearRows()
 {
     std::for_each(mItemList.begin(), mItemList.end(), DeletePointer());
     mItemList.clear();
+    mCachedFilteredCountGen = 0;
 
     // Scroll the bar back up to the top.
     mScrollbar->setDocParams(0, 0);
@@ -596,8 +606,27 @@ void LLScrollListCtrl::reshape( S32 width, S32 height, bool called_from_parent )
     updateLayout();
 }
 
+void LLScrollListCtrl::setSuspendLayout(bool suspend)
+{
+    if (mSuspendLayout == suspend)
+    {
+        return;
+    }
+    mSuspendLayout = suspend;
+    if (!mSuspendLayout && mLayoutDirtyWhileSuspended)
+    {
+        mLayoutDirtyWhileSuspended = false;
+        updateLayout();
+    }
+}
+
 void LLScrollListCtrl::updateLayout()
 {
+    if (mSuspendLayout)
+    {
+        mLayoutDirtyWhileSuspended = true;
+        return;
+    }
     static LLUICachedControl<S32> scrollbar_size ("UIScrollbarSize", 0);
     // reserve room for column headers, if needed
     S32 heading_size = (mDisplayColumnHeaders ? mHeadingHeight : 0);
@@ -611,8 +640,9 @@ void LLScrollListCtrl::updateLayout()
 
     // how many lines of content in a single "page"
     S32 page_lines =  getLinesPerPage();
+    const S32 item_count = getItemCount();
 
-    bool scrollbar_visible = mLineHeight * getItemCount() > mItemListRect.getHeight();
+    bool scrollbar_visible = mLineHeight * item_count > mItemListRect.getHeight();
     if (scrollbar_visible)
     {
         // provide space on the right for scrollbar
@@ -622,7 +652,7 @@ void LLScrollListCtrl::updateLayout()
     mScrollbar->setOrigin(getRect().getWidth() - mBorderThickness - scrollbar_size, mItemListRect.mBottom);
     mScrollbar->reshape(scrollbar_size, mItemListRect.getHeight() + (mDisplayColumnHeaders ? mHeadingHeight : 0));
     mScrollbar->setPageSize(page_lines);
-    mScrollbar->setDocSize( getItemCount() );
+    mScrollbar->setDocSize( item_count );
     mScrollbar->setVisible(scrollbar_visible);
 
     dirtyColumns();
@@ -700,6 +730,7 @@ bool LLScrollListCtrl::addItem( LLScrollListItem* item, EAddPosition pos, bool r
             cell->setWidth(mColumnsIndexed[i]->getWidth());
         }
 
+        mCachedFilteredCountGen = 0;
         updateLineHeightInsert(item);
 
         updateLayout();
@@ -1073,7 +1104,29 @@ void LLScrollListCtrl::deleteSingleItem(S32 target_index)
     }
     delete itemp;
     mItemList.erase(mItemList.begin() + target_index);
+    mCachedFilteredCountGen = 0;
     dirtyColumns();
+}
+
+void LLScrollListCtrl::deleteItem(LLScrollListItem* target_item)
+{
+    if (!target_item)
+    {
+        return;
+    }
+    auto iter = std::find(mItemList.begin(), mItemList.end(), target_item);
+    if (iter != mItemList.end())
+    {
+        if (target_item == mLastSelected)
+        {
+            mLastSelected = nullptr;
+        }
+        delete target_item;
+        mItemList.erase(iter);
+        mCachedFilteredCountGen = 0;
+        dirtyColumns();
+        updateLayout();
+    }
 }
 
 //FIXME: refactor item deletion
@@ -1098,6 +1151,7 @@ void LLScrollListCtrl::deleteItems(const LLSD& sd)
         }
     }
 
+    mCachedFilteredCountGen = 0;
     dirtyColumns();
 }
 
@@ -1118,6 +1172,7 @@ void LLScrollListCtrl::deleteSelectedItems()
         }
     }
     mLastSelected = nullptr;
+    mCachedFilteredCountGen = 0;
     dirtyColumns();
 }
 
@@ -3907,6 +3962,7 @@ void LLScrollListCtrl::setFilterString(const std::string& str)
     mFilterString = str;
     std::transform(mFilterString.begin(), mFilterString.end(), mFilterString.begin(), ::tolower);
     mIsFiltered = (mFilterColumn > -1 && !mFilterString.empty());
+    bumpFilterGeneration();
     updateLayout();
 
     if (mIsFiltered && getNumSelected() > 0 && isFiltered(getFirstSelected()))
@@ -3924,16 +3980,55 @@ void LLScrollListCtrl::setFilterString(const std::string& str)
 
 bool LLScrollListCtrl::isFiltered(const LLScrollListItem* item) const
 {
-    if (mIsFiltered)
+    if (!mIsFiltered || !item)
     {
-        std::string filterColumnValue = item->getColumn(mFilterColumn)->getValue().asString();
-        std::transform(filterColumnValue.begin(), filterColumnValue.end(), filterColumnValue.begin(), ::tolower);
-        if (filterColumnValue.find(mFilterString) == std::string::npos)
+        return false;
+    }
+    if (item->mFilterGeneration == mFilterGeneration)
+    {
+        return item->mCachedFiltered;
+    }
+
+    bool filtered = false;
+    if (const LLScrollListCell* cell = item->getColumn(mFilterColumn))
+    {
+        const std::string val = cell->getValue().asString();
+        const size_t needle_len = mFilterString.size();
+        if (needle_len > val.size())
         {
-            return true;
+            filtered = true;
+        }
+        else if (needle_len > 0)
+        {
+            auto lower_byte = [](unsigned char c) noexcept -> unsigned char {
+                if (c < 0x80)
+                {
+                    return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + ('a' - 'A')) : c;
+                }
+                return static_cast<unsigned char>(::tolower(c));
+            };
+            bool matched = false;
+            const size_t limit = val.size() - needle_len;
+            for (size_t i = 0; i <= limit; ++i)
+            {
+                size_t j = 0;
+                while (j < needle_len && lower_byte(static_cast<unsigned char>(val[i + j])) == static_cast<unsigned char>(mFilterString[j]))
+                {
+                    ++j;
+                }
+                if (j == needle_len)
+                {
+                    matched = true;
+                    break;
+                }
+            }
+            filtered = !matched;
         }
     }
-    return false;
+
+    item->mFilterGeneration = mFilterGeneration;
+    item->mCachedFiltered = filtered;
+    return filtered;
 }
 // </FS:Ansariel> Fix for FS-specific people list (radar)
 

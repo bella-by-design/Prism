@@ -31,6 +31,8 @@
 
 #include "fsradar.h"
 #include "fsradarlistctrl.h"
+#include <unordered_map>
+#include <unordered_set>
 
 class LLButton;
 class LLFilterEditor;
@@ -109,6 +111,8 @@ private:
 
     // Optional function called to check if radar panel is visible
     visible_check_function_t    mVisibleCheckFunction;
+
+    std::unordered_map<LLUUID, LLScrollListItem*> mRadarRowMap;
 };
 
 #endif // FS_PANELRADAR_H

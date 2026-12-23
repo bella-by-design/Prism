@@ -27,6 +27,7 @@
 #ifndef LL_LLINVENTORYMODEL_H
 #define LL_LLINVENTORYMODEL_H
 
+#include <array>
 #include <map>
 #include <set>
 #include <string>
@@ -777,6 +778,10 @@ protected:
 private:
     std::map<LLUUID, bool> mCategoryLock;
     std::map<LLUUID, bool> mItemLock;
+
+    mutable LLUUID mCachedMainRootID;
+    mutable size_t mCachedMainRootChildCount{ 0 };
+    mutable std::array<LLUUID, LLFolderType::FT_COUNT> mCachedMainRootTypeUUIDs{};
 
     //--------------------------------------------------------------------
     // Debugging

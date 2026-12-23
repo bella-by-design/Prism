@@ -2645,14 +2645,6 @@ void LLTextEditor::drawPreeditMarker()
 
 void LLTextEditor::draw()
 {
-    {
-        // pad clipping rectangle so that cursor can draw at full width
-        // when at left edge of mVisibleTextRect
-        LLRect clip_rect(mVisibleTextRect);
-        clip_rect.stretch(1);
-        LLLocalClipRect clip(clip_rect);
-    }
-
     LLTextBase::draw();
 
     drawPreeditMarker();

@@ -1040,9 +1040,13 @@ void LLInventoryPanel::idle(void* user_data)
     // Take into account the fact that the root folder might be invalidated
     if (panel->mFolderRoot.get())
     {
-        panel->mFolderRoot.get()->update();
+        const bool has_drag_capture = LLToolDragAndDrop::getInstance()->hasMouseCapture();
+        if (in_visible_chain || has_drag_capture)
+        {
+            panel->mFolderRoot.get()->update();
+        }
         // while dragging, update selection rendering to reflect single/multi drag status
-        if (LLToolDragAndDrop::getInstance()->hasMouseCapture())
+        if (has_drag_capture)
         {
             EAcceptance last_accept = LLToolDragAndDrop::getInstance()->getLastAccept();
             if (last_accept == ACCEPT_YES_SINGLE || last_accept == ACCEPT_YES_COPY_SINGLE)

@@ -658,6 +658,10 @@ void LLToast::updateClass()
 
     for (auto& toast : LLInstanceTracker<LLToast>::instance_snapshot())
     {
+        if (!toast.isInVisibleChain() && !toast.mIsHovered)
+        {
+            continue;
+        }
         toast.updateHoveredState();
     }
 }

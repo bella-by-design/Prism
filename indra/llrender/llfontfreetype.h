@@ -210,6 +210,7 @@ private:
     F32 mVertDPI = 0.f; // Kept so lazily-discovered fallback faces can be
     F32 mHorzDPI = 0.f; // opened at this font's size (see addGlyph)
     bool mTabnum{ false }; // <FS:Ansariel> Optional tabular numeric font rendering
+    bool mHasKerning{ false };
     typedef std::pair<LLPointer<LLFontFreetype>, char_functor_t> fallback_font_t;
     typedef std::vector<fallback_font_t> fallback_font_vector_t;
     // mutable: fallback fonts are also discovered lazily in addGlyph (const)
@@ -220,6 +221,7 @@ private:
     // *NOTE: the same glyph can be present with multiple representations (but the pointer is always unique)
     typedef std::unordered_multimap<llwchar, LLFontGlyphInfo*> char_glyph_info_map_t;
     mutable char_glyph_info_map_t mCharGlyphInfoMap; // Information about glyph location in bitmap
+    mutable LLFontGlyphInfo* mAsciiGlyphCache[static_cast<size_t>(EFontGlyphType::Count)][256]{};
 
     mutable LLFontBitmapCache* mFontBitmapCachep;
 

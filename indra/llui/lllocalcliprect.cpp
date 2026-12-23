@@ -29,7 +29,12 @@
 #include "llfontgl.h"
 #include "llui.h"
 
-/*static*/ std::stack<LLRect> LLScreenClipRect::sClipRectStack;
+/*static*/ std::vector<LLRect> LLScreenClipRect::sClipRectStack;
+/*static*/ bool LLScreenClipRect::sScissorValid = false;
+/*static*/ S32 LLScreenClipRect::sLastScissorX = 0;
+/*static*/ S32 LLScreenClipRect::sLastScissorY = 0;
+/*static*/ S32 LLScreenClipRect::sLastScissorW = 0;
+/*static*/ S32 LLScreenClipRect::sLastScissorH = 0;
 
 
 LLScreenClipRect::LLScreenClipRect(const LLRect& rect, bool enabled)
@@ -49,7 +54,15 @@ LLScreenClipRect::~LLScreenClipRect()
     if (mEnabled)
     {
         popClipRect();
-        updateScissorRegion();
+        if (sClipRectStack.empty())
+        {
+            gGL.flush();
+            sScissorValid = false;
+        }
+        else
+        {
+            updateScissorRegion();
+        }
     }
 }
 
@@ -59,7 +72,7 @@ void LLScreenClipRect::pushClipRect(const LLRect& rect)
     LLRect combined_clip_rect = rect;
     if (!sClipRectStack.empty())
     {
-        LLRect top = sClipRectStack.top();
+        const LLRect& top = sClipRectStack.back();
         combined_clip_rect.intersectWith(top);
 
         if(combined_clip_rect.isEmpty())
@@ -68,13 +81,13 @@ void LLScreenClipRect::pushClipRect(const LLRect& rect)
             combined_clip_rect = LLRect::null;
         }
     }
-    sClipRectStack.push(combined_clip_rect);
+    sClipRectStack.push_back(combined_clip_rect);
 }
 
 //static
 void LLScreenClipRect::popClipRect()
 {
-    sClipRectStack.pop();
+    sClipRectStack.pop_back();
 }
 
 //static
@@ -82,18 +95,33 @@ void LLScreenClipRect::updateScissorRegion()
 {
     if (sClipRectStack.empty()) return;
 
+    const LLRect& rect = sClipRectStack.back();
+    const LLVector2& scale = LLUI::getScaleFactor();
+    const S32 x = llfloor(rect.mLeft * scale.mV[VX]);
+    const S32 y = llfloor(rect.mBottom * scale.mV[VY]);
+    const S32 w = llmax(0, llceil(rect.getWidth() * scale.mV[VX])) + 1;
+    const S32 h = llmax(0, llceil(rect.getHeight() * scale.mV[VY])) + 1;
+
+    static LLUICachedControl<bool> prism_ui_scissor_cull("PrismUIScissorCull", true);
+    if (prism_ui_scissor_cull && sScissorValid
+        && x == sLastScissorX && y == sLastScissorY
+        && w == sLastScissorW && h == sLastScissorH)
+    {
+        return;
+    }
+
     // finish any deferred calls in the old clipping region
     gGL.flush();
 
-    LLRect rect = sClipRectStack.top();
     stop_glerror();
-    S32 x,y,w,h;
-    x = llfloor(rect.mLeft * LLUI::getScaleFactor().mV[VX]);
-    y = llfloor(rect.mBottom * LLUI::getScaleFactor().mV[VY]);
-    w = llmax(0, llceil(rect.getWidth() * LLUI::getScaleFactor().mV[VX])) + 1;
-    h = llmax(0, llceil(rect.getHeight() * LLUI::getScaleFactor().mV[VY])) + 1;
-    glScissor( x,y,w,h );
+    glScissor(x, y, w, h);
     stop_glerror();
+
+    sLastScissorX = x;
+    sLastScissorY = y;
+    sLastScissorW = w;
+    sLastScissorH = h;
+    sScissorValid = true;
 }
 
 //---------------------------------------------------------------------------

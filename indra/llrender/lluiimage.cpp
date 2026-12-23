@@ -31,6 +31,7 @@
 
 // Project includes
 #include "lluiimage.h"
+#include "llframetimer.h"
 #include <algorithm>
 
 // Static member initialization
@@ -92,7 +93,7 @@ buffer_data_list_t* LLUIImage::findDisplayList(S32 x, S32 y, S32 width, S32 heig
     auto it = mDisplayLists.find(key);
     if (it != mDisplayLists.end())
     {
-        it->second.last_used = std::chrono::steady_clock::now();
+        it->second.last_used_frame = LLFrameTimer::getFrameCount();
         return &it->second.list;
     }
     return nullptr;
@@ -120,7 +121,7 @@ buffer_data_list_t* LLUIImage::genDisplayList(S32 x, S32 y, S32 width, S32 heigh
     auto key = PackedKey::create(x, y, width, height, color, solid_color, ui_translation, ui_scale, tex_name);
 
     CachedDisplayList cached;
-    cached.last_used = std::chrono::steady_clock::now();
+    cached.last_used_frame = LLFrameTimer::getFrameCount();
 
     // Generate the display list by capturing the draw commands
     gGL.beginList(&cached.list);
@@ -179,14 +180,14 @@ void LLUIImage::cleanupDisplayLists()
         return;
     }
 
-    // Time threshold for cleaning up unused display lists (global cleanup)
-    constexpr std::chrono::seconds DISPLAY_LIST_TIMEOUT{ 2 };
-    auto now = std::chrono::steady_clock::now();
+    // Frame threshold for cleaning up unused display lists (~2 seconds at 60 FPS)
+    constexpr U32 DISPLAY_LIST_TIMEOUT_FRAMES = 120;
+    const U32 cur_frame = LLFrameTimer::getFrameCount();
 
     // Remove display lists that haven't been used recently
     for (auto it = mDisplayLists.begin(); it != mDisplayLists.end(); )
     {
-        if (now - it->second.last_used > DISPLAY_LIST_TIMEOUT)
+        if (cur_frame - it->second.last_used_frame > DISPLAY_LIST_TIMEOUT_FRAMES)
         {
             it = mDisplayLists.erase(it);
         }

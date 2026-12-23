@@ -27,7 +27,7 @@
 
 #include "llgl.h"
 #include "llrect.h"     // can't forward declare, it's templated
-#include <stack>
+#include <vector>
 
 // Clip rendering to a specific rectangle using GL scissor
 // Just create one of these on the stack:
@@ -41,6 +41,9 @@ public:
     LLScreenClipRect(const LLRect& rect, bool enabled = true);
     virtual ~LLScreenClipRect();
 
+    static bool hasActiveClipRect() { return !sClipRectStack.empty(); }
+    static const LLRect& getCurrentClipRect() { return sClipRectStack.back(); }
+
 private:
     static void pushClipRect(const LLRect& rect);
     static void popClipRect();
@@ -50,7 +53,12 @@ private:
     LLGLState       mScissorState;
     bool            mEnabled;
 
-    static std::stack<LLRect> sClipRectStack;
+    static std::vector<LLRect> sClipRectStack;
+    static bool     sScissorValid;
+    static S32      sLastScissorX;
+    static S32      sLastScissorY;
+    static S32      sLastScissorW;
+    static S32      sLastScissorH;
 };
 
 class LLLocalClipRect : public LLScreenClipRect

@@ -104,6 +104,8 @@ public:
     void    setRect(LLRect rect)            { mRectangle = rect; }
     LLRect  getRect() const                 { return mRectangle; }
 
+    void    invalidateFilterCache()         { mFilterGeneration = 0; }
+
     void    addColumn( const LLScrollListCell::Params& p );
 
     void    setNumColumns(S32 columns);
@@ -137,6 +139,8 @@ private:
     LLSD    mItemAltValue;
     std::vector<LLScrollListCell *> mColumns;
     LLRect  mRectangle;
+    mutable U32  mFilterGeneration{ 0 };
+    mutable bool mCachedFiltered{ false };
 };
 
 #endif

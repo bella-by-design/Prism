@@ -631,39 +631,47 @@ void LLToolBarView::onToolBarButtonRemoved(LLView* button)
 
 void LLToolBarView::draw()
 {
+    const bool tool_dragged = isToolDragged();
     LLRect toolbar_rects[LLToolBarEnums::TOOLBAR_COUNT];
 
     for (S32 i = LLToolBarEnums::TOOLBAR_FIRST; i <= LLToolBarEnums::TOOLBAR_LAST; i++)
     {
         if (mToolbars[i])
         {
+            LLView* parent_view = mToolbars[i]->getParent();
             LLView::EOrientation orientation = LLToolBarEnums::getOrientation(mToolbars[i]->getSideType());
 
-            if (orientation == LLLayoutStack::HORIZONTAL)
+            const S32 target_w = (orientation == LLLayoutStack::HORIZONTAL)
+                ? parent_view->getRect().getWidth()
+                : mToolbars[i]->getRect().getWidth();
+            const S32 target_h = (orientation == LLLayoutStack::HORIZONTAL)
+                ? mToolbars[i]->getRect().getHeight()
+                : parent_view->getRect().getHeight();
+
+            if (parent_view->getRect().getWidth() != target_w || parent_view->getRect().getHeight() != target_h)
             {
-                mToolbars[i]->getParent()->reshape(mToolbars[i]->getParent()->getRect().getWidth(), mToolbars[i]->getRect().getHeight());
-            }
-            else
-            {
-                mToolbars[i]->getParent()->reshape(mToolbars[i]->getRect().getWidth(), mToolbars[i]->getParent()->getRect().getHeight());
+                parent_view->reshape(target_w, target_h);
             }
 
-            mToolbars[i]->localRectToOtherView(mToolbars[i]->getLocalRect(), &toolbar_rects[i], this);
+            if (tool_dragged)
+            {
+                mToolbars[i]->localRectToOtherView(mToolbars[i]->getLocalRect(), &toolbar_rects[i], this);
+            }
+
+            const bool want_visible = mShowToolbars
+                // <FS:Ansariel> FIRE-5141: Nearby chat floater can no longer be resized when all buttons are removed from bottom FUI panel
+                && (((i == LLToolBarEnums::TOOLBAR_BOTTOM && !mHideBottomOnEmpty) ? true : mToolbars[i]->hasButtons())
+                // </FS:Ansariel>
+                || tool_dragged);
+            if (parent_view->getVisible() != want_visible)
+            {
+                parent_view->setVisible(want_visible);
+            }
         }
     }
 
-    for (S32 i = LLToolBarEnums::TOOLBAR_FIRST; i <= LLToolBarEnums::TOOLBAR_LAST; i++)
-    {
-        mToolbars[i]->getParent()->setVisible(mShowToolbars
-                                            // <FS:Ansariel> FIRE-5141: Nearby chat floater can no longer be resized when all buttons are removed from bottom FUI panel
-                                            //&& (mToolbars[i]->hasButtons()
-                                            && (((i == LLToolBarEnums::TOOLBAR_BOTTOM && !mHideBottomOnEmpty) ? true : mToolbars[i]->hasButtons())
-                                            // </FS:Ansariel>
-                                            || isToolDragged()));
-    }
-
     // Draw drop zones if drop of a tool is active
-    if (isToolDragged())
+    if (tool_dragged)
     {
         static const LLUIColor drop_color = LLUIColorTable::instance().getColor( "ToolbarDropZoneColor" );
 

@@ -1651,6 +1651,17 @@ bool LLImageGL::setSubImage(const U8* datap, S32 data_width, S32 data_height, S3
         }
 
 
+        if (LLRender::sGLCoreProfile
+            && gGLManager.mGLVersion < CONVERSION_SCRATCH_BUFFER_GL_VERSION
+            && (mFormatPrimary == GL_ALPHA || mFormatPrimary == GL_LUMINANCE || mFormatPrimary == GL_LUMINANCE_ALPHA)
+            && data_width == getWidth() && data_height == getHeight())
+        {
+            return setImage(datap, false, tex_name);
+        }
+
+        const LLGLenum pix_format = resolveCoreProfilePixelFormat(mFormatPrimary);
+
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, data_width);
         stop_glerror();
 
@@ -1663,18 +1674,19 @@ bool LLImageGL::setSubImage(const U8* datap, S32 data_width, S32 data_height, S3
             if (!res) LL_ERRS() << "LLImageGL::setSubImage(): bindTexture failed" << LL_ENDL;
             stop_glerror();
 
-            const bool use_sub_image = should_stagger_image_set(isCompressed());
+            const bool use_sub_image = should_stagger_image_set(isCompressed())
+                && (static_cast<S64>(width) * static_cast<S64>(height) > 16384);
             if (!use_sub_image)
             {
                 // *TODO: Why does this work here, in setSubImage, but not in
                 // setManualImage? Maybe because it only gets called with the
                 // dimensions of the full image?  Or because the image is never
                 // compressed?
-                glTexSubImage2D(mTarget, 0, x_pos, y_pos, width, height, mFormatPrimary, mFormatType, sub_datap);
+                glTexSubImage2D(mTarget, 0, x_pos, y_pos, width, height, pix_format, mFormatType, sub_datap);
             }
             else
             {
-                sub_image_lines(mTarget, 0, x_pos, y_pos, width, height, mFormatPrimary, mFormatType, sub_datap, data_width);
+                sub_image_lines(mTarget, 0, x_pos, y_pos, width, height, pix_format, mFormatType, sub_datap, data_width);
             }
             gGL.getTexUnit(0)->disable();
             stop_glerror();

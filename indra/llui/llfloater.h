@@ -690,8 +690,10 @@ public:
 
 private:
     void hiddenFloaterClosed(LLFloater* floater);
+    void adjustToFitScreenImpl(LLFloater* floater, bool allow_partial_outside, bool snap_in_toolbars, const LLRect& snap_rect);
 
     LLRect              mLastSnapRect;
+    U64                 mRefreshLayoutHash{ 0 };
     LLRect              mToolbarLeftRect;
     LLRect              mToolbarBottomRect;
     LLRect              mToolbarRightRect;

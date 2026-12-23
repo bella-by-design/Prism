@@ -136,9 +136,11 @@ private:
 
     // Mouse Captor
     LLMouseHandler*     mMouseCaptor;               // Mouse events are premptively routed to this object
+    LLView*             mMouseCaptorView;
 
     // Keyboard Focus
     LLFocusableElement* mKeyboardFocus;             // Keyboard events are preemptively routed to this object
+    LLView*             mKeyboardFocusView;
     LLFocusableElement* mLastKeyboardFocus;         // who last had focus
     LLFocusableElement* mDefaultKeyboardFocus;
     bool                mKeystrokesOnly;

@@ -103,7 +103,12 @@ LLInventoryFilter::LLInventoryFilter(const Params& p)
 
 bool LLInventoryFilter::check(const LLFolderViewModelItem* item)
 {
-    const LLFolderViewModelItemInventory* listener = dynamic_cast<const LLFolderViewModelItemInventory*>(item);
+    if (!item)
+    {
+        return false;
+    }
+    llassert(dynamic_cast<const LLFolderViewModelItemInventory*>(item) != nullptr);
+    const LLFolderViewModelItemInventory* listener = static_cast<const LLFolderViewModelItemInventory*>(item);
 
     // If it's a folder and we're showing all folders, return automatically.
     const bool is_folder = listener->getInventoryType() == LLInventoryType::IT_CATEGORY;
@@ -112,65 +117,78 @@ bool LLInventoryFilter::check(const LLFolderViewModelItem* item)
         return true;
     }
 
-    std::string desc;
-    switch (mSearchType)
-    {
-        case SEARCHTYPE_CREATOR:
-            desc = listener->getSearchableCreatorName();
-            break;
-        case SEARCHTYPE_DESCRIPTION:
-            desc = listener->getSearchableDescription();
-            break;
-        case SEARCHTYPE_UUID:
-            desc = listener->getSearchableUUIDString();
-            break;
-        // <FS:Ansariel> Allow searching by all
-        case SEARCHTYPE_ALL:
-            desc = listener->getSearchableAll();
-            break;
-        // </FS:Ansariel>
-        case SEARCHTYPE_NAME:
-        default:
-            desc = listener->getSearchableName();
-            break;
-    }
-
     bool passed = true;
-    // <FS:Ansariel> Allow searching by all
-    //if (!mExactToken.empty() && (mSearchType == SEARCHTYPE_NAME))
-    if (!mExactToken.empty() && ((mSearchType == SEARCHTYPE_NAME) || (mSearchType == SEARCHTYPE_ALL)))
-    // </FS:Ansariel>
-    {
-        passed = false;
-        typedef boost::tokenizer<boost::char_separator<char> > tokenizer;
-        boost::char_separator<char> sep(" ");
-        tokenizer tokens(desc, sep);
+    const bool has_exact_token = !mExactToken.empty() && ((mSearchType == SEARCHTYPE_NAME) || (mSearchType == SEARCHTYPE_ALL));
+    const bool has_filter_tokens = !has_exact_token && !mFilterTokens.empty() && (mSearchType == SEARCHTYPE_NAME || mSearchType == SEARCHTYPE_ALL);
+    const bool has_substring = !has_exact_token && !has_filter_tokens && !mFilterSubString.empty();
 
-        for (const auto& token_iter : tokens)
+    if (has_exact_token || has_filter_tokens || has_substring)
+    {
+        std::string desc;
+        switch (mSearchType)
         {
-            if (token_iter == mExactToken)
-            {
-                passed = true;
+            case SEARCHTYPE_CREATOR:
+                desc = listener->getSearchableCreatorName();
                 break;
-            }
+            case SEARCHTYPE_DESCRIPTION:
+                desc = listener->getSearchableDescription();
+                break;
+            case SEARCHTYPE_UUID:
+                desc = listener->getSearchableUUIDString();
+                break;
+            // <FS:Ansariel> Allow searching by all
+            case SEARCHTYPE_ALL:
+                desc = listener->getSearchableAll();
+                break;
+            // </FS:Ansariel>
+            case SEARCHTYPE_NAME:
+            default:
+                desc = listener->getSearchableName();
+                break;
         }
-    }
-    // <FS:Ansariel> Allow searching by all
-    //else if (mFilterTokens.size() > 0 && mSearchType == SEARCHTYPE_NAME)
-    else if (mFilterTokens.size() > 0 && (mSearchType == SEARCHTYPE_NAME || mSearchType == SEARCHTYPE_ALL))
-    // </FS:Ansariel>
-    {
-        for (const auto& token_iter : mFilterTokens)
+
+        if (has_exact_token)
         {
-            if (desc.find(token_iter) == std::string::npos)
+            passed = false;
+            std::string_view sv(desc);
+            size_t pos = 0;
+            while (pos < sv.size())
             {
-                return false;
+                while (pos < sv.size() && sv[pos] == ' ')
+                {
+                    ++pos;
+                }
+                if (pos >= sv.size())
+                {
+                    break;
+                }
+                size_t end = sv.find(' ', pos);
+                if (end == std::string_view::npos)
+                {
+                    end = sv.size();
+                }
+                if (sv.substr(pos, end - pos) == mExactToken)
+                {
+                    passed = true;
+                    break;
+                }
+                pos = end + 1;
             }
         }
-    }
-    else
-    {
-        passed = checkAgainstFilterSubString(desc);
+        else if (has_filter_tokens)
+        {
+            for (const auto& token_iter : mFilterTokens)
+            {
+                if (desc.find(token_iter) == std::string::npos)
+                {
+                    return false;
+                }
+            }
+        }
+        else
+        {
+            passed = checkAgainstFilterSubString(desc);
+        }
     }
 
     passed = passed && checkAgainstFilterType(listener);

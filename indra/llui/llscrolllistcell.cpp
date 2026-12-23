@@ -127,17 +127,21 @@ void LLScrollListIcon::setValue(const LLSD& value)
     else
     {
         std::string value_string = value.asString();
-        if (LLUUID::validate(value_string))
+        if (value_string.empty())
+        {
+            mIcon = nullptr;
+        }
+        else if (mIcon.notNull() && mIcon->getName() == value_string)
+        {
+            return;
+        }
+        else if (LLUUID::validate(value_string))
         {
             setValue(LLUUID(value_string));
         }
-        else if (!value_string.empty())
-        {
-            mIcon = LLUI::getUIImage(value.asString());
-        }
         else
         {
-            mIcon = nullptr;
+            mIcon = LLUI::getUIImage(value_string);
         }
     }
 }
@@ -332,12 +336,20 @@ bool LLScrollListText::needsToolTip() const
 
 void LLScrollListText::setTextWidth(S32 value)
 {
+    if (mTextWidth == value)
+    {
+        return;
+    }
     mTextWidth = value;
     mFontBuffer.reset();
 }
 
 void LLScrollListText::setWidth(S32 width)
 {
+    if (LLScrollListCell::getWidth() == width && mTextWidth == width)
+    {
+        return;
+    }
     LLScrollListCell::setWidth(width);
     mTextWidth = width;
     mFontBuffer.reset();
@@ -375,12 +387,20 @@ void LLScrollListText::setColor(const LLColor4& color)
 
 void LLScrollListText::setText(const LLStringExplicit& text)
 {
+    if (mText.getString() == text)
+    {
+        return;
+    }
     mText = text;
     mFontBuffer.reset();
 }
 
 void LLScrollListText::setFontStyle(const U8 font_style)
 {
+    if (mFont && mFont->getFontDesc().getStyle() == font_style)
+    {
+        return;
+    }
     LLFontDescriptor new_desc(mFont->getFontDesc());
     new_desc.setStyle(font_style);
     mFont = LLFontGL::getFont(new_desc);
@@ -389,6 +409,10 @@ void LLScrollListText::setFontStyle(const U8 font_style)
 
 void LLScrollListText::setAlignment(LLFontGL::HAlign align)
 {
+    if (mFontAlignment == align)
+    {
+        return;
+    }
     mFontAlignment = align;
     mFontBuffer.reset();
 }
@@ -651,17 +675,21 @@ void LLScrollListIconText::setValue(const LLSD& value)
     else
     {
         std::string value_string = value.asString();
-        if (LLUUID::validate(value_string))
+        if (value_string.empty())
+        {
+            mIcon = nullptr;
+        }
+        else if (mIcon.notNull() && mIcon->getName() == value_string)
+        {
+            return;
+        }
+        else if (LLUUID::validate(value_string))
         {
             setValue(LLUUID(value_string));
         }
-        else if (!value_string.empty())
-        {
-            mIcon = LLUI::getUIImage(value.asString());
-        }
         else
         {
-            mIcon = nullptr;
+            mIcon = LLUI::getUIImage(value_string);
         }
     }
 }

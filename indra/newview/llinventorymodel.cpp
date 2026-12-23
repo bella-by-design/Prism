@@ -924,7 +924,35 @@ const LLUUID LLInventoryModel::findCategoryUUIDForTypeInRoot(
     }
     else if (root_id.notNull())
     {
+        const bool cacheable_type = (preferred_type >= 0 && preferred_type < LLFolderType::FT_COUNT);
         cat_array_t* cats = get_ptr_in_map(mParentChildCategoryTree, root_id);
+        const bool is_main_root = (root_id == mRootFolderID);
+        if (is_main_root && cacheable_type)
+        {
+            const size_t cur_child_count = cats ? cats->size() : 0;
+            if (mCachedMainRootID != root_id || mCachedMainRootChildCount != cur_child_count)
+            {
+                mCachedMainRootTypeUUIDs.fill(LLUUID::null);
+                mCachedMainRootID = root_id;
+                mCachedMainRootChildCount = cur_child_count;
+            }
+            else
+            {
+                const LLUUID& cached_id = mCachedMainRootTypeUUIDs[static_cast<size_t>(preferred_type)];
+                if (cached_id.notNull())
+                {
+                    const LLViewerInventoryCategory* cached_cat = getCategory(cached_id);
+                    if (cached_cat
+                        && cached_cat->getParentUUID() == root_id
+                        && cached_cat->getPreferredType() == preferred_type)
+                    {
+                        return cached_id;
+                    }
+                    mCachedMainRootTypeUUIDs[static_cast<size_t>(preferred_type)].setNull();
+                }
+            }
+        }
+
         if(cats)
         {
             for (auto& p_cat : *cats)
@@ -938,6 +966,11 @@ const LLUUID LLInventoryModel::findCategoryUUIDForTypeInRoot(
                     }
                 }
             }
+        }
+
+        if (is_main_root && cacheable_type && rv.notNull())
+        {
+            mCachedMainRootTypeUUIDs[static_cast<size_t>(preferred_type)] = rv;
         }
     }
 

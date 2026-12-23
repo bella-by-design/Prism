@@ -146,11 +146,23 @@ protected:
 
         struct Hash
         {
-            std::size_t operator()(const PackedKey& key) const
+            std::size_t operator()(const PackedKey& key) const noexcept
             {
-                return static_cast<std::size_t>(key.position ^ key.color_flags ^
-                                               key.dimensions ^ key.translate ^
-                                               key.scale ^ key.tex_name);
+                auto mix = [](uint64_t h, uint64_t v) noexcept -> uint64_t {
+                    v ^= v >> 30;
+                    v *= 0xbf58476d1ce4e5b9ULL;
+                    v ^= v >> 27;
+                    v *= 0x94d049bb133111ebULL;
+                    v ^= v >> 31;
+                    return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+                };
+                uint64_t h = mix(0, key.position);
+                h = mix(h, key.color_flags);
+                h = mix(h, key.dimensions);
+                h = mix(h, key.translate);
+                h = mix(h, key.scale);
+                h = mix(h, key.tex_name);
+                return static_cast<std::size_t>(h);
             }
         };
 
@@ -202,7 +214,7 @@ protected:
     struct CachedDisplayList
     {
         buffer_data_list_t list;
-        std::chrono::steady_clock::time_point last_used;
+        U32 last_used_frame = 0;
     };
 
     // Get a display list for the given configuration

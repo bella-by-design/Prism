@@ -3310,32 +3310,94 @@ void LLFloaterView::shiftFloaters(S32 x_offset, S32 y_offset)
 
 void LLFloaterView::refresh()
 {
+    const LLRect snap_rect = getSnapRect();
+
     // <FS:KC> Fix for bad edge snapping
     // This will stop jumping floaters on chatbar show
     // But will stop floaters from bumping out of the way of toolbars
     static LLUICachedControl<bool> legacy_snap ("FSLegacyEdgeSnap", false);
     if (!legacy_snap)
     {
-        LLRect snap_rect = getSnapRect();
         if (snap_rect != mLastSnapRect)
         {
             reshape(getRect().getWidth(), getRect().getHeight(), true);
         }
     }// <FS:KC> Fix for bad edge snapping
 
+    auto mix_u64 = [](U64 h, U64 v) noexcept -> U64 {
+        v ^= v >> 30;
+        v *= 0xbf58476d1ce4e5b9ULL;
+        v ^= v >> 27;
+        return h ^ (v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2));
+    };
+    auto mix_rect = [&](U64 h, const LLRect& r) noexcept -> U64 {
+        h = mix_u64(h, (static_cast<U64>(static_cast<U32>(r.mLeft)) << 32) | static_cast<U32>(r.mTop));
+        return mix_u64(h, (static_cast<U64>(static_cast<U32>(r.mRight)) << 32) | static_cast<U32>(r.mBottom));
+    };
+
+    U64 layout_hash = mix_rect(0x14650fb0739d0383ULL, getRect());
+    layout_hash = mix_rect(layout_hash, snap_rect);
+    layout_hash = mix_rect(layout_hash, mToolbarLeftRect);
+    layout_hash = mix_rect(layout_hash, mToolbarBottomRect);
+    layout_hash = mix_rect(layout_hash, mToolbarRightRect);
+    layout_hash = mix_rect(layout_hash, mMainChatbarRect);
+    layout_hash = mix_rect(layout_hash, mUtilityBarRect);
+    layout_hash = mix_u64(layout_hash, static_cast<U64>(getChildList()->size()));
+
+    for (LLView* childp : *getChildList())
+    {
+        if (childp && childp->getVisible())
+        {
+            layout_hash = mix_u64(layout_hash, reinterpret_cast<uintptr_t>(childp));
+            layout_hash = mix_rect(layout_hash, childp->getRect());
+        }
+    }
+
+    if (layout_hash == mRefreshLayoutHash && (LLFrameTimer::getFrameCount() & 31) != 0)
+    {
+        return;
+    }
+
     // Constrain children to be entirely on the screen
     for ( child_list_const_iter_t child_it = getChildList()->begin(); child_it != getChildList()->end(); ++child_it)
     {
-        LLFloater* floaterp = dynamic_cast<LLFloater*>(*child_it);
-        if (floaterp && floaterp->getVisible() )
+        LLView* childp = *child_it;
+        if (childp && childp->getVisible())
         {
-            // minimized floaters are kept fully onscreen
-            adjustToFitScreen(floaterp, !floaterp->isMinimized());
+            if (LLFloater* floaterp = dynamic_cast<LLFloater*>(childp))
+            {
+                // minimized floaters are kept fully onscreen
+                adjustToFitScreenImpl(floaterp, !floaterp->isMinimized(), false, snap_rect);
+            }
         }
     }
+
+    // Re-snapshot hash after any in-place constraint adjustments settle
+    layout_hash = mix_rect(0x14650fb0739d0383ULL, getRect());
+    layout_hash = mix_rect(layout_hash, snap_rect);
+    layout_hash = mix_rect(layout_hash, mToolbarLeftRect);
+    layout_hash = mix_rect(layout_hash, mToolbarBottomRect);
+    layout_hash = mix_rect(layout_hash, mToolbarRightRect);
+    layout_hash = mix_rect(layout_hash, mMainChatbarRect);
+    layout_hash = mix_rect(layout_hash, mUtilityBarRect);
+    layout_hash = mix_u64(layout_hash, static_cast<U64>(getChildList()->size()));
+    for (LLView* childp : *getChildList())
+    {
+        if (childp && childp->getVisible())
+        {
+            layout_hash = mix_u64(layout_hash, reinterpret_cast<uintptr_t>(childp));
+            layout_hash = mix_rect(layout_hash, childp->getRect());
+        }
+    }
+    mRefreshLayoutHash = layout_hash;
 }
 
 void LLFloaterView::adjustToFitScreen(LLFloater* floater, bool allow_partial_outside, bool snap_in_toolbars/* = false*/)
+{
+    adjustToFitScreenImpl(floater, allow_partial_outside, snap_in_toolbars, getSnapRect());
+}
+
+void LLFloaterView::adjustToFitScreenImpl(LLFloater* floater, bool allow_partial_outside, bool snap_in_toolbars, const LLRect& snap_rect)
 {
     if (floater->getParent() != this)
     {
@@ -3350,8 +3412,8 @@ void LLFloaterView::adjustToFitScreen(LLFloater* floater, bool allow_partial_out
         return;
     }
 
-    LLRect::tCoordType screen_width = getSnapRect().getWidth();
-    LLRect::tCoordType screen_height = getSnapRect().getHeight();
+    LLRect::tCoordType screen_width = snap_rect.getWidth();
+    LLRect::tCoordType screen_height = snap_rect.getHeight();
 
     // only automatically resize non-minimized, resizable floaters
     if( floater->isResizable() && !floater->isMinimized() )
@@ -3394,7 +3456,7 @@ void LLFloaterView::adjustToFitScreen(LLFloater* floater, bool allow_partial_out
         }
     }
 
-    const LLRect& constraint = snap_in_toolbars ? getSnapRect() : gFloaterView->getRect();
+    const LLRect& constraint = snap_in_toolbars ? snap_rect : gFloaterView->getRect();
     S32 min_overlap_pixels = allow_partial_outside ? FLOATER_MIN_VISIBLE_PIXELS : S32_MAX;
 
     // <FS:Ansariel> Fix floater relocation
@@ -3407,7 +3469,7 @@ void LLFloaterView::draw()
     refresh();
 
     // hide focused floater if in cycle mode, so that it can be drawn on top
-    LLFloater* focused_floater = getFocusedFloater();
+    LLFloater* focused_floater = mFocusCycleMode ? getFocusedFloater() : nullptr;
 
     if (mFocusCycleMode && focused_floater)
     {

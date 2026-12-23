@@ -37,6 +37,8 @@
 #include "llrender.h"
 #include "llevent.h"
 #include "llfocusmgr.h"
+#include "llfontgl.h"
+#include "lllocalcliprect.h"
 #include "llrect.h"
 #include "llstl.h"
 #include "llui.h"
@@ -1314,6 +1316,18 @@ void LLView::drawChildren()
         const S32 base_x = sDrawOriginX;
         const S32 base_y = sDrawOriginY;
 
+        static LLUICachedControl<bool> prism_ui_scissor_cull("PrismUIScissorCull", true);
+        const bool use_scissor_cull = prism_ui_scissor_cull
+            && LLScreenClipRect::hasActiveClipRect()
+            && LLFontGL::sCurOrigin.mX == base_x
+            && LLFontGL::sCurOrigin.mY == base_y;
+        LLRect active_scissor_rect;
+        if (use_scissor_cull)
+        {
+            active_scissor_rect = LLScreenClipRect::getCurrentClipRect();
+            active_scissor_rect.stretch(4);
+        }
+
         ++sDepth;
 
         for (child_list_reverse_iter_t child_iter = mChildList.rbegin(); child_iter != mChildList.rend();)  // ++child_iter)
@@ -1334,7 +1348,25 @@ void LLView::drawChildren()
                     base_y + child_rect.mTop,
                     base_x + child_rect.mRight,
                     base_y + child_rect.mBottom);
-                if ( root_rect.overlaps(screen_rect) && sDirtyRect.overlaps(screen_rect))
+                bool within_scissor = true;
+                if (use_scissor_cull)
+                {
+                    if (viewp->getUseBoundingRect())
+                    {
+                        const LLRect& bound_rect = viewp->getBoundingRect();
+                        LLRect screen_bound(
+                            base_x + bound_rect.mLeft,
+                            base_y + bound_rect.mTop,
+                            base_x + bound_rect.mRight,
+                            base_y + bound_rect.mBottom);
+                        within_scissor = active_scissor_rect.overlaps(screen_bound);
+                    }
+                    else
+                    {
+                        within_scissor = active_scissor_rect.overlaps(screen_rect);
+                    }
+                }
+                if (within_scissor && root_rect.overlaps(screen_rect) && sDirtyRect.overlaps(screen_rect))
                 {
                     LLUI::pushMatrix();
                     {

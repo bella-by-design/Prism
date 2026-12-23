@@ -169,6 +169,7 @@ LLFontFreetype::~LLFontFreetype()
     // Delete glyph info
     std::for_each(mCharGlyphInfoMap.begin(), mCharGlyphInfoMap.end(), DeletePairedPointer());
     mCharGlyphInfoMap.clear();
+    memset(mAsciiGlyphCache, 0, sizeof(mAsciiGlyphCache));
 
     delete mFontBitmapCachep;
     // mFallbackFonts cleaned up by LLPointer destructor
@@ -185,6 +186,7 @@ bool LLFontFreetype::loadFace(const std::string & filename, F32 point_size, F32 
         FT_Done_Face(mFTFace);
         mFTFace = nullptr;
     }
+    mHasKerning = false;
 
     FT_Open_Args openArgs;
     memset( &openArgs, 0, sizeof( openArgs ) );
@@ -234,6 +236,8 @@ bool LLFontFreetype::loadFace(const std::string & filename, F32 point_size, F32 
         mFTFace = nullptr;
         return false;
     }
+
+    mHasKerning = (FT_HAS_KERNING(mFTFace) != 0);
 
     F32 y_max, y_min, x_max, x_min;
     F32 ems_per_unit = 1.f/ mFTFace->units_per_EM;
@@ -301,6 +305,7 @@ S32 LLFontFreetype::getNumFaces(const std::string& filename)
         FT_Done_Face(mFTFace);
         mFTFace = nullptr;
     }
+    mHasKerning = false;
 
     S32 num_faces = 1;
 
@@ -434,9 +439,11 @@ F32 LLFontFreetype::getXKerning(const LLFontGlyphInfo* left_glyph_info, const LL
         right_glyph = right_glyph_info->mGlyphIndex;
     }
 
-    FT_Vector  delta;
-
-    llverify(!FT_Get_Kerning(mFTFace, left_glyph, right_glyph, FT_KERNING_UNFITTED, &delta));
+    FT_Vector delta{ 0, 0 };
+    if (mHasKerning)
+    {
+        llverify(!FT_Get_Kerning(mFTFace, left_glyph, right_glyph, FT_KERNING_UNFITTED, &delta));
+    }
 
     // Apply the FreeType auto-hinter's subpixel side-bearing correction between
     // adjacent glyphs. When the hinter has shifted the right side of the left
@@ -463,6 +470,17 @@ F32 LLFontFreetype::getXKerning(const LLFontGlyphInfo* left_glyph_info, const LL
 bool LLFontFreetype::hasGlyph(llwchar wch) const
 {
     llassert(!mIsFallback);
+    if (wch < 256)
+    {
+        for (size_t t = 0; t < static_cast<size_t>(EFontGlyphType::Count); ++t)
+        {
+            if (mAsciiGlyphCache[t][wch] != nullptr)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     return(mCharGlyphInfoMap.find(wch) != mCharGlyphInfoMap.end());
 }
 
@@ -731,7 +749,16 @@ LLFontGlyphInfo* LLFontFreetype::addGlyphFromFont(const LLFontFreetype *fontp, l
     LLImageRaw *image_raw = mFontBitmapCachep->getImageRaw(bitmap_glyph_type, bitmap_num);
     if (image_gl && image_raw)
     {
-        image_gl->setSubImage(image_raw, 0, 0, image_gl->getWidth(), image_gl->getHeight());
+        const S32 img_w = image_gl->getWidth();
+        const S32 img_h = image_gl->getHeight();
+        const S32 sub_x = llclamp((pos_x - 1) & ~1, 0, img_w);
+        const S32 sub_y = llclamp(pos_y - 1, 0, img_h);
+        const S32 sub_r = llclamp(pos_x + width + 2, sub_x, img_w);
+        const S32 sub_t = llclamp(pos_y + height + 2, sub_y, img_h);
+        if (sub_r > sub_x && sub_t > sub_y)
+        {
+            image_gl->setSubImage(image_raw, sub_x, sub_y, sub_r - sub_x, sub_t - sub_y, true);
+        }
     }
     else
     {
@@ -743,6 +770,27 @@ LLFontGlyphInfo* LLFontFreetype::addGlyphFromFont(const LLFontFreetype *fontp, l
 
 LLFontGlyphInfo* LLFontFreetype::getGlyphInfo(llwchar wch, EFontGlyphType glyph_type) const
 {
+    if (wch < 256)
+    {
+        if (glyph_type < EFontGlyphType::Count)
+        {
+            if (LLFontGlyphInfo* cached = mAsciiGlyphCache[static_cast<size_t>(glyph_type)][wch])
+            {
+                return cached;
+            }
+        }
+        else if (EFontGlyphType::Unspecified == glyph_type)
+        {
+            for (size_t t = 0; t < static_cast<size_t>(EFontGlyphType::Count); ++t)
+            {
+                if (LLFontGlyphInfo* cached = mAsciiGlyphCache[t][wch])
+                {
+                    return cached;
+                }
+            }
+        }
+    }
+
     std::pair<char_glyph_info_map_t::iterator, char_glyph_info_map_t::iterator> range_it = mCharGlyphInfoMap.equal_range(wch);
 
     char_glyph_info_map_t::iterator iter = (EFontGlyphType::Unspecified != glyph_type)
@@ -774,6 +822,11 @@ void LLFontFreetype::insertGlyphInfo(llwchar wch, LLFontGlyphInfo* gi) const
     else
     {
         mCharGlyphInfoMap.insert(std::make_pair(wch, gi));
+    }
+
+    if (wch < 256 && gi->mGlyphType < EFontGlyphType::Count)
+    {
+        mAsciiGlyphCache[static_cast<size_t>(gi->mGlyphType)][wch] = gi;
     }
 }
 
@@ -906,6 +959,7 @@ void LLFontFreetype::resetBitmapCache()
         delete it->second;
     }
     mCharGlyphInfoMap.clear();
+    memset(mAsciiGlyphCache, 0, sizeof(mAsciiGlyphCache));
     mFontBitmapCachep->reset();
     mMaxDigitWidth = 0.0f;
 

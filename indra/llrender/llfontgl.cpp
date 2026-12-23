@@ -260,12 +260,8 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
 
     const LLFontBitmapCache* font_bitmap_cache = mFontFreetype->getFontBitmapCache();
 
-    // This looks wrong, value is dynamic.
-    // LLFontBitmapCache::nextOpenPos can alter these values when
-    // new characters get added to cache, which affects whole string.
-    // Todo: Perhaps value should update after symbols were added?
-    F32 inv_width = 1.f / font_bitmap_cache->getBitmapWidth();
-    F32 inv_height = 1.f / font_bitmap_cache->getBitmapHeight();
+    F32 inv_width = 0.f;
+    F32 inv_height = 0.f;
 
     const S32 LAST_CHARACTER = LLFontFreetype::LAST_CHAR_FULL;
 
@@ -277,7 +273,7 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
         if (string_width > scaled_max_pixels)
         {
             // use four dots for ellipsis width to generate padding
-            const LLWString dots(utf8str_to_wstring(std::string("....")));
+            static const LLWString dots(utf8str_to_wstring(std::string("....")));
             scaled_max_pixels = llmax(0, scaled_max_pixels - ll_round(getWidthF32(dots.c_str())));
             draw_ellipses = true;
         }
@@ -288,11 +284,14 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
     // string can have more than one glyph per char (ex: bold or shadow),
     // make sure that GLYPH_BATCH_SIZE won't end up with half a symbol.
     // See drawGlyph.
-    // Ex: with shadows it's 6 glyps per char. 30 fits exactly 5 chars.
-    static constexpr S32 GLYPH_BATCH_SIZE = 30;
+    // Ex: with shadows it's 6 glyps per char. 120 fits 20 soft-shadow chars / 120 regular chars.
+    static constexpr S32 GLYPH_BATCH_SIZE = 120;
     static thread_local LLVector4a vertices[GLYPH_BATCH_SIZE * 6];
     static thread_local LLVector2 uvs[GLYPH_BATCH_SIZE * 6];
     static thread_local LLColor4U colors[GLYPH_BATCH_SIZE * 6];
+    const S32 quads_per_glyph = (style_to_add & BOLD) ? 2
+        : (shadow == DROP_SHADOW_SOFT ? 6
+        : (shadow == DROP_SHADOW ? 2 : 1));
 
     LLColor4U text_color(color);
     // Preserve the transparency to render fading emojis in fading text (e.g.
@@ -301,7 +300,6 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
 
     std::pair<EFontGlyphType, S32> bitmap_entry = std::make_pair(EFontGlyphType::Grayscale, -1);
     S32 glyph_count = 0;
-    llwchar last_char = wstr[begin_offset];
     for (i = begin_offset; i < begin_offset + length; i++)
     {
         llwchar wch = wstr[i];
@@ -319,7 +317,7 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
         }
         // Per-glyph bitmap texture.
         std::pair<EFontGlyphType, S32> next_bitmap_entry = fgi->mBitmapEntry;
-        if (next_bitmap_entry != bitmap_entry || last_char != wch)
+        if (next_bitmap_entry != bitmap_entry)
         {
             // Actually draw the queued glyphs before switching their texture;
             // otherwise the queued glyphs will be taken from wrong textures.
@@ -341,12 +339,12 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
 
             bitmap_entry = next_bitmap_entry;
             LLImageGL* font_image = font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second);
+            if (font_image && font_image->getWidth() > 0 && font_image->getHeight() > 0)
+            {
+                inv_width = 1.f / (F32)font_image->getWidth();
+                inv_height = 1.f / (F32)font_image->getHeight();
+            }
             gGL.getTexUnit(0)->bind(font_image);
-
-            // For some reason it's not enough to compare by bitmap_entry.
-            // Issue hits emojis, japenese and chinese glyphs, only on first run.
-            // Todo: figure it out, there might be a bug with raw image data.
-            last_char = wch;
         }
 
         if ((start_x + scaled_max_pixels) < (cur_x + fgi->mXBearing + fgi->mWidth))
@@ -378,7 +376,7 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
                     (F32)ll_round(cur_render_x + (F32)fgi->mXBearing + x_offset) + (F32)fgi->mWidth,
                     (F32)ll_round(cur_render_y + (F32)fgi->mYBearing) - (F32)fgi->mHeight);
 
-        if (glyph_count >= GLYPH_BATCH_SIZE)
+        if (glyph_count + quads_per_glyph > GLYPH_BATCH_SIZE)
         {
             gGL.getTexUnit(0)->bind(font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second)); // </FS:Beq> Restore the page after glyph uploads.
             gGL.begin(LLRender::TRIANGLES);
@@ -423,13 +421,13 @@ S32 LLFontGL::render(const LLWString &wstr, S32 begin_offset, F32 x, F32 y, cons
     if (glyph_count > 0)
     {
         gGL.getTexUnit(0)->bind(font_bitmap_cache->getImageGL(bitmap_entry.first, bitmap_entry.second));
+        gGL.begin(LLRender::TRIANGLES);
+        {
+            gGL.vertexBatchPreTransformed(vertices, uvs, colors, glyph_count * 6);
+        }
+        gGL.end();
     }
     // </FS:Beq>
-    gGL.begin(LLRender::TRIANGLES);
-    {
-        gGL.vertexBatchPreTransformed(vertices, uvs, colors, glyph_count * 6);
-    }
-    gGL.end();
 
 
     if (right_x)

@@ -115,6 +115,10 @@ bool LLFontBitmapCache::nextOpenPos(S32 width, S32& pos_x, S32& pos_y, EFontGlyp
             {
                 image_raw->clear(255, 0);
             }
+            else
+            {
+                image_raw->clear(0, 0, 0, 0);
+            }
 
             // Make corresponding GL image.
             mImageGLVec[bitmap_idx].emplace_back(new LLImageGL(image_raw, false, false));

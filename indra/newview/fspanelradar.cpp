@@ -308,134 +308,228 @@ void FSPanelRadar::updateList(const std::vector<LLSD>& entries, const LLSD& stat
     static const std::string sittingColumnIcon = getString("SittingColumnIcon");
     static const std::string typingColumnIcon = getString("TypingColumnIcon");
 
-    // Store current selection and scroll position
-    LLUUID last_selected_id;
-    if (mRadarList->getLastSelectedItem())
-    {
-        last_selected_id = mRadarList->getLastSelectedItem()->getUUID();
-    }
-    uuid_vec_t selected_ids;
-    for (auto selected_item : mRadarList->getAllSelected())
-    {
-        selected_ids.emplace_back(selected_item->getUUID());
-    }
+    // Store current scroll position
     S32 lastScroll = mRadarList->getScrollPos();
 
     // Update list
     mRadarList->setCommentText(RlvActions::canShowNearbyAgents() ? LLStringUtil::null : RlvStrings::getString("blocked_nearby"));
 
-    bool needs_sort = mRadarList->isSorted();
-    mRadarList->setNeedsSort(false);
-
-    mRadarList->clearRows();
-    for (const auto& avdata : entries)
+    if (entries.empty())
     {
-        constexpr char default_font[] = "SANSSERIF";
-        constexpr char tabnum_font[] = "Tabnum";
-
-        LLSD entry = avdata["entry"];
-        LLSD options = avdata["options"];
-
-        LLSD row_data;
-        row_data["value"] = entry["id"];
-        row_data["columns"][0]["column"] = "name";
-        row_data["columns"][0]["value"] = entry["name"];
-        row_data["columns"][0]["font"] = default_font;
-
-        row_data["columns"][1]["column"] = "voice_level";
-        row_data["columns"][1]["type"] = "icon";
-        row_data["columns"][1]["value"] = ""; // Need to set it after the row has been created because it's to big for the row
-        row_data["columns"][1]["font"] = default_font;
-
-        row_data["columns"][2]["column"] = "in_region";
-        row_data["columns"][2]["type"] = "icon";
-        if (entry["on_parcel"].asBoolean())
+        if (!mRadarRowMap.empty() || !mRadarList->isEmpty())
         {
-            row_data["columns"][2]["value"] = "avatar_on_parcel";
-        }
-        else if (entry["in_region"].asBoolean())
-        {
-            row_data["columns"][2]["value"] = "avatar_in_region";
-        }
-        else
-        {
-            row_data["columns"][2]["value"] = "";
-        }
-
-        row_data["columns"][3]["column"] = "typing_status";
-        row_data["columns"][3]["type"] = "icon";
-        row_data["columns"][3]["value"] = (entry["typing"].asBoolean() ? typingColumnIcon : "");
-
-        row_data["columns"][4]["column"] = "sitting_status";
-        row_data["columns"][4]["type"] = "icon";
-        row_data["columns"][4]["value"] = (entry["sitting"].asBoolean() ? sittingColumnIcon : "");
-
-        row_data["columns"][5]["column"] = "flags";
-        row_data["columns"][5]["type"] = flagsColumnType;
-
-        row_data["columns"][6]["column"] = "has_notes";
-        row_data["columns"][6]["type"] = "icon";
-        row_data["columns"][6]["value"] = (entry["notes"].asBoolean() ? notesColumnIcon : "");
-        row_data["columns"][6]["tool_tip"] = entry["notes"].asString();
-
-        row_data["columns"][7]["column"] = "age";
-        row_data["columns"][7]["value"] = entry["age"];
-        row_data["columns"][7]["halign"] = "right";
-        row_data["columns"][7]["font"] = default_font;
-
-        row_data["columns"][8]["column"] = "seen";
-        row_data["columns"][8]["value"] = entry["seen"];
-        row_data["columns"][8]["halign"] = "right";
-        row_data["columns"][8]["font"] = tabnum_font;
-
-        row_data["columns"][9]["column"] = "range";
-        row_data["columns"][9]["value"] = entry["range"];
-        row_data["columns"][9]["halign"] = "right";
-        row_data["columns"][9]["font"] = tabnum_font;
-
-        row_data["columns"][10]["column"] = "seen_sort";
-        row_data["columns"][10]["value"] = entry["seen"].asString() + "_" + entry["name"].asString();
-
-        LLScrollListItem* row = mRadarList->addElement(row_data);
-
-        static S32 rangeColumnIndex = mRadarList->getColumn("range")->mIndex;
-        static S32 nameColumnIndex = mRadarList->getColumn("name")->mIndex;
-        static S32 voiceLevelColumnIndex = mRadarList->getColumn("voice_level")->mIndex;
-        static S32 flagsColumnIndex = mRadarList->getColumn("flags")->mIndex;
-        static S32 ageColumnIndex = mRadarList->getColumn("age")->mIndex;
-
-        LLScrollListText* radarRangeCell = (LLScrollListText*)row->getColumn(rangeColumnIndex);
-        radarRangeCell->setColor(LLColor4(options["range_color"]));
-        radarRangeCell->setFontStyle(options["range_style"].asInteger());
-
-        LLScrollListText* radarNameCell = (LLScrollListText*)row->getColumn(nameColumnIndex);
-        radarNameCell->setFontStyle(options["name_style"].asInteger());
-        if (options.has("name_color"))
-        {
-            radarNameCell->setColor(LLColor4(options["name_color"]));
-        }
-
-        if (entry.has("voice_level_icon"))
-        {
-            LLScrollListText* voiceLevelCell = (LLScrollListText*)row->getColumn(voiceLevelColumnIndex);
-            voiceLevelCell->setValue(entry["voice_level_icon"].asString());
-        }
-
-        if (entry.has("flags"))
-        {
-            LLScrollListText* flagsCell = (LLScrollListText*)row->getColumn(flagsColumnIndex);
-            flagsCell->setValue(flagsColumnValues[entry["flags"].asInteger()]);
-        }
-
-        if (options.has("age_color"))
-        {
-            LLScrollListText* ageCell = (LLScrollListText*)row->getColumn(ageColumnIndex);
-            ageCell->setColor(LLColor4(options["age_color"]));
+            mRadarRowMap.clear();
+            mRadarList->clearRows();
         }
     }
+    else
+    {
+        if (mRadarList->isEmpty() && !mRadarRowMap.empty())
+        {
+            mRadarRowMap.clear();
+        }
+        const S32 nameColumnIndex = mRadarList->getColumn("name")->mIndex;
+        const S32 voiceLevelColumnIndex = mRadarList->getColumn("voice_level")->mIndex;
+        const S32 inRegionColumnIndex = mRadarList->getColumn("in_region")->mIndex;
+        const S32 typingColumnIndex = mRadarList->getColumn("typing_status")->mIndex;
+        const S32 sittingColumnIndex = mRadarList->getColumn("sitting_status")->mIndex;
+        const S32 flagsColumnIndex = mRadarList->getColumn("flags")->mIndex;
+        const S32 notesColumnIndex = mRadarList->getColumn("has_notes")->mIndex;
+        const S32 ageColumnIndex = mRadarList->getColumn("age")->mIndex;
+        const S32 seenColumnIndex = mRadarList->getColumn("seen")->mIndex;
+        const S32 rangeColumnIndex = mRadarList->getColumn("range")->mIndex;
+        const S32 seenSortColumnIndex = mRadarList->getColumn("seen_sort")->mIndex;
 
-    mRadarList->setNeedsSort(needs_sort);
-    mRadarList->updateSort();
+        mRadarList->setSuspendLayout(true);
+
+        std::unordered_set<LLUUID> seen_ids;
+        seen_ids.reserve(entries.size());
+        bool filter_dirty = false;
+
+        for (const auto& avdata : entries)
+        {
+            constexpr char default_font[] = "SANSSERIF";
+            constexpr char tabnum_font[] = "Tabnum";
+
+            const LLSD& entry = avdata["entry"];
+            const LLSD& options = avdata["options"];
+            const LLUUID av_id = entry["id"].asUUID();
+            seen_ids.insert(av_id);
+
+            const std::string av_name = entry["name"].asString();
+            const std::string seen_str = entry["seen"].asString();
+            const std::string range_str = entry["range"].asString();
+            const std::string age_str = entry["age"].asString();
+            const std::string notes_str = entry["notes"].asString();
+            const bool has_notes = entry["notes"].asBoolean();
+            const std::string in_region_icon = entry["on_parcel"].asBoolean()
+                ? "avatar_on_parcel"
+                : (entry["in_region"].asBoolean() ? "avatar_in_region" : "");
+            const std::string& typing_icon = entry["typing"].asBoolean() ? typingColumnIcon : LLStringUtil::null;
+            const std::string& sitting_icon = entry["sitting"].asBoolean() ? sittingColumnIcon : LLStringUtil::null;
+            const std::string& notes_icon = has_notes ? notesColumnIcon : LLStringUtil::null;
+            const std::string seen_sort_str = seen_str + "_" + av_name;
+
+            LLScrollListItem* row = nullptr;
+            auto existing_it = mRadarRowMap.find(av_id);
+            if (existing_it != mRadarRowMap.end())
+            {
+                row = existing_it->second;
+                LLScrollListCell* name_cell = row->getColumn(nameColumnIndex);
+                if (name_cell->getValue().asString() != av_name)
+                {
+                    name_cell->setValue(av_name);
+                    row->invalidateFilterCache();
+                    filter_dirty = true;
+                }
+                row->getColumn(inRegionColumnIndex)->setValue(in_region_icon);
+                row->getColumn(typingColumnIndex)->setValue(typing_icon);
+                row->getColumn(sittingColumnIndex)->setValue(sitting_icon);
+                LLScrollListCell* notes_cell = row->getColumn(notesColumnIndex);
+                notes_cell->setValue(notes_icon);
+                notes_cell->setToolTip(notes_str);
+                row->getColumn(ageColumnIndex)->setValue(age_str);
+                row->getColumn(seenColumnIndex)->setValue(seen_str);
+                row->getColumn(rangeColumnIndex)->setValue(range_str);
+                row->getColumn(seenSortColumnIndex)->setValue(seen_sort_str);
+            }
+            else
+            {
+                LLSD row_data;
+                row_data["value"] = av_id;
+                row_data["columns"][0]["column"] = "name";
+                row_data["columns"][0]["value"] = av_name;
+                row_data["columns"][0]["font"] = default_font;
+
+                row_data["columns"][1]["column"] = "voice_level";
+                row_data["columns"][1]["type"] = "icon";
+                row_data["columns"][1]["value"] = "";
+                row_data["columns"][1]["font"] = default_font;
+
+                row_data["columns"][2]["column"] = "in_region";
+                row_data["columns"][2]["type"] = "icon";
+                row_data["columns"][2]["value"] = in_region_icon;
+
+                row_data["columns"][3]["column"] = "typing_status";
+                row_data["columns"][3]["type"] = "icon";
+                row_data["columns"][3]["value"] = typing_icon;
+
+                row_data["columns"][4]["column"] = "sitting_status";
+                row_data["columns"][4]["type"] = "icon";
+                row_data["columns"][4]["value"] = sitting_icon;
+
+                row_data["columns"][5]["column"] = "flags";
+                row_data["columns"][5]["type"] = flagsColumnType;
+
+                row_data["columns"][6]["column"] = "has_notes";
+                row_data["columns"][6]["type"] = "icon";
+                row_data["columns"][6]["value"] = notes_icon;
+                row_data["columns"][6]["tool_tip"] = notes_str;
+
+                row_data["columns"][7]["column"] = "age";
+                row_data["columns"][7]["value"] = age_str;
+                row_data["columns"][7]["halign"] = "right";
+                row_data["columns"][7]["font"] = default_font;
+
+                row_data["columns"][8]["column"] = "seen";
+                row_data["columns"][8]["value"] = seen_str;
+                row_data["columns"][8]["halign"] = "right";
+                row_data["columns"][8]["font"] = tabnum_font;
+
+                row_data["columns"][9]["column"] = "range";
+                row_data["columns"][9]["value"] = range_str;
+                row_data["columns"][9]["halign"] = "right";
+                row_data["columns"][9]["font"] = tabnum_font;
+
+                row_data["columns"][10]["column"] = "seen_sort";
+                row_data["columns"][10]["value"] = seen_sort_str;
+
+                row = mRadarList->addElement(row_data);
+                if (row)
+                {
+                    mRadarRowMap[av_id] = row;
+                }
+            }
+
+            if (row)
+            {
+                LLScrollListText* radarRangeCell = static_cast<LLScrollListText*>(row->getColumn(rangeColumnIndex));
+                radarRangeCell->setColor(LLColor4(options["range_color"]));
+                radarRangeCell->setFontStyle(options["range_style"].asInteger());
+
+                LLScrollListText* radarNameCell = static_cast<LLScrollListText*>(row->getColumn(nameColumnIndex));
+                radarNameCell->setFontStyle(options["name_style"].asInteger());
+                if (options.has("name_color"))
+                {
+                    radarNameCell->setColor(LLColor4(options["name_color"]));
+                }
+                else
+                {
+                    radarNameCell->setUseColor(false);
+                }
+
+                LLScrollListCell* voiceLevelCell = row->getColumn(voiceLevelColumnIndex);
+                if (entry.has("voice_level_icon"))
+                {
+                    voiceLevelCell->setValue(entry["voice_level_icon"].asString());
+                }
+                else
+                {
+                    voiceLevelCell->setValue(LLStringUtil::null);
+                }
+
+                LLScrollListCell* flagsCell = row->getColumn(flagsColumnIndex);
+                if (entry.has("flags"))
+                {
+                    const S32 flag_idx = entry["flags"].asInteger();
+                    if (flag_idx >= 0 && flag_idx < 3)
+                    {
+                        flagsCell->setValue(flagsColumnValues[flag_idx]);
+                    }
+                    else
+                    {
+                        flagsCell->setValue(LLStringUtil::null);
+                    }
+                }
+                else
+                {
+                    flagsCell->setValue(LLStringUtil::null);
+                }
+
+                LLScrollListText* ageCell = static_cast<LLScrollListText*>(row->getColumn(ageColumnIndex));
+                if (options.has("age_color"))
+                {
+                    ageCell->setColor(LLColor4(options["age_color"]));
+                }
+                else
+                {
+                    ageCell->setUseColor(false);
+                }
+            }
+        }
+
+        for (auto it = mRadarRowMap.begin(); it != mRadarRowMap.end(); )
+        {
+            if (seen_ids.find(it->first) == seen_ids.end())
+            {
+                mRadarList->deleteItem(it->second);
+                it = mRadarRowMap.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+
+        if (filter_dirty && mRadarList->isFiltered())
+        {
+            mRadarList->invalidateFilterCache();
+        }
+
+        mRadarList->setSuspendLayout(false);
+        mRadarList->setNeedsSort(true);
+        mRadarList->updateSort();
+    }
 
     LLStringUtil::format_map_t name_count_args;
     name_count_args["[TOTAL]"] = stats["total"].asString();
@@ -449,16 +543,6 @@ void FSPanelRadar::updateList(const std::vector<LLSD>& entries, const LLSD& stat
 
     // Restore scroll position
     mRadarList->setScrollPos(lastScroll);
-
-    // Restore selection list
-    if (!selected_ids.empty())
-    {
-        mRadarList->selectMultiple(selected_ids);
-        if (last_selected_id.notNull())
-        {
-            mRadarList->setLastSelectedItem(last_selected_id);
-        }
-    }
 
     updateButtons();
     mChangeSignal();
@@ -494,6 +578,7 @@ void FSPanelRadar::onColumnDisplayModeChanged()
     std::string current_sort_col = mRadarList->getSortColumnName();
     bool current_sort_asc = mRadarList->getSortAscending();
 
+    mRadarRowMap.clear();
     mRadarList->clearRows();
     mRadarList->clearColumns();
     mRadarList->updateLayout();

@@ -900,7 +900,7 @@ std::string LLViewerShaderMgr::loadBasicShaders()
     if (has_reflection_probes)
     {
         attribs["REFMAP_LEVEL"] = std::to_string(probe_level);
-        attribs["REF_SAMPLE_COUNT"] = "32";
+        attribs["REF_SAMPLE_COUNT"] = "8";
     }
 
     if (mirrors)

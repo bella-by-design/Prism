@@ -119,16 +119,37 @@ void adjustIrradiance(inout vec3 irradiance, float ambocc)
 void main()
 {
     vec2  tc           = vary_fragcoord.xy;
+    GBufferInfo gb     = getGBuffer(tc);
+    vec3 colorEmissive = gb.emissive.rgb;
+    vec4 baseColor     = gb.albedo;
+
+    float final_scale = (classic_mode > 0) ? 1.1 : 1.0;
+
+    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_HDRI))
+    {
+        // actual HDRI sky, just copy color value (skip depth, lightMap, and atmosphere)
+        frag_color = vec4(clampHDRRange(colorEmissive.rgb * final_scale), 0.0);
+        return;
+    }
+    if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_SKIP_ATMOS))
+    {
+        // WL sky, port over base color value and scale for fake HDR (skip depth, lightMap, and atmosphere)
+#if defined(HAS_EMISSIVE)
+        vec3 sky_col = colorEmissive.rgb;
+#else
+        vec3 sky_col = baseColor.rgb;
+#endif
+        sky_col = srgb_to_linear(sky_col) * sky_hdr_scale;
+        frag_color = vec4(clampHDRRange(sky_col * final_scale), 0.0);
+        return;
+    }
+
     float depth        = getDepth(tc.xy);
     vec4  pos          = getPositionWithDepth(tc, depth);
 
-    GBufferInfo gb = getGBuffer(tc);
-
-    vec3 colorEmissive = gb.emissive.rgb;
     float envIntensity = gb.envIntensity;
     vec3  light_dir   = (sun_up_factor == 1) ? sun_dir : moon_dir;
 
-    vec4 baseColor     = gb.albedo;
     vec4 spec        = gb.specular; // NOTE: PBR linear Emissive
 
 #if defined(HAS_SUN_SHADOW) || defined(HAS_SSAO)
@@ -186,22 +207,6 @@ void main()
 
         vec3 v = -normalize(pos.xyz);
         color = pbrBaseLight(diffuseColor, specularColor, metallic, v, gb.normal, perceptualRoughness, light_dir, sunlit_linear, scol, radiance, irradiance, colorEmissive, ao, additive, atten);
-    }
-    else if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_HDRI))
-    {
-        // actual HDRI sky, just copy color value
-        color = colorEmissive.rgb;
-    }
-    else if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_SKIP_ATMOS))
-    {
-        //should only be true of WL sky, port over base color value and scale for fake HDR
-#if defined(HAS_EMISSIVE)
-        color = colorEmissive.rgb;
-#else
-        color = baseColor.rgb;
-#endif
-        color = srgb_to_linear(color);
-        color *= sky_hdr_scale;
     }
     else
     {
@@ -276,10 +281,6 @@ void main()
    }
 
     //color.r = classic_mode > 0 ? 1.0 : 0.0;
-    float final_scale = 1;
-    if (classic_mode > 0)
-        final_scale = 1.1;
-
     frag_color.rgb = clampHDRRange(color.rgb * final_scale); //output linear since local lights will be added to this shader's results
     frag_color.a = 0.0;
 }

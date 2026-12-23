@@ -91,7 +91,8 @@ uniform mat3 env_mat;
 
 // list of probeIndexes shader will actually use after "getRefIndex" is called
 // (stores refIndex/refSphere indices, NOT rerflectionProbes layer)
-int probeIndex[REF_SAMPLE_COUNT];
+// +1 reserves space for the trailing void probe (index 0) when sample_automatic is true
+int probeIndex[REF_SAMPLE_COUNT + 1];
 
 // number of probes stored in probeIndex
 int probeInfluences = 0;
@@ -764,6 +765,154 @@ void tapHeroProbe(inout vec3 glossenv, vec3 pos, vec3 norm, float glossiness)
 
 
 
+// Single-pass fused probe sampler: evaluates each influencing probe's UBO metadata,
+// parallax geometry, and weight once instead of 2-3x across separate ambient/gloss/legacy loops.
+void sampleProbesFused(vec3 pos, vec3 norm, vec3 refDir, float lod, vec3 amblit,
+                       bool needAmbient, bool needGloss, bool needLegacy,
+                       out vec3 ambOut, out vec3 glossOut, out vec3 legacyOut)
+{
+    ambOut = amblit;
+    glossOut = vec3(0.0);
+    legacyOut = vec3(0.0);
+
+    float wsum[2];
+    wsum[0] = 0.0;
+    wsum[1] = 0.0;
+
+    float dwsum[2];
+    dwsum[0] = 0.0;
+    dwsum[1] = 0.0;
+
+    vec3 ambCol[2];
+    ambCol[0] = vec3(0.0);
+    ambCol[1] = vec3(0.0);
+
+    vec3 glossCol[2];
+    glossCol[0] = vec3(0.0);
+    glossCol[1] = vec3(0.0);
+
+    vec3 legacyCol[2];
+    legacyCol[0] = vec3(0.0);
+    legacyCol[1] = vec3(0.0);
+
+    const bool needRef = needGloss || needLegacy;
+
+    for (int idx = 0; idx < probeInfluences; ++idx)
+    {
+        int i = probeIndex[idx];
+        ivec4 rIdx = refIndex[i];
+        int p = clamp(abs(rIdx.w), 0, 1);
+
+        if (p == 0 && !sample_automatic)
+        {
+            continue;
+        }
+
+        vec4 sphere_i = refSphere[i];
+        vec4 params_i = refParams[i];
+        vec3 c = sphere_i.xyz;
+        float layer = float(rIdx.x);
+
+        float w = 0.0;
+        float dw = 0.0;
+        vec3 vAmb = vec3(0.0);
+        vec3 vRef = vec3(0.0);
+
+        if (rIdx.w < 0)
+        {
+            mat4 box_i = refBox[i];
+            mat3 box3 = mat3(box_i);
+            vec3 posLS = (box_i * vec4(pos, 1.0)).xyz;
+            float d = 1.0 - max(max(abs(posLS.x), abs(posLS.y)), abs(posLS.z));
+            w = max(d, 0.001);
+
+            if (needAmbient)
+            {
+                vec3 rayLS = box3 * norm;
+                vec3 fpi = (vec3(3.0) - posLS) / rayLS;
+                vec3 spi = (vec3(-3.0) - posLS) / rayLS;
+                vec3 fp = max(fpi, spi);
+                float dist = min(fp.x, min(fp.y, fp.z));
+                vAmb = env_mat * ((pos + norm * dist) - c);
+            }
+            if (needRef)
+            {
+                vec3 rayLS = box3 * refDir;
+                vec3 fpi = (vec3(1.0) - posLS) / rayLS;
+                vec3 spi = (vec3(-1.0) - posLS) / rayLS;
+                vec3 fp = max(fpi, spi);
+                float dist = min(fp.x, min(fp.y, fp.z));
+                vRef = env_mat * ((pos + refDir * dist) - c);
+            }
+        }
+        else
+        {
+            float r = sphere_i.w;
+            float rr = (rIdx.w < 1) ? (4096.0 * 4096.0) : (r * r);
+            w = sphereWeight(pos, norm, c, r, params_i, dw);
+
+            if (needAmbient)
+            {
+                vAmb = env_mat * (sphereIntersect(pos, norm, c, rr) - c);
+            }
+            if (needRef)
+            {
+                vRef = env_mat * (sphereIntersect(pos, refDir, c, rr) - c);
+            }
+        }
+
+        wsum[p] += w;
+        dwsum[p] += dw;
+
+        if (needAmbient)
+        {
+            vec3 ac = textureLod(irradianceProbes, vec4(vAmb, layer), 0.0).rgb * params_i.x;
+            ac = mix(amblit, ac, min(params_i.x, 1.0));
+            ambCol[p] += ac * w;
+        }
+        if (needGloss)
+        {
+            vec3 gc = textureLod(reflectionProbes, vec4(vRef, layer), lod).rgb * params_i.y;
+            glossCol[p] += gc * w;
+        }
+        if (needLegacy)
+        {
+            vec3 lc = textureLod(reflectionProbes, vec4(vRef, layer), 0.0).rgb * params_i.y;
+            legacyCol[p] += lc * w;
+        }
+    }
+
+    if (sample_automatic && wsum[0] > 0.0)
+    {
+        float inv0 = 1.0 / wsum[0];
+        if (wsum[1] > 0.0)
+        {
+            float inv1 = 1.0 / wsum[1];
+            float blend = min(dwsum[1], 1.0);
+            if (needAmbient) ambOut    = mix(ambCol[0] * inv0,    ambCol[1] * inv1,    blend);
+            if (needGloss)   glossOut  = mix(glossCol[0] * inv0,  glossCol[1] * inv1,  blend);
+            if (needLegacy)  legacyOut = mix(legacyCol[0] * inv0, legacyCol[1] * inv1, blend);
+        }
+        else
+        {
+            if (needAmbient) ambOut    = ambCol[0] * inv0;
+            if (needGloss)   glossOut  = glossCol[0] * inv0;
+            if (needLegacy)  legacyOut = legacyCol[0] * inv0;
+        }
+    }
+    else if (wsum[1] > 0.0)
+    {
+        float inv1 = 1.0 / wsum[1];
+        if (needAmbient) ambOut    = ambCol[1] * inv1;
+        if (needGloss)   glossOut  = glossCol[1] * inv1;
+        if (needLegacy)  legacyOut = legacyCol[1] * inv1;
+    }
+    else
+    {
+        if (needAmbient) ambOut = vec3(0.0);
+    }
+}
+
 void doProbeSample(inout vec3 ambenv, inout vec3 glossenv,
         vec2 tc, vec3 pos, vec3 norm, float glossiness, bool transparent, vec3 amblit)
 {
@@ -771,14 +920,16 @@ void doProbeSample(inout vec3 ambenv, inout vec3 glossenv,
     float reflection_lods = max_probe_lod;
 
     vec3 refnormpersp = reflect(pos.xyz, norm.xyz);
+    float lod = (1.0 - glossiness) * reflection_lods;
+    vec3 unusedLegacy;
 
-    ambenv = amblit;
-
-    if (classic_mode == 0)
-        ambenv = sampleProbeAmbient(pos, norm, amblit);
-
-    float lod = (1.0-glossiness)*reflection_lods;
-    glossenv = sampleProbes(pos, normalize(refnormpersp), lod);
+    sampleProbesFused(pos, norm, normalize(refnormpersp), lod, amblit,
+                      classic_mode == 0, true, false,
+                      ambenv, glossenv, unusedLegacy);
+    if (classic_mode != 0)
+    {
+        ambenv = amblit;
+    }
 
 #if defined(SSR)
     if (cube_snapshot != 1 && glossiness >= 0.9)
@@ -876,23 +1027,18 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     float reflection_lods = max_probe_lod;
     preProbeSample(pos);
 
-    vec3 refnormpersp = reflect(pos.xyz, norm.xyz);
+    const bool needAmbient = (classic_mode == 0);
+    const bool needGloss   = (glossiness > 0.0);
+    const bool needLegacy  = (envIntensity > 0.0);
+    vec3 refDir = (needGloss || needLegacy) ? normalize(reflect(pos.xyz, norm.xyz)) : vec3(0.0, 0.0, 1.0);
+    float lod = (1.0 - glossiness) * reflection_lods;
 
-    ambenv = amblit;
-
-    if (classic_mode == 0)
-        ambenv = sampleProbeAmbient(pos, norm, amblit);
-
-    if (glossiness > 0.0)
+    sampleProbesFused(pos, norm, refDir, lod, amblit,
+                      needAmbient, needGloss, needLegacy,
+                      ambenv, glossenv, legacyenv);
+    if (!needAmbient)
     {
-        float lod = (1.0-glossiness)*reflection_lods;
-        glossenv = sampleProbes(pos, normalize(refnormpersp), lod);
-
-    }
-
-    if (envIntensity > 0.0)
-    {
-        legacyenv = sampleProbes(pos, normalize(refnormpersp), 0.0);
+        ambenv = amblit;
     }
 
 #if defined(SSR)

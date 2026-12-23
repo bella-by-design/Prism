@@ -33,6 +33,11 @@ uniform mat4 projection_matrix;
 uniform mat4 modelview_projection_matrix;
 invariant gl_Position;
 
+#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_IGNORE || DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_EMISSIVE)
+uniform vec4 clipPlane;
+uniform float mirror_flag;
+#endif
+
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
 #else
@@ -133,6 +138,10 @@ void main()
 
 #if !defined(HAS_SKIN)
     vary_position = (modelview_matrix*vec4(position.xyz, 1.0)).xyz;
+#endif
+
+#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_IGNORE || DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_EMISSIVE)
+    gl_ClipDistance[0] = (mirror_flag > 0.0) ? (dot(vary_position, clipPlane.xyz) + clipPlane.w) : 1.0;
 #endif
 }
 

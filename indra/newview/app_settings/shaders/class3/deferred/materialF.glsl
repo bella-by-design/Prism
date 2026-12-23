@@ -34,6 +34,10 @@
 #define DIFFUSE_ALPHA_MODE_MASK     2
 #define DIFFUSE_ALPHA_MODE_EMISSIVE 3
 
+#if (__VERSION__ >= 420) && (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_NONE || DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_EMISSIVE)
+layout(early_fragment_tests) in;
+#endif
+
 uniform float emissive_brightness;  // fullbright flag, 1.0 == fullbright, 0.0 otherwise
 uniform int sun_up_factor;
 uniform int classic_mode;
@@ -332,7 +336,9 @@ float getShadow(vec3 pos, vec3 norm)
 
 void main()
 {
+#if (DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_NONE && DIFFUSE_ALPHA_MODE != DIFFUSE_ALPHA_MODE_EMISSIVE)
     mirrorClip(vary_position);
+#endif
     applyWaterClip();
 
     // diffcol == diffuse map combined with vertex color

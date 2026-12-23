@@ -121,6 +121,17 @@ void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
     }
 
     gPipeline.bindDeferredShader(*mShader);
+
+    const U32 alpha_mode = idx & 0x3u;
+    if (gPipeline.mHeroProbeManager.isMirrorPass() && (alpha_mode == 0u || alpha_mode == 3u))
+    {
+        glEnable(GL_CLIP_DISTANCE0);
+        mMirrorClipEnabled = true;
+    }
+    else
+    {
+        mMirrorClipEnabled = false;
+    }
 }
 
 void LLDrawPoolMaterials::endDeferredPass(S32 pass)
@@ -130,6 +141,12 @@ void LLDrawPoolMaterials::endDeferredPass(S32 pass)
     if (!mShader)
     {
         return;
+    }
+
+    if (mMirrorClipEnabled)
+    {
+        glDisable(GL_CLIP_DISTANCE0);
+        mMirrorClipEnabled = false;
     }
 
     mShader->unbind();

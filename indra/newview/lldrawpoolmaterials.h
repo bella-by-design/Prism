@@ -41,6 +41,7 @@ class LLGLSLShader;
 class LLDrawPoolMaterials : public LLRenderPass
 {
     LLGLSLShader *mShader;
+    bool mMirrorClipEnabled = false;
 public:
     LLDrawPoolMaterials();
 

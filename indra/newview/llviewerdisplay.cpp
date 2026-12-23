@@ -1017,6 +1017,21 @@ namespace
 
     void render_world_scene(LLViewerCamera& camera, bool rebuild, bool run_inline_passes)
     {
+        static LLCachedControl<bool> pause_world_unfocused(gSavedSettings, "RenderPauseWorldWhenUnfocused", false);
+        if (pause_world_unfocused() && !gSnapshot && !gFocusMgr.getAppHasFocus())
+        {
+            if (run_inline_passes)
+            {
+                // Clear backbuffer before drawing UI so tooltips/notifications don't smear on double/triple-buffered swapchains.
+                LLRenderTarget::ensureBackbufferBound();
+                glClearColor(0.f, 0.f, 0.f, 1.f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                render_ui();
+                swap();
+            }
+            return;
+        }
+
         // Render mirrors and associated hero probes before we render the rest of the scene.
         // This ensures the scene state in the hero probes are exactly the same as the rest of the scene before we render it.
         if (gPipeline.RenderMirrors && !gSnapshot)

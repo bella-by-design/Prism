@@ -1149,15 +1149,12 @@ void LLReflectionMapManager::updateUniforms()
     mReflectionMaps.resize(mReflectionProbeCount);
     getReflectionMaps(mReflectionMaps);
 
-    F32 minDepth[256];
-
     for (int i = 0; i < 256; ++i)
     {
         mProbeData.refBucket[i][0] = mReflectionProbeCount;
-        mProbeData.refBucket[i][1] = mReflectionProbeCount;
+        mProbeData.refBucket[i][1] = 0;
         mProbeData.refBucket[i][2] = mReflectionProbeCount;
         mProbeData.refBucket[i][3] = mReflectionProbeCount;
-        minDepth[i] = FLT_MAX;
     }
 
     // load modelview matrix into matrix 4a
@@ -1201,12 +1198,16 @@ void LLReflectionMapManager::updateUniforms()
             //          the current pixel.
             unsigned int depth_min = llclamp(llfloor(refmap->mMinDepth), 0, 255);
             unsigned int depth_max = llclamp(llfloor(refmap->mMaxDepth), 0, 255);
+            const S32 probe_idx = refmap->mProbeIndex;
             for (U32 i = depth_min; i <= depth_max; ++i)
             {
-                if (refmap->mMinDepth < minDepth[i])
+                if (probe_idx < mProbeData.refBucket[i][0])
                 {
-                    minDepth[i] = refmap->mMinDepth;
-                    mProbeData.refBucket[i][0] = refmap->mProbeIndex;
+                    mProbeData.refBucket[i][0] = probe_idx;
+                }
+                if (probe_idx + 1 > mProbeData.refBucket[i][1])
+                {
+                    mProbeData.refBucket[i][1] = probe_idx + 1;
                 }
             }
         }

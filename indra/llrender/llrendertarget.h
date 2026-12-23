@@ -185,6 +185,7 @@ protected:
     U32 mResY;
     std::vector<U32> mTex;
     std::vector<U32> mInternalFormat;
+    std::vector<S32> mTexFilter;
     U32 mFBO;
     LLRenderTarget* mPreviousRT = nullptr;
 

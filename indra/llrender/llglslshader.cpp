@@ -446,9 +446,9 @@ void bindUniformBlocks(LLGLSLShader& shader)
     shader.mHasRiggedBindless = has_rigged_bindless;
 }
 
-inline S32 resolveTextureChannel(const LLGLSLShader& shader, S32 uniform)
+LL_FORCE_INLINE S32 resolveTextureChannel(const LLGLSLShader& shader, S32 uniform)
 {
-    if (uniform < 0 || uniform >= static_cast<S32>(shader.mTexture.size()))
+    if (static_cast<U32>(uniform) >= static_cast<U32>(shader.mTexture.size()))
     {
         LL_WARNS_ONCE("Shader") << "Uniform index out of bounds. Size: "
                                 << static_cast<S32>(shader.mTexture.size()) << " index: " << uniform << LL_ENDL;
@@ -478,7 +478,7 @@ S32 findReservedUniformIndex(LLGLSLShader& shader, const std::string& uniform)
     return -1;
 }
 
-inline GLint resolveUniformLocation(const LLGLSLShader& shader, U32 index)
+LL_FORCE_INLINE GLint resolveUniformLocation(const LLGLSLShader& shader, U32 index)
 {
     if (!shader.mProgramObject)
     {
@@ -995,6 +995,26 @@ bool LLGLSLShader::createShader()
     }
 
     sInstances.insert(this);
+    mAlphaPrepEpoch = 0;
+
+    // Pre-size flat uniform value cache once at link time to eliminate per-call dynamic resize checks
+    GLint max_loc = -1;
+    for (GLint loc : mUniform)
+    {
+        if (loc > max_loc && loc < kMaxFlatUniformLocations)
+        {
+            max_loc = loc;
+        }
+    }
+    if (max_loc >= 0)
+    {
+        const size_t cap = llmin<size_t>(static_cast<size_t>(max_loc) + 4u, static_cast<size_t>(kMaxFlatUniformLocations));
+        if (mValueVec.size() < cap)
+        {
+            mValueVec.resize(cap);
+            mValueVecValid.resize(cap, 0u);
+        }
+    }
 
     if (mFeatures.mIndexedTextureChannels > 0)
     {
@@ -1411,14 +1431,12 @@ S32 LLGLSLShader::bindTexture(S32 uniform, LLRenderTarget* texture, bool depth, 
         if (depth)
         {
             gGL.getTexUnit(channel)->bind(texture, true);
+            gGL.getTexUnit(channel)->setTextureFilteringOption(mode);
         }
         else
         {
-            const bool has_mips = mode == LLTexUnit::TFO_TRILINEAR || mode == LLTexUnit::TFO_ANISOTROPIC;
-            gGL.getTexUnit(channel)->bindManual(texture->getUsage(), texture->getTexture(index), has_mips);
+            texture->bindTexture(index, channel, mode);
         }
-
-        gGL.getTexUnit(channel)->setTextureFilteringOption(mode);
     }
 
     return channel;
@@ -1676,6 +1694,30 @@ void LLGLSLShader::uniform4fv(U32 index, U32 count, const GLfloat* v)
     const GLint loc = resolveUniformLocation(*this, index);
     if (loc < 0 || count == 0 || v == nullptr)
     {
+        return;
+    }
+
+    // Fast 2-vec4 cache path for PBR TextureTransform uniforms (count == 2 occupies consecutive OpenGL locations loc, loc + 1)
+    if (count == 2 && static_cast<U32>(loc + 1) < static_cast<U32>(kMaxFlatUniformLocations))
+    {
+        const size_t idx0 = static_cast<size_t>(loc);
+        const size_t idx1 = idx0 + 1u;
+        if (idx1 >= mValueVec.size())
+        {
+            mValueVec.resize(idx1 + 1u);
+            mValueVecValid.resize(idx1 + 1u, 0u);
+        }
+        const LLVector4 v0(v[0], v[1], v[2], v[3]);
+        const LLVector4 v1(v[4], v[5], v[6], v[7]);
+        if (mValueVecValid[idx0] && mValueVecValid[idx1] && mValueVec[idx0] == v0 && mValueVec[idx1] == v1)
+        {
+            return;
+        }
+        glUniform4fv(loc, 2, v);
+        mValueVec[idx0] = v0;
+        mValueVec[idx1] = v1;
+        mValueVecValid[idx0] = 1u;
+        mValueVecValid[idx1] = 1u;
         return;
     }
 

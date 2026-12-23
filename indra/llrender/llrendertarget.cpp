@@ -90,6 +90,7 @@ void LLRenderTarget::resize(U32 resx, U32 resy)
         LLImageGL::setManualImage(LLTexUnit::getInternalType(mUsage), 0, mInternalFormat[i], mResX, mResY, GL_RGBA, GL_UNSIGNED_BYTE, nullptr, false);
         sBytesAllocated += pix_diff*4;
     }
+    std::fill(mTexFilter.begin(), mTexFilter.end(), -1);
 
     if (mDepth)
     {
@@ -177,6 +178,7 @@ void LLRenderTarget::setColorAttachment(LLImageGL* img, LLGLuint use_name)
     }
 
     mTex.push_back(use_name);
+    mTexFilter.push_back(-1);
 
     glBindFramebuffer(GL_FRAMEBUFFER, mFBO);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -200,6 +202,7 @@ void LLRenderTarget::releaseColorAttachment()
     glBindFramebuffer(GL_FRAMEBUFFER, sCurFBO);
 
     mTex.clear();
+    mTexFilter.clear();
 }
 
 bool LLRenderTarget::addColorAttachment(U32 color_fmt)
@@ -248,16 +251,9 @@ bool LLRenderTarget::addColorAttachment(U32 color_fmt)
     stop_glerror();
 
 
-    if (offset == 0)
-    { //use bilinear filtering on single texture render targets that aren't multisampled
-        gGL.getTexUnit(0)->setTextureFilteringOption(LLTexUnit::TFO_BILINEAR);
-        stop_glerror();
-    }
-    else
-    { //don't filter data attachments
-        gGL.getTexUnit(0)->setTextureFilteringOption(LLTexUnit::TFO_POINT);
-        stop_glerror();
-    }
+    const LLTexUnit::eTextureFilterOptions init_filter = (offset == 0) ? LLTexUnit::TFO_BILINEAR : LLTexUnit::TFO_POINT;
+    gGL.getTexUnit(0)->setTextureFilteringOption(init_filter);
+    stop_glerror();
 
     if (mUsage != LLTexUnit::TT_RECT_TEXTURE)
     {
@@ -284,6 +280,7 @@ bool LLRenderTarget::addColorAttachment(U32 color_fmt)
 
     mTex.push_back(tex);
     mInternalFormat.push_back(color_fmt);
+    mTexFilter.push_back(static_cast<S32>(init_filter));
 
     if (gDebugGL)
     { //bind and unbind to validate target
@@ -414,6 +411,7 @@ void LLRenderTarget::release()
 
     mTex.clear();
     mInternalFormat.clear();
+    mTexFilter.clear();
 
     mResX = mResY = 0;
 }
@@ -533,8 +531,18 @@ U32 LLRenderTarget::getNumTextures() const
 
 void LLRenderTarget::bindTexture(U32 index, S32 channel, LLTexUnit::eTextureFilterOptions filter_options)
 {
-    gGL.getTexUnit(channel)->bindManual(mUsage, getTexture(index), filter_options == LLTexUnit::TFO_TRILINEAR || filter_options == LLTexUnit::TFO_ANISOTROPIC);
-    gGL.getTexUnit(channel)->setTextureFilteringOption(filter_options);
+    LLTexUnit* unit = gGL.getTexUnit(channel);
+    const bool has_mips = (filter_options == LLTexUnit::TFO_TRILINEAR || filter_options == LLTexUnit::TFO_ANISOTROPIC);
+    unit->bindManual(mUsage, getTexture(index), has_mips);
+    unit->setHasMipMaps(has_mips);
+    if (index >= mTexFilter.size() || mTexFilter[index] != static_cast<S32>(filter_options))
+    {
+        unit->setTextureFilteringOption(filter_options);
+        if (index < mTexFilter.size())
+        {
+            mTexFilter[index] = static_cast<S32>(filter_options);
+        }
+    }
 }
 
 void LLRenderTarget::flush(bool unbind)
@@ -549,7 +557,15 @@ void LLRenderTarget::flush(bool unbind)
     {
         LL_PROFILE_GPU_ZONE("rt generate mipmaps");
         bindTexture(0, 0, LLTexUnit::TFO_TRILINEAR);
-        glGenerateMipmap(GL_TEXTURE_2D);
+        if (glGenerateTextureMipmap)
+        {
+            glGenerateTextureMipmap(getTexture(0));
+        }
+        else
+        {
+            gGL.getTexUnit(0)->activate();
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
     }
 
     if (mPreviousRT)
@@ -626,4 +642,5 @@ void LLRenderTarget::swapFBORefs(LLRenderTarget& other)
 
     std::swap(mFBO, other.mFBO);
     std::swap(mTex, other.mTex);
+    std::swap(mTexFilter, other.mTexFilter);
 }

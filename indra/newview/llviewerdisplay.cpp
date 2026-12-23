@@ -890,10 +890,16 @@ namespace
         const bool check_dist = (max_d > 0.f) && isAgentAvatarValid();
         const LLVector3 self_pos = check_dist ? gAgentAvatarp->getRenderPosition() : LLVector3::zero;
 
+        static LLCachedControl<bool> skip_impostor_preskin(gSavedSettings, "PrismSkipImpostorPreSkin", true);
         for (LLCharacter* ch : LLCharacter::sInstances)
         {
             LLVOAvatar* av = static_cast<LLVOAvatar*>(ch);
             if (!av || av->isDead() || !av->isVisible() || !av->isFullyLoaded())
+            {
+                continue;
+            }
+            if (skip_impostor_preskin && !av->needsImpostorUpdate()
+                && (av->isImpostorCached() || av->getOverallAppearanceCached() == LLVOAvatar::AOA_JELLYDOLL))
             {
                 continue;
             }

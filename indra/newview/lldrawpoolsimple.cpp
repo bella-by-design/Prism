@@ -45,6 +45,13 @@ static LLTrace::BlockTimerStatHandle FTM_RENDER_GRASS_DEFERRED("Deferred Grass")
 void LLDrawPoolGlow::renderPostDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    const bool has_static = gPipeline.hasRenderBatches(LLRenderPass::PASS_GLOW);
+    const bool has_rigged = gPipeline.hasRenderBatches(LLRenderPass::PASS_GLOW_RIGGED);
+    if (!has_static && !has_rigged)
+    {
+        return;
+    }
+
     LLGLSLShader* shader = &gDeferredEmissiveProgram;
 
     LLGLEnable blend(GL_BLEND);
@@ -58,13 +65,19 @@ void LLDrawPoolGlow::renderPostDeferred(S32 pass)
     gGL.setColorMask(false, true);
 
     //first pass -- static objects
-    shader->bind();
-    pushBatches(LLRenderPass::PASS_GLOW, true, true);
+    if (has_static)
+    {
+        shader->bind();
+        pushBatches(LLRenderPass::PASS_GLOW, true, true);
+    }
 
     // second pass -- rigged objects
-    shader = shader->mRiggedVariant;
-    shader->bind();
-    pushRiggedBatches(LLRenderPass::PASS_GLOW_RIGGED, true, true);
+    if (has_rigged)
+    {
+        shader = shader->mRiggedVariant;
+        shader->bind();
+        pushRiggedBatches(LLRenderPass::PASS_GLOW_RIGGED, true, true);
+    }
 
     gGL.setColorMask(true, false);
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
@@ -99,15 +112,28 @@ S32 LLDrawPoolSimple::getNumDeferredPasses()
 void LLDrawPoolSimple::renderDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_RENDER_SIMPLE_DEFERRED);
+    const bool has_static = gPipeline.hasRenderBatches(LLRenderPass::PASS_SIMPLE);
+    const bool has_rigged = gPipeline.hasRenderBatches(LLRenderPass::PASS_SIMPLE_RIGGED);
+    if (!has_static && !has_rigged)
+    {
+        return;
+    }
+
     LLGLDisable blend(GL_BLEND);
 
     //render static
-    gDeferredDiffuseProgram.bind();
-    pushBatches(LLRenderPass::PASS_SIMPLE, true, true);
+    if (has_static)
+    {
+        gDeferredDiffuseProgram.bind();
+        pushBatches(LLRenderPass::PASS_SIMPLE, true, true);
+    }
 
     //render rigged
-    gDeferredDiffuseProgram.bind(true);
-    pushRiggedBatches(LLRenderPass::PASS_SIMPLE_RIGGED, true, true);
+    if (has_rigged)
+    {
+        gDeferredDiffuseProgram.bind(true);
+        pushRiggedBatches(LLRenderPass::PASS_SIMPLE_RIGGED, true, true);
+    }
 }
 
 static LLTrace::BlockTimerStatHandle FTM_RENDER_ALPHA_MASK_DEFERRED("Deferred Alpha Mask");
@@ -116,15 +142,28 @@ static LLTrace::BlockTimerStatHandle FTM_RENDER_ALPHA_MASK_DEFERRED("Deferred Al
 void LLDrawPoolAlphaMask::renderDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_RENDER_ALPHA_MASK_DEFERRED);
+    const bool has_static = gPipeline.hasRenderBatches(LLRenderPass::PASS_ALPHA_MASK);
+    const bool has_rigged = gPipeline.hasRenderBatches(LLRenderPass::PASS_ALPHA_MASK_RIGGED);
+    if (!has_static && !has_rigged)
+    {
+        return;
+    }
+
     LLGLSLShader* shader = &gDeferredDiffuseAlphaMaskProgram;
 
     //render static
-    shader->bind();
-    pushMaskBatches(LLRenderPass::PASS_ALPHA_MASK, true, true);
+    if (has_static)
+    {
+        shader->bind();
+        pushMaskBatches(LLRenderPass::PASS_ALPHA_MASK, true, true);
+    }
 
     //render rigged
-    shader->bind(true);
-    pushRiggedMaskBatches(LLRenderPass::PASS_ALPHA_MASK_RIGGED, true, true);
+    if (has_rigged)
+    {
+        shader->bind(true);
+        pushRiggedMaskBatches(LLRenderPass::PASS_ALPHA_MASK_RIGGED, true, true);
+    }
 }
 
 // grass drawpool
@@ -137,6 +176,10 @@ LLDrawPoolGrass::LLDrawPoolGrass() :
 void LLDrawPoolGrass::renderDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    if (!gPipeline.hasRenderBatches(LLRenderPass::PASS_GRASS))
+    {
+        return;
+    }
     {
         gDeferredNonIndexedDiffuseAlphaMaskProgram.bind();
         gDeferredNonIndexedDiffuseAlphaMaskProgram.setMinimumAlpha(0.5f);
@@ -156,6 +199,12 @@ LLDrawPoolFullbright::LLDrawPoolFullbright() :
 void LLDrawPoolFullbright::renderPostDeferred(S32 pass)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_RENDER_FULLBRIGHT);
+    const bool has_static = gPipeline.hasRenderBatches(LLRenderPass::PASS_FULLBRIGHT);
+    const bool has_rigged = !LLPipeline::sRenderingHUDs && gPipeline.hasRenderBatches(LLRenderPass::PASS_FULLBRIGHT_RIGGED);
+    if (!has_static && !has_rigged)
+    {
+        return;
+    }
 
     LLGLSLShader* shader = nullptr;
     if (LLPipeline::sRenderingHUDs)
@@ -170,10 +219,13 @@ void LLDrawPoolFullbright::renderPostDeferred(S32 pass)
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
 
     // render static
-    shader->bind();
-    pushBatches(LLRenderPass::PASS_FULLBRIGHT, true, true);
+    if (has_static)
+    {
+        shader->bind();
+        pushBatches(LLRenderPass::PASS_FULLBRIGHT, true, true);
+    }
 
-    if (!LLPipeline::sRenderingHUDs)
+    if (has_rigged)
     {
         // render rigged
         shader->bind(true);
@@ -189,6 +241,13 @@ void LLDrawPoolFullbrightAlphaMask::renderPostDeferred(S32 pass)
     LL::GLTFSceneManager::instance().render(true, false, true);
     LL::GLTFSceneManager::instance().render(true, true, true);
 
+    const bool has_static = gPipeline.hasRenderBatches(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK);
+    const bool has_rigged = !LLPipeline::sRenderingHUDs && gPipeline.hasRenderBatches(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK_RIGGED);
+    if (!has_static && !has_rigged)
+    {
+        return;
+    }
+
     LLGLSLShader* shader = nullptr;
     if (LLPipeline::sRenderingHUDs)
     {
@@ -202,10 +261,13 @@ void LLDrawPoolFullbrightAlphaMask::renderPostDeferred(S32 pass)
     LLGLDisable blend(GL_BLEND);
 
     // render static
-    shader->bind();
-    pushMaskBatches(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK, true, true);
+    if (has_static)
+    {
+        shader->bind();
+        pushMaskBatches(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK, true, true);
+    }
 
-    if (!LLPipeline::sRenderingHUDs)
+    if (has_rigged)
     {
         // render rigged
         shader->bind(true);

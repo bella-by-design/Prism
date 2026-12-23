@@ -1822,6 +1822,129 @@ namespace
         }
     }
 
+    struct StaticMegaGLTFDraw
+    {
+        U8 doubleSided;
+        LLFetchedGLTFMaterial* mat;
+        LLViewerTexture* tex;
+        const LLMatrix4* modelMat;
+        S32 baseVertex;
+        U32 firstIndex;
+        U32 count;
+    };
+
+    struct StaticMegaGLTFDrawLess
+    {
+        bool operator()(const StaticMegaGLTFDraw& a, const StaticMegaGLTFDraw& b) const
+        {
+            if (a.doubleSided != b.doubleSided) return a.doubleSided < b.doubleSided;
+            if (a.mat != b.mat) return ptrLess(a.mat, b.mat);
+            if (a.tex != b.tex) return ptrLess(a.tex, b.tex);
+            if (a.modelMat != b.modelMat) return ptrLess(a.modelMat, b.modelMat);
+            if (a.baseVertex != b.baseVertex) return a.baseVertex < b.baseVertex;
+            return a.firstIndex < b.firstIndex;
+        }
+    };
+
+    void submitStaticGLTFMegaDraws(
+        LLCullResult::drawinfo_iterator begin,
+        LLCullResult::drawinfo_iterator end,
+        std::vector<LLDrawInfo*>& fallback_out,
+        ScopedCullFaceState& cull_guard)
+    {
+        static std::vector<StaticMegaGLTFDraw> sStaticMegaGltf;
+        static std::vector<LLVertexBuffer::DrawElementsIndirectCommand> sStaticMegaCmds;
+        sStaticMegaGltf.clear();
+
+        for (LLCullResult::drawinfo_iterator i = begin; i != end; )
+        {
+#if defined(_MSC_VER)
+            if (i + 2 < end)
+            {
+                _mm_prefetch(reinterpret_cast<const char*>(*(i + 2)), _MM_HINT_T0);
+            }
+#endif
+            LLDrawInfo* info = *i;
+            LLCullResult::increment_iterator(i, end);
+            if (!info || !info->mCount || !info->mVertexBuffer)
+            {
+                continue;
+            }
+            LLVertexBuffer* vb = info->mVertexBuffer.get();
+            if (vb->isStaticMegaArena() && info->mTextureMatrix == nullptr)
+            {
+                if (vb->isMapped())
+                {
+                    vb->unmapBuffer();
+                }
+                LLFetchedGLTFMaterial* mat_ptr = info->mGLTFMaterial.get();
+                sStaticMegaGltf.push_back({
+                    (mat_ptr && mat_ptr->mDoubleSided) ? U8(1) : U8(0),
+                    mat_ptr,
+                    info->mTexture.get(),
+                    info->mModelMatrix,
+                    vb->getMegaBaseVertex(),
+                    vb->getMegaFirstIndex() + info->mOffset,
+                    info->mCount
+                });
+                continue;
+            }
+            fallback_out.push_back(info);
+        }
+
+        if (sStaticMegaGltf.empty())
+        {
+            return;
+        }
+        if (sStaticMegaGltf.size() > 1)
+        {
+            std::sort(sStaticMegaGltf.begin(), sStaticMegaGltf.end(), StaticMegaGLTFDrawLess{});
+        }
+
+        LLVertexBuffer::bindMegaArenaForDraw(LLGLSLShader::sCurBoundShaderPtr->mAttributeMask, LLVertexBuffer::MEGA_STATIC);
+        const LLMatrix4* cur_model = reinterpret_cast<const LLMatrix4*>(0x1);
+        LLFetchedGLTFMaterial* last_mat = nullptr;
+        LLViewerTexture* last_tex = nullptr;
+        bool first_mat = true;
+
+        const size_t n_mega = sStaticMegaGltf.size();
+        for (size_t idx = 0; idx < n_mega; )
+        {
+            const U8 cur_ds = sStaticMegaGltf[idx].doubleSided;
+            LLFetchedGLTFMaterial* cur_mat = sStaticMegaGltf[idx].mat;
+            LLViewerTexture* cur_tex = sStaticMegaGltf[idx].tex;
+            const LLMatrix4* mat_model = sStaticMegaGltf[idx].modelMat;
+
+            cull_guard.setDoubleSided(cur_ds != 0);
+            if (cur_mat && (first_mat || cur_mat != last_mat || cur_tex != last_tex))
+            {
+                cur_mat->bind(cur_tex);
+                last_mat = cur_mat;
+                last_tex = cur_tex;
+                first_mat = false;
+            }
+            if (mat_model != cur_model)
+            {
+                LLRenderPass::applyModelMatrix(mat_model);
+                gGL.syncMatrices();
+                cur_model = mat_model;
+            }
+
+            sStaticMegaCmds.clear();
+            while (idx < n_mega
+                && sStaticMegaGltf[idx].doubleSided == cur_ds
+                && sStaticMegaGltf[idx].mat == cur_mat
+                && sStaticMegaGltf[idx].tex == cur_tex
+                && sStaticMegaGltf[idx].modelMat == mat_model)
+            {
+                const StaticMegaGLTFDraw& d = sStaticMegaGltf[idx++];
+                pushCoalescedMegaCmd(sStaticMegaCmds, d.count, d.firstIndex, d.baseVertex, 0u);
+            }
+            LLVertexBuffer::submitMultiDrawIndirect(LLRender::TRIANGLES, GL_UNSIGNED_SHORT,
+                sStaticMegaCmds.data(), static_cast<U32>(sStaticMegaCmds.size()));
+        }
+    }
+
     struct RiggedGltfFallbackLess
     {
         bool operator()(const LLDrawInfo* a, const LLDrawInfo* b) const
@@ -2406,8 +2529,28 @@ void LLRenderPass::pushGLTFBatches(U32 type, bool textured)
 void LLRenderPass::pushGLTFBatches(U32 type)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    auto* begin = gPipeline.beginRenderMap(type);
+    auto* end = gPipeline.endRenderMap(type);
+    if (begin == end)
+    {
+        return;
+    }
+
     ScopedCullFaceState cull_guard;
-    pushGLTFBatchesLoop<false>(gPipeline.beginRenderMap(type), gPipeline.endRenderMap(type), cull_guard);
+    static LLCachedControl<bool> static_pbr_mdi(gSavedSettings, "PrismStaticPBRMDI", true);
+    if (static_pbr_mdi && gGLManager.mHasRiggedSSBO && glMultiDrawElementsIndirect && LLVertexBuffer::isStaticMegaArenaActive())
+    {
+        static std::vector<LLDrawInfo*> sStaticFallback;
+        sStaticFallback.clear();
+        submitStaticGLTFMegaDraws(begin, end, sStaticFallback, cull_guard);
+        if (!sStaticFallback.empty())
+        {
+            pushGLTFBatchesLoop<false>(sStaticFallback.data(), sStaticFallback.data() + sStaticFallback.size(), cull_guard);
+        }
+        return;
+    }
+
+    pushGLTFBatchesLoop<false>(begin, end, cull_guard);
 }
 
 void LLRenderPass::pushUntexturedGLTFBatches(U32 type)

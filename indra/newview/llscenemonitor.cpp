@@ -178,8 +178,7 @@ LLRenderTarget& LLSceneMonitor::getCaptureTarget()
     {
         mFrames[0] = new LLRenderTarget();
         mFrames[0]->allocate(width, height, GL_RGB);
-        gGL.getTexUnit(0)->bind(mFrames[0]);
-        gGL.getTexUnit(0)->setTextureFilteringOption(LLTexUnit::TFO_POINT);
+        mFrames[0]->bindTexture(0, 0, LLTexUnit::TFO_POINT);
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
 
         cur_target = mFrames[0];
@@ -188,8 +187,7 @@ LLRenderTarget& LLSceneMonitor::getCaptureTarget()
     {
         mFrames[1] = new LLRenderTarget();
         mFrames[1]->allocate(width, height, GL_RGB);
-        gGL.getTexUnit(0)->bind(mFrames[1]);
-        gGL.getTexUnit(0)->setTextureFilteringOption(LLTexUnit::TFO_POINT);
+        mFrames[1]->bindTexture(0, 0, LLTexUnit::TFO_POINT);
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
 
         cur_target = mFrames[1];

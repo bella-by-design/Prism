@@ -89,24 +89,31 @@ S32 LLDrawPoolAlpha::getNumPostDeferredPasses()
     return 1;
 }
 
-// set some common parameters on the given shader to prepare for alpha rendering
-static void prepare_alpha_shader(LLGLSLShader* shader, bool deferredEnvironment, F32 water_sign)
+namespace
 {
-    static LLCachedControl<F32> displayGamma(gSavedSettings, "RenderDeferredDisplayGamma");
-    F32 gamma = displayGamma;
+U32 nextAlphaPrepEpoch()
+{
+    static U32 sEpoch = 0;
+    if (++sEpoch == 0)
+    {
+        ++sEpoch;
+    }
+    return sEpoch;
+}
+}
 
+void LLDrawPoolAlpha::ensureAlphaShaderParams(LLGLSLShader* shader) const
+{
+    if (!shader || shader->mAlphaPrepEpoch == mAlphaPrepEpoch)
+    {
+        return;
+    }
+    shader->mAlphaPrepEpoch = mAlphaPrepEpoch;
+
+    static LLCachedControl<F32> displayGamma(gSavedSettings, "RenderDeferredDisplayGamma");
+    const F32 gamma = displayGamma;
     static LLStaticHashedString waterSign("waterSign");
 
-    // Does this deferred shader need environment uniforms set such as sun_dir, etc. ?
-    // NOTE: We don't actually need a gbuffer since we are doing forward rendering (for transparency) post deferred rendering
-    // TODO: bindDeferredShader() probably should have the updating of the environment uniforms factored out into updateShaderEnvironmentUniforms()
-    // i.e. shaders\class1\deferred\alphaF.glsl
-    if (deferredEnvironment)
-    {
-        shader->mCanBindFast = false;
-    }
-
-    shader->bind();
     shader->uniform1f(LLShaderMgr::DISPLAY_GAMMA, (gamma > 0.1f) ? 1.0f / gamma : (1.0f / 2.2f));
 
     if (LLPipeline::sRenderingHUDs)
@@ -117,23 +124,24 @@ static void prepare_alpha_shader(LLGLSLShader* shader, bool deferredEnvironment,
     }
     else
     {
-        shader->uniform1f(waterSign, water_sign);
+        shader->uniform1f(waterSign, mAlphaWaterSign);
         shader->uniform4fv(LLShaderMgr::WATER_WATERPLANE, 1, LLDrawPoolAlpha::sWaterPlane.mV);
     }
 
-    if (LLPipeline::sImpostorRender)
-    {
-        shader->setMinimumAlpha(MINIMUM_IMPOSTOR_ALPHA);
-    }
-    else
-    {
-        shader->setMinimumAlpha(MINIMUM_ALPHA);
-    }
+    shader->setMinimumAlpha(mAlphaMinCutoff);
+}
 
-    //also prepare rigged variant
-    if (shader->mRiggedVariant && shader->mRiggedVariant != shader)
+void LLDrawPoolAlpha::bindDeferredAlphaShader(LLGLSLShader* shader) const
+{
+    const bool needs_prep = (shader->mAlphaPrepEpoch != mAlphaPrepEpoch);
+    if (needs_prep)
     {
-        prepare_alpha_shader(shader->mRiggedVariant, deferredEnvironment, water_sign);
+        shader->mCanBindFast = false;
+    }
+    gPipeline.bindDeferredShaderAlphaPass(*shader);
+    if (needs_prep)
+    {
+        ensureAlphaShaderParams(shader);
     }
 }
 
@@ -145,6 +153,16 @@ void LLDrawPoolAlpha::renderPostDeferred(S32 pass)
 
     if (LLPipeline::isWaterClip() && getType() == LLDrawPool::POOL_ALPHA_PRE_WATER)
     { // don't render alpha objects on the other side of the water plane if water is opaque
+        return;
+    }
+
+    const bool has_unrigged = (gPipeline.beginAlphaGroups() != gPipeline.endAlphaGroups());
+    const bool has_rigged = !LLPipeline::sRenderingHUDs && (gPipeline.beginRiggedAlphaGroups() != gPipeline.endRiggedAlphaGroups());
+    if (getType() == LLDrawPool::POOL_ALPHA_PRE_WATER
+        && !has_unrigged
+        && !has_rigged
+        && !(LLPipeline::sRenderingHUDs && sShowDebugAlpha))
+    {
         return;
     }
 
@@ -160,40 +178,29 @@ void LLDrawPoolAlpha::renderPostDeferred(S32 pass)
         water_sign *= -1.f;
     }
 
-    // prepare shaders
+    // Lazily prepare shaders on first actual use in this pass
     llassert(LLPipeline::sRenderDeferred);
 
+    mAlphaPrepEpoch = nextAlphaPrepEpoch();
+    mAlphaWaterSign = water_sign;
+    mAlphaMinCutoff = LLPipeline::sImpostorRender ? MINIMUM_IMPOSTOR_ALPHA : MINIMUM_ALPHA;
+
     emissive_shader = &gDeferredEmissiveProgram;
-    prepare_alpha_shader(emissive_shader, false, water_sign);
-
     pbr_emissive_shader = &gPBRGlowProgram;
-    prepare_alpha_shader(pbr_emissive_shader, false, water_sign);
 
-
-    fullbright_shader   =
+    fullbright_shader =
         (LLPipeline::sImpostorRender) ? &gDeferredFullbrightAlphaMaskProgram :
         (LLPipeline::sRenderingHUDs) ? &gHUDFullbrightAlphaMaskAlphaProgram :
         &gDeferredFullbrightAlphaMaskAlphaProgram;
-    prepare_alpha_shader(fullbright_shader, true, water_sign);
 
-    simple_shader   =
+    simple_shader =
         (LLPipeline::sImpostorRender) ? &gDeferredAlphaImpostorProgram :
         (LLPipeline::sRenderingHUDs) ? &gHUDAlphaProgram :
         &gDeferredAlphaProgram;
 
-    prepare_alpha_shader(simple_shader, true, water_sign); //prime simple shader (loads shadow relevant uniforms)
-
-    LLGLSLShader* materialShader = gDeferredMaterialProgram;
-    for (int i = 0; i < LLMaterial::SHADER_COUNT*2; ++i)
-    {
-        prepare_alpha_shader(&materialShader[i], true, water_sign);
-    }
-
     pbr_shader =
         (LLPipeline::sRenderingHUDs) ? &gHUDPBRAlphaProgram :
         &gDeferredPBRAlphaProgram;
-
-    prepare_alpha_shader(pbr_shader, true, water_sign);
 
     // explicitly unbind here so render loop doesn't make assumptions about the last shader
     // already being setup for rendering
@@ -209,13 +216,15 @@ void LLDrawPoolAlpha::renderPostDeferred(S32 pass)
     forwardRender();
 
     // final pass, render to depth for depth of field effects
-    if (!LLPipeline::sImpostorRender && LLPipeline::RenderDepthOfField && !gCubeSnapshot && !LLPipeline::sRenderingHUDs && getType() == LLDrawPool::POOL_ALPHA_POST_WATER)
+    if (!LLPipeline::sImpostorRender && LLPipeline::RenderDepthOfField && !gCubeSnapshot && !LLPipeline::sRenderingHUDs && getType() == LLDrawPool::POOL_ALPHA_POST_WATER && has_unrigged)
     {
         //update depth buffer sampler
+        mAlphaPrepEpoch = nextAlphaPrepEpoch();
+        mAlphaMinCutoff = 0.33f;
         simple_shader = fullbright_shader = &gDeferredFullbrightAlphaMaskProgram;
 
         simple_shader->bind();
-        simple_shader->setMinimumAlpha(0.33f);
+        ensureAlphaShaderParams(simple_shader);
 
         // mask off color buffer writes as we're only writing to depth buffer
         gGL.setColorMask(false, false);
@@ -525,6 +534,7 @@ void LLDrawPoolAlpha::renderEmissives(std::vector<LLDrawInfo*>& emissives)
 {
     sAlphaLastDiffuseShader = nullptr;
     emissive_shader->bind();
+    ensureAlphaShaderParams(emissive_shader);
     emissive_shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, 1.f);
 
     for (LLDrawInfo* draw : emissives)
@@ -538,6 +548,7 @@ void LLDrawPoolAlpha::renderEmissives(std::vector<LLDrawInfo*>& emissives)
 void LLDrawPoolAlpha::renderPbrEmissives(std::vector<LLDrawInfo*>& emissives)
 {
     pbr_emissive_shader->bind();
+    ensureAlphaShaderParams(pbr_emissive_shader);
 
     for (LLDrawInfo* draw : emissives)
     {
@@ -555,6 +566,7 @@ void LLDrawPoolAlpha::renderRiggedEmissives(std::vector<LLDrawInfo*>& emissives)
     LLGLDepthTest depth(GL_TRUE, GL_FALSE); //disable depth writes since "emissive" is additive so sorting doesn't matter
     LLGLSLShader* shader = emissive_shader->mRiggedVariant;
     shader->bind();
+    ensureAlphaShaderParams(shader);
     shader->uniform1f(LLShaderMgr::EMISSIVE_BRIGHTNESS, 1.f);
 
     const LLVOAvatar* lastAvatar = nullptr;
@@ -578,6 +590,7 @@ void LLDrawPoolAlpha::renderRiggedPbrEmissives(std::vector<LLDrawInfo*>& emissiv
 {
     LLGLDepthTest depth(GL_TRUE, GL_FALSE); //disable depth writes since "emissive" is additive so sorting doesn't matter
     pbr_emissive_shader->bind(true);
+    ensureAlphaShaderParams(LLGLSLShader::sCurBoundShaderPtr);
 
     const LLVOAvatar* lastAvatar = nullptr;
     U64 lastMeshId = 0;
@@ -671,7 +684,7 @@ void LLDrawPoolAlpha::flushAlphaMdi(AlphaPassState& state, bool rigged, LLVertex
     }
     if (current_shader != state.mdiShader)
     {
-        gPipeline.bindDeferredShaderAlphaPass(*state.mdiShader);
+        bindDeferredAlphaShader(state.mdiShader);
         state.resetUniformAndVbCache();
         if (state.mdiFullbright)
         {
@@ -881,7 +894,7 @@ void LLDrawPoolAlpha::bindAlphaFaceShaderAndUniforms(AlphaPassState& state,
 
         if (current_shader != target_shader)
         {
-            gPipeline.bindDeferredShaderAlphaPass(*target_shader);
+            bindDeferredAlphaShader(target_shader);
             state.resetUniformAndVbCache();
         }
         params.mGLTFMaterial->bind(params.mTexture);
@@ -925,7 +938,7 @@ void LLDrawPoolAlpha::bindAlphaFaceShaderAndUniforms(AlphaPassState& state,
 
     if (current_shader != target_shader)
     {
-        gPipeline.bindDeferredShaderAlphaPass(*target_shader);
+        bindDeferredAlphaShader(target_shader);
         state.resetUniformAndVbCache();
 
         if (params.mFullbright)
@@ -1229,7 +1242,7 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
 
             if (reset_minimum_alpha)
             {
-                current_shader->setMinimumAlpha(MINIMUM_ALPHA);
+                current_shader->setMinimumAlpha(mAlphaMinCutoff);
             }
 
             if (getType() != LLDrawPool::POOL_ALPHA_PRE_WATER &&

@@ -2770,9 +2770,9 @@ bool LLVertexBuffer::allocateBuffer(U32 nverts, U32 nindices)
 // otherwise return false
 bool expand_region(LLVertexBuffer::MappedRegion& region, U32 start, U32 end)
 {
-
-    if (end < region.mStart ||
-        start > region.mEnd)
+    // Merge both overlapping and immediately adjacent inclusive byte spans (region.mEnd + 1 == start)
+    if ((region.mStart > 0u && end < region.mStart - 1u) ||
+        (region.mEnd < 0xFFFFFFFFu && start > region.mEnd + 1u))
     { //gap exists, do not merge
         return false;
     }
@@ -3067,6 +3067,24 @@ void LLVertexBuffer::unmapMegaArenaBuffers()
         }
         mMappedIndexRegions.clear();
     }
+
+#if !LL_DARWIN && !LL_ARM64
+    // Release duplicate CPU shadow buffers once uploaded to GPU Mega-Arena VRAM;
+    // mapVertexBuffer / mapIndexBuffer lazily allocate temporary staging buffers on partial updates.
+    if (!gGLManager.mIsApple)
+    {
+        if (mMappedData)
+        {
+            ll_aligned_free_16(mMappedData);
+            mMappedData = nullptr;
+        }
+        if (mMappedIndexData)
+        {
+            ll_aligned_free_16(mMappedIndexData);
+            mMappedIndexData = nullptr;
+        }
+    }
+#endif
 }
 
 void LLVertexBuffer::coalesceAndFlushRegions(GLenum target, std::vector<MappedRegion>& regions, U8* mapped_data)

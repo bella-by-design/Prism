@@ -80,6 +80,12 @@ private:
     LLGLSLShader* emissive_shader = nullptr;
     LLGLSLShader* pbr_emissive_shader = nullptr;
     LLGLSLShader* pbr_shader = nullptr;
+    U32 mAlphaPrepEpoch = 0;
+    F32 mAlphaWaterSign = 1.f;
+    F32 mAlphaMinCutoff = 0.004f;
+
+    void ensureAlphaShaderParams(LLGLSLShader* shader) const;
+    void bindDeferredAlphaShader(LLGLSLShader* shader) const;
 
     void drawEmissive(LLDrawInfo* draw);
     void renderEmissives(std::vector<LLDrawInfo*>& emissives);

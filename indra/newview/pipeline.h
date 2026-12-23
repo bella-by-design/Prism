@@ -827,6 +827,7 @@ public:
 
     //texture for making the glow
     LLRenderTarget              mGlow[3];
+    bool                        mGlowBufferCleared = false;
 
     // texture for SH indirect sky contribution
     LLRenderTarget              mSkySH;

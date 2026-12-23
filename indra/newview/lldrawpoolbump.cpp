@@ -390,10 +390,13 @@ void LLDrawPoolBump::endFullbrightShiny()
     LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL; //LL_RECORD_BLOCK_TIME(FTM_RENDER_SHINY);
 
     LLCubeMap* cube_map = gSky.mVOSkyp ? gSky.mVOSkyp->getCubeMap() : nullptr;
-    if( cube_map && !LLPipeline::sReflectionProbesEnabled )
+    if (cube_map && !LLPipeline::sReflectionProbesEnabled)
     {
         cube_map->disable();
-        if (shader->mFeatures.hasReflectionProbes)
+    }
+    if (shader)
+    {
+        if (LLPipeline::sReflectionProbesEnabled && shader->mFeatures.hasReflectionProbes)
         {
             gPipeline.unbindReflectionProbes(*shader);
         }
@@ -554,15 +557,36 @@ void LLDrawPoolBump::renderDeferred(S32 pass)
     for (int i = 0; i < 2; ++i)
     {
         bool rigged = i == 1;
+        U32 type = rigged ? LLRenderPass::PASS_BUMP_RIGGED : LLRenderPass::PASS_BUMP;
+        LLCullResult::drawinfo_iterator begin = gPipeline.beginRenderMap(type);
+        LLCullResult::drawinfo_iterator end = gPipeline.endRenderMap(type);
+        if (begin == end)
+        {
+            continue;
+        }
+
+        const bool disable_preskin = (rigged && LLVertexBuffer::isRiggedPreSkinActive());
+        if (disable_preskin)
+        {
+            LLVertexBuffer::setRiggedPreSkinActive(false);
+        }
+        struct ScopedRestorePreSkin
+        {
+            bool active;
+            ~ScopedRestorePreSkin()
+            {
+                if (active)
+                {
+                    LLVertexBuffer::setRiggedPreSkinActive(true);
+                }
+            }
+        } restore_preskin{ disable_preskin };
+
         gDeferredBumpProgram.bind(rigged);
         diffuse_channel = LLGLSLShader::sCurBoundShaderPtr->enableTexture(LLViewerShaderMgr::DIFFUSE_MAP);
         bump_channel = LLGLSLShader::sCurBoundShaderPtr->enableTexture(LLViewerShaderMgr::BUMP_MAP);
         gGL.getTexUnit(diffuse_channel)->unbind(LLTexUnit::TT_TEXTURE);
         gGL.getTexUnit(bump_channel)->unbind(LLTexUnit::TT_TEXTURE);
-
-        U32 type = rigged ? LLRenderPass::PASS_BUMP_RIGGED : LLRenderPass::PASS_BUMP;
-        LLCullResult::drawinfo_iterator begin = gPipeline.beginRenderMap(type);
-        LLCullResult::drawinfo_iterator end = gPipeline.endRenderMap(type);
 
         const LLVOAvatar* lastAvatar = nullptr;
         U64 lastMeshId = 0;
@@ -610,15 +634,21 @@ void LLDrawPoolBump::renderPostDeferred(S32 pass)
     { // two passes -- static and rigged
         mRigged = (i == 1);
 
-        // render shiny
-        beginFullbrightShiny();
-        renderFullbrightShiny();
-        endFullbrightShiny();
+        const U32 shiny_pass = mRigged ? LLRenderPass::PASS_FULLBRIGHT_SHINY_RIGGED : LLRenderPass::PASS_FULLBRIGHT_SHINY;
+        if (gPipeline.hasRenderBatches(shiny_pass))
+        {
+            beginFullbrightShiny();
+            renderFullbrightShiny();
+            endFullbrightShiny();
+        }
 
-        //render bump
-        beginBump();
-        renderBump(LLRenderPass::PASS_POST_BUMP);
-        endBump();
+        const U32 bump_pass = mRigged ? LLRenderPass::PASS_POST_BUMP_RIGGED : LLRenderPass::PASS_POST_BUMP;
+        if (gPipeline.hasRenderBatches(bump_pass))
+        {
+            beginBump();
+            renderBump(LLRenderPass::PASS_POST_BUMP);
+            endBump();
+        }
     }
 }
 
@@ -1037,6 +1067,27 @@ void LLDrawPoolBump::pushBumpBatches(U32 type)
 
     LLCullResult::drawinfo_iterator begin = gPipeline.beginRenderMap(type);
     LLCullResult::drawinfo_iterator end = gPipeline.endRenderMap(type);
+    if (begin == end)
+    {
+        return;
+    }
+
+    const bool disable_preskin = (mRigged && LLVertexBuffer::isRiggedPreSkinActive());
+    if (disable_preskin)
+    {
+        LLVertexBuffer::setRiggedPreSkinActive(false);
+    }
+    struct ScopedRestorePreSkin
+    {
+        bool active;
+        ~ScopedRestorePreSkin()
+        {
+            if (active)
+            {
+                LLVertexBuffer::setRiggedPreSkinActive(true);
+            }
+        }
+    } restore_preskin{ disable_preskin };
 
     for (LLCullResult::drawinfo_iterator i = begin; i != end; ++i)
     {

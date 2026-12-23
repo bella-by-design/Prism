@@ -28672,5 +28672,93 @@ Change of this parameter will affect the layout of buttons in notification toast
         <key>Value</key>
         <integer>1</integer>
     </map>
+    <key>PrismFastDepthCopy</key>
+    <map>
+        <key>Comment</key>
+        <string>Use hardware glCopyImageSubData for deferred water/atmospherics depth copy instead of 8-FBO gl_FragDepth shader pass</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismStaticPBRMDI</key>
+    <map>
+        <key>Comment</key>
+        <string>Batch static PBR opaque and glow passes across spatial groups via MEGA_STATIC MultiDrawIndirect</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismSkipImpostorPreSkin</key>
+    <map>
+        <key>Comment</key>
+        <string>Skip GPU compute pre-skinning for impostored and jellydolled avatars that draw zero rigged triangles</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismUIScissorCull</key>
+    <map>
+        <key>Comment</key>
+        <string>Deduplicate glScissor in LLScreenClipRect and cull off-scroll child subtrees in LLView::drawChildren</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismEarlyZSky</key>
+    <map>
+        <key>Comment</key>
+        <string>Render POOL_WL_SKY after opaque geometry using glDepthRange(1.0, 1.0) and GL_EQUAL Early-Z hardware rejection</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismBCNCacheEnabled</key>
+    <map>
+        <key>Comment</key>
+        <string>Cache GPU-compressed BC7 mip pyramids on disk under bcn_cache/ for zero-J2K, zero-mipgen revisit streaming</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismBCNCacheMaxSizeMB</key>
+    <map>
+        <key>Comment</key>
+        <string>Maximum LRU disk budget in MB for bcn_cache/ GPU-ready compressed textures</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>U32</string>
+        <key>Value</key>
+        <integer>4096</integer>
+    </map>
+    <key>PrismFarCascadeShadowPrune</key>
+    <map>
+        <key>Comment</key>
+        <string>Prune sub-texel (&lt; 1.5 shadow texels) rigged micro-attachments strictly in far sun shadow cascades C2 and C3 (C0/C1 untouched)</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
   </map>
 </llsd>

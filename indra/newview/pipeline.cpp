@@ -1504,6 +1504,7 @@ void LLPipeline::createGLBuffers()
     {
         mGlow[i].allocate(512, glow_res, glow_color_fmt);
     }
+    mGlowBufferCleared = false;
 
     allocateScreenBuffer(resX, resY);
     // Do not zero out mRT dimensions here. allocateScreenBuffer() above
@@ -1726,6 +1727,11 @@ void LLPipeline::createLUTBuffers()
     mLuminanceMap.allocate(256, 256, GL_R16F, false, LLTexUnit::TT_TEXTURE, LLTexUnit::TMG_AUTO);
 
     mLastExposure.allocate(1, 1, GL_R16F);
+    mLastExposure.bindTarget();
+    glClearColor(1, 1, 1, 0);
+    mLastExposure.clear();
+    glClearColor(0, 0, 0, 0);
+    mLastExposure.flush();
 }
 
 
@@ -4020,9 +4026,60 @@ struct PostSortShard
     U32 tri_sum = 0;
 };
 
+struct PassSortJob
+{
+    LLCullResult::drawinfo_iterator b, e;
+    U8 mode; // 0=tex, 1=gltf, 2=mat, 3=rigged_tex, 4=rigged_gltf, 5=rigged_mat
+};
+
+template <bool Rigged, U8 Kind>
+void sortRenderPass(LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
+{
+    if (e - b <= 1) return;
+    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
+    {
+        if (!a || !c) return a != nullptr;
+        if constexpr (Rigged)
+        {
+            if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
+            if (a->mSkinInfo != c->mSkinInfo) return a->mSkinInfo < c->mSkinInfo;
+        }
+        if constexpr (Kind == 1)
+        {
+            if (a->mGLTFMaterial.get() != c->mGLTFMaterial.get()) return a->mGLTFMaterial.get() < c->mGLTFMaterial.get();
+        }
+        else if constexpr (Kind == 2)
+        {
+            if (a->mMaterial.get() != c->mMaterial.get()) return a->mMaterial.get() < c->mMaterial.get();
+            if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
+        }
+        else
+        {
+            if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
+        }
+        if (a->mVertexBuffer.get() != c->mVertexBuffer.get()) return a->mVertexBuffer.get() < c->mVertexBuffer.get();
+        if (a->mModelMatrix != c->mModelMatrix) return a->mModelMatrix < c->mModelMatrix;
+        return a->mOffset < c->mOffset;
+    });
+}
+
+inline void runPassSortJob(const PassSortJob& job)
+{
+    switch (job.mode)
+    {
+    case 0: sortRenderPass<false, 0>(job.b, job.e); break;
+    case 1: sortRenderPass<false, 1>(job.b, job.e); break;
+    case 2: sortRenderPass<false, 2>(job.b, job.e); break;
+    case 3: sortRenderPass<true,  0>(job.b, job.e); break;
+    case 4: sortRenderPass<true,  1>(job.b, job.e); break;
+    default: sortRenderPass<true, 2>(job.b, job.e); break;
+    }
+}
+
 struct PostSortPool
 {
     enum : size_t { NUM_SHARDS = 6, NUM_WORKERS = 5 };
+    enum PoolTask : U8 { TASK_SHARD = 0, TASK_SORT_PASSES = 1 };
     std::thread workers[NUM_WORKERS];
     std::mutex mtx;
     std::condition_variable cv_work;
@@ -4030,6 +4087,7 @@ struct PostSortPool
     std::atomic<size_t> pending{ 0 };
     std::atomic<int> sleeping{ 0 };
     std::atomic<bool> stop{ false };
+    PoolTask task_mode = TASK_SHARD;
     LLSpatialGroup* const* groups = nullptr;
     size_t count = 0;
     bool use_occ = false;
@@ -4041,6 +4099,9 @@ struct PostSortPool
     U64 rt_mask = 0;
     LLPipeline* pipe = nullptr;
     PostSortShard shards[NUM_SHARDS];
+    const PassSortJob* sort_jobs = nullptr;
+    size_t sort_job_count = 0;
+    std::atomic<size_t> next_sort_job{ 0 };
 
     void runShard(size_t t)
     {
@@ -4103,6 +4164,16 @@ struct PostSortPool
         }
     }
 
+    void runSortWorker()
+    {
+        for (;;)
+        {
+            const size_t idx = next_sort_job.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= sort_job_count) break;
+            runPassSortJob(sort_jobs[idx]);
+        }
+    }
+
     PostSortPool()
     {
         for (size_t t = 0; t < NUM_SHARDS; ++t)
@@ -4134,7 +4205,14 @@ struct PostSortPool
                     if (stop.load(std::memory_order_acquire)) return;
                     my_epoch = epoch.load(std::memory_order_acquire);
 
-                    runShard(shard_id);
+                    if (task_mode == TASK_SORT_PASSES)
+                    {
+                        runSortWorker();
+                    }
+                    else
+                    {
+                        runShard(shard_id);
+                    }
                     pending.fetch_sub(1, std::memory_order_release);
                 }
             });
@@ -4153,6 +4231,7 @@ struct PostSortPool
 
     void dispatch()
     {
+        task_mode = TASK_SHARD;
         pending.store(NUM_WORKERS, std::memory_order_release);
         epoch.fetch_add(1, std::memory_order_release);
         if (sleeping.load(std::memory_order_acquire) > 0)
@@ -4168,93 +4247,121 @@ struct PostSortPool
 #endif
         }
     }
+
+    void dispatchSortPasses(const PassSortJob* jobs, size_t num_jobs)
+    {
+        sort_jobs = jobs;
+        sort_job_count = num_jobs;
+        next_sort_job.store(0, std::memory_order_relaxed);
+        task_mode = TASK_SORT_PASSES;
+        pending.store(NUM_WORKERS, std::memory_order_release);
+        epoch.fetch_add(1, std::memory_order_release);
+        if (sleeping.load(std::memory_order_acquire) > 0)
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            cv_work.notify_all();
+        }
+        runSortWorker();
+        while (pending.load(std::memory_order_acquire) > 0)
+        {
+#if defined(_MSC_VER)
+            _mm_pause();
+#endif
+        }
+    }
 };
 
-template <bool Rigged, U8 Kind>
-void sortRenderPass(LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
+PostSortPool& getPostSortPool()
 {
-    if (e - b <= 1) return;
-    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
-    {
-        if (!a || !c) return a != nullptr;
-        if constexpr (Rigged)
-        {
-            if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
-            if (a->mSkinInfo != c->mSkinInfo) return a->mSkinInfo < c->mSkinInfo;
-        }
-        if constexpr (Kind == 1)
-        {
-            if (a->mGLTFMaterial.get() != c->mGLTFMaterial.get()) return a->mGLTFMaterial.get() < c->mGLTFMaterial.get();
-        }
-        else if constexpr (Kind == 2)
-        {
-            if (a->mMaterial.get() != c->mMaterial.get()) return a->mMaterial.get() < c->mMaterial.get();
-            if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
-        }
-        else
-        {
-            if (a->mTexture.get() != c->mTexture.get()) return a->mTexture.get() < c->mTexture.get();
-        }
-        if (a->mVertexBuffer.get() != c->mVertexBuffer.get()) return a->mVertexBuffer.get() < c->mVertexBuffer.get();
-        if (a->mModelMatrix != c->mModelMatrix) return a->mModelMatrix < c->mModelMatrix;
-        return a->mOffset < c->mOffset;
-    });
+    static PostSortPool sPool;
+    return sPool;
 }
 
 void sortOpaqueRenderPasses(LLCullResult* cull)
 {
-    struct PassJob
+    struct PassSpec
     {
-        LLCullResult::drawinfo_iterator b, e;
-        U8 mode; // 0=tex, 1=gltf, 2=mat, 3=rigged_tex, 4=rigged_gltf, 5=rigged_mat
+        U32 pass;
+        U8 mode;
     };
-    PassJob jobs[] = {
-        { cull->beginRenderMap(LLRenderPass::PASS_FULLBRIGHT),                 cull->endRenderMap(LLRenderPass::PASS_FULLBRIGHT),                 0 },
-        { cull->beginRenderMap(LLRenderPass::PASS_ALPHA_MASK),                 cull->endRenderMap(LLRenderPass::PASS_ALPHA_MASK),                 0 },
-        { cull->beginRenderMap(LLRenderPass::PASS_BUMP),                       cull->endRenderMap(LLRenderPass::PASS_BUMP),                       0 },
-        { cull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR),                   cull->endRenderMap(LLRenderPass::PASS_GLTF_PBR),                   1 },
-        { cull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK),        cull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK),        1 },
-        { cull->beginRenderMap(LLRenderPass::PASS_MATERIAL),                   cull->endRenderMap(LLRenderPass::PASS_MATERIAL),                   2 },
-        { cull->beginRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),        cull->endRenderMap(LLRenderPass::PASS_MATERIAL_ALPHA_MASK),        2 },
-        { cull->beginRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),              cull->endRenderMap(LLRenderPass::PASS_SIMPLE_RIGGED),              3 },
-        { cull->beginRenderMap(LLRenderPass::PASS_ALPHA_MASK_RIGGED),          cull->endRenderMap(LLRenderPass::PASS_ALPHA_MASK_RIGGED),          3 },
-        { cull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),            cull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_RIGGED),            4 },
-        { cull->beginRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED), cull->endRenderMap(LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED), 4 },
-        { cull->beginRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),            cull->endRenderMap(LLRenderPass::PASS_MATERIAL_RIGGED),            5 },
-        { cull->beginRenderMap(LLRenderPass::PASS_NORMMAP_RIGGED),             cull->endRenderMap(LLRenderPass::PASS_NORMMAP_RIGGED),             5 },
-        { cull->beginRenderMap(LLRenderPass::PASS_SPECMAP_RIGGED),             cull->endRenderMap(LLRenderPass::PASS_SPECMAP_RIGGED),             5 },
-        { cull->beginRenderMap(LLRenderPass::PASS_NORMSPEC_RIGGED),            cull->endRenderMap(LLRenderPass::PASS_NORMSPEC_RIGGED),            5 }
+    static constexpr PassSpec kPassSpecs[] = {
+        { LLRenderPass::PASS_SIMPLE,                           0 },
+        { LLRenderPass::PASS_GLTF_PBR,                         1 },
+        { LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK,              1 },
+        { LLRenderPass::PASS_GLTF_PBR_RIGGED,                  4 },
+        { LLRenderPass::PASS_GLTF_PBR_ALPHA_MASK_RIGGED,       4 },
+        { LLRenderPass::PASS_SIMPLE_RIGGED,                    3 },
+        { LLRenderPass::PASS_ALPHA_MASK,                       0 },
+        { LLRenderPass::PASS_ALPHA_MASK_RIGGED,                3 },
+        { LLRenderPass::PASS_FULLBRIGHT,                       0 },
+        { LLRenderPass::PASS_FULLBRIGHT_RIGGED,                3 },
+        { LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK,            0 },
+        { LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK_RIGGED,     3 },
+        { LLRenderPass::PASS_MATERIAL,                         2 },
+        { LLRenderPass::PASS_MATERIAL_ALPHA_MASK,              2 },
+        { LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE,          2 },
+        { LLRenderPass::PASS_SPECMAP,                          2 },
+        { LLRenderPass::PASS_SPECMAP_MASK,                     2 },
+        { LLRenderPass::PASS_SPECMAP_EMISSIVE,                 2 },
+        { LLRenderPass::PASS_NORMMAP,                          2 },
+        { LLRenderPass::PASS_NORMMAP_MASK,                     2 },
+        { LLRenderPass::PASS_NORMMAP_EMISSIVE,                 2 },
+        { LLRenderPass::PASS_NORMSPEC,                         2 },
+        { LLRenderPass::PASS_NORMSPEC_MASK,                    2 },
+        { LLRenderPass::PASS_NORMSPEC_EMISSIVE,                2 },
+        { LLRenderPass::PASS_MATERIAL_RIGGED,                  5 },
+        { LLRenderPass::PASS_MATERIAL_ALPHA_MASK_RIGGED,       5 },
+        { LLRenderPass::PASS_MATERIAL_ALPHA_EMISSIVE_RIGGED,   5 },
+        { LLRenderPass::PASS_SPECMAP_RIGGED,                   5 },
+        { LLRenderPass::PASS_SPECMAP_MASK_RIGGED,              5 },
+        { LLRenderPass::PASS_SPECMAP_EMISSIVE_RIGGED,          5 },
+        { LLRenderPass::PASS_NORMMAP_RIGGED,                   5 },
+        { LLRenderPass::PASS_NORMMAP_MASK_RIGGED,              5 },
+        { LLRenderPass::PASS_NORMMAP_EMISSIVE_RIGGED,          5 },
+        { LLRenderPass::PASS_NORMSPEC_RIGGED,                  5 },
+        { LLRenderPass::PASS_NORMSPEC_MASK_RIGGED,             5 },
+        { LLRenderPass::PASS_NORMSPEC_EMISSIVE_RIGGED,         5 },
+        { LLRenderPass::PASS_BUMP,                             0 },
+        { LLRenderPass::PASS_BUMP_RIGGED,                      3 },
+        { LLRenderPass::PASS_GLOW,                             0 },
+        { LLRenderPass::PASS_GLOW_RIGGED,                      3 },
+        { LLRenderPass::PASS_FULLBRIGHT_SHINY,                 0 },
+        { LLRenderPass::PASS_FULLBRIGHT_SHINY_RIGGED,          3 },
+        { LLRenderPass::PASS_SHINY,                            0 },
+        { LLRenderPass::PASS_SHINY_RIGGED,                     3 },
+        { LLRenderPass::PASS_POST_BUMP,                        0 },
+        { LLRenderPass::PASS_POST_BUMP_RIGGED,                 3 }
     };
-    constexpr int NUM_JOBS = static_cast<int>(sizeof(jobs) / sizeof(jobs[0]));
-    std::future<void> futs[NUM_JOBS];
-    auto run_job = [](const PassJob& job)
+    constexpr size_t MAX_JOBS = sizeof(kPassSpecs) / sizeof(kPassSpecs[0]);
+    PassSortJob jobs[MAX_JOBS];
+    size_t num_jobs = 0;
+    ptrdiff_t total_items = 0;
+
+    for (const auto& spec : kPassSpecs)
     {
-        switch (job.mode)
+        auto b = cull->beginRenderMap(spec.pass);
+        auto e = cull->endRenderMap(spec.pass);
+        const ptrdiff_t n = e - b;
+        if (n > 1)
         {
-        case 0: sortRenderPass<false, 0>(job.b, job.e); break;
-        case 1: sortRenderPass<false, 1>(job.b, job.e); break;
-        case 2: sortRenderPass<false, 2>(job.b, job.e); break;
-        case 3: sortRenderPass<true,  0>(job.b, job.e); break;
-        case 4: sortRenderPass<true,  1>(job.b, job.e); break;
-        default: sortRenderPass<true, 2>(job.b, job.e); break;
-        }
-    };
-    for (int i = 0; i < NUM_JOBS; ++i)
-    {
-        if (jobs[i].e - jobs[i].b > 64)
-        {
-            futs[i] = std::async(std::launch::async, [&, i]() { run_job(jobs[i]); });
+            jobs[num_jobs++] = { b, e, spec.mode };
+            total_items += n;
         }
     }
-    sortRenderPass<false, 0>(cull->beginRenderMap(LLRenderPass::PASS_SIMPLE), cull->endRenderMap(LLRenderPass::PASS_SIMPLE));
-    for (int i = 0; i < NUM_JOBS; ++i)
+
+    if (num_jobs == 0)
     {
-        if (futs[i].valid()) futs[i].get();
-        else if (jobs[i].e - jobs[i].b > 1)
-        {
-            run_job(jobs[i]);
-        }
+        return;
     }
+    if (num_jobs == 1 || total_items <= 128)
+    {
+        for (size_t i = 0; i < num_jobs; ++i)
+        {
+            runPassSortJob(jobs[i]);
+        }
+        return;
+    }
+    getPostSortPool().dispatchSortPasses(jobs, num_jobs);
 }
 
 void pushAlphaGroupWithBridgeUpdate(LLCullResult* cull, LLSpatialGroup* group, LLCamera& camera, bool update_bridge_dist, bool render_pool_alpha)
@@ -4477,7 +4584,7 @@ void LLPipeline::postSort(LLCamera &camera)
                 }
             }
 
-            static PostSortPool sPool;
+            PostSortPool& sPool = getPostSortPool();
             sPool.groups = i_begin;
             sPool.count = total_groups;
             sPool.use_occ = use_occlusion;
@@ -9329,15 +9436,27 @@ void LLPipeline::generateExposure(LLRenderTarget* src, LLRenderTarget* dst, bool
 
         if (use_history)
         {
-            // copy last frame's exposure into mLastExposure
-            mLastExposure.bindTarget();
-            gCopyProgram.bind();
-            gGL.getTexUnit(0)->bind(dst);
+            if (dst == &mExposureMap
+                && LLRenderTarget::sUseFBO
+                && dst->isComplete()
+                && mLastExposure.isComplete()
+                && !dst->isBoundInStack()
+                && !mLastExposure.isBoundInStack())
+            {
+                dst->swapFBORefs(mLastExposure);
+            }
+            else
+            {
+                // copy last frame's exposure into mLastExposure
+                mLastExposure.bindTarget();
+                gCopyProgram.bind();
+                gGL.getTexUnit(0)->bind(dst);
 
-            mScreenTriangleVB->setBuffer();
-            mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+                mScreenTriangleVB->setBuffer();
+                mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
 
-            mLastExposure.flush();
+                mLastExposure.flush();
+            }
         }
 
         dst->bindTarget();
@@ -9565,6 +9684,7 @@ void LLPipeline::generateGlow(LLRenderTarget* src)
     LL_PROFILE_GPU_ZONE("glow generate");
     if (sRenderGlow)
     {
+        mGlowBufferCleared = false;
         mGlow[2].bindTarget();
         mGlow[2].clear();
 
@@ -9661,11 +9781,15 @@ void LLPipeline::generateGlow(LLRenderTarget* src)
         gGlowProgram.unbind();
 
     }
-    else // !sRenderGlow, skip the glow ping-pong and just clear the result target
+    else // !sRenderGlow, skip the glow ping-pong and just clear the result target once
     {
-        mGlow[1].bindTarget();
-        mGlow[1].clear();
-        mGlow[1].flush();
+        if (!mGlowBufferCleared)
+        {
+            mGlow[1].bindTarget();
+            mGlow[1].clear();
+            mGlow[1].flush();
+            mGlowBufferCleared = true;
+        }
     }
 }
 
@@ -10549,8 +10673,11 @@ void LLPipeline::renderFinalize()
     LLRenderTarget* sourceBuffer = &mPostPingMap;
     LLRenderTarget* targetBuffer = &mPostPongMap;
 
-    combineGlow(sourceBuffer, targetBuffer);
-    std::swap(sourceBuffer, targetBuffer);
+    if (sRenderGlow)
+    {
+        combineGlow(sourceBuffer, targetBuffer);
+        std::swap(sourceBuffer, targetBuffer);
+    }
 
     gGLViewport[0] = gViewerWindow->getWorldViewRectRaw().mLeft;
     gGLViewport[1] = gViewerWindow->getWorldViewRectRaw().mBottom;
@@ -11560,13 +11687,30 @@ namespace
 {
 void copyDepthToWaterDisplacement(LLPipeline& pipeline)
 {
-    // Copy depth buffer for use in haze shader (use water displacement map as temp storage)
-    {
-        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_ALWAYS);
+    static LLCachedControl<bool> prism_fast_depth_copy(gSavedSettings, "PrismFastDepthCopy", true);
 
-        LLRenderTarget& src = pipeline.mRT->screen;
-        LLRenderTarget& depth_src = pipeline.mRT->deferredScreen;
-        LLRenderTarget& dst = pipeline.mWaterDis;
+    LLRenderTarget& src = pipeline.mRT->screen;
+    LLRenderTarget& depth_src = pipeline.mRT->deferredScreen;
+    LLRenderTarget& dst = pipeline.mWaterDis;
+
+    if (prism_fast_depth_copy()
+        && glCopyImageSubData != nullptr
+        && depth_src.getDepth() != 0
+        && dst.getDepth() != 0
+        && depth_src.getWidth() == dst.getWidth()
+        && depth_src.getHeight() == dst.getHeight()
+        && depth_src.getUsage() == dst.getUsage())
+    {
+        gGL.flush();
+        const GLenum target = LLTexUnit::getInternalType(depth_src.getUsage());
+        glCopyImageSubData(depth_src.getDepth(), target, 0, 0, 0, 0,
+                           dst.getDepth(), target, 0, 0, 0, 0,
+                           depth_src.getWidth(), depth_src.getHeight(), 1);
+    }
+    else
+    {
+        // Copy depth buffer for use in haze shader (use water displacement map as temp storage)
+        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_ALWAYS);
 
         src.flush();
         dst.bindTarget();
@@ -11892,20 +12036,9 @@ void LLPipeline::unbindDeferredShader(LLGLSLShader &shader)
     shader.disableTexture(LLShaderMgr::DIFFUSE_MAP);
     shader.disableTexture(LLShaderMgr::DEFERRED_BLOOM);
 
-    for (U32 i = 0; i < 4; i++)
+    for (U32 i = 0; i < 6; i++)
     {
-        if (shader.disableTexture(LLShaderMgr::DEFERRED_SHADOW0+i) > -1)
-        {
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-        }
-    }
-
-    for (U32 i = 4; i < 6; i++)
-    {
-        if (shader.disableTexture(LLShaderMgr::DEFERRED_SHADOW0+i) > -1)
-        {
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-        }
+        shader.disableTexture(LLShaderMgr::DEFERRED_SHADOW0 + i);
     }
 
     shader.disableTexture(LLShaderMgr::DEFERRED_NOISE);
@@ -13900,8 +14033,7 @@ void LLPipeline::generateImpostor(LLVOAvatar* avatar, bool preview_avatar, bool 
                     addDeferredAttachments(avatar->mImpostor, true);
                 }
 
-                gGL.getTexUnit(0)->bind(&avatar->mImpostor);
-                gGL.getTexUnit(0)->setTextureFilteringOption(LLTexUnit::TFO_POINT);
+                avatar->mImpostor.bindTexture(0, 0, LLTexUnit::TFO_POINT);
                 gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
             }
             else if (resX != avatar->mImpostor.getWidth() || resY != avatar->mImpostor.getHeight())

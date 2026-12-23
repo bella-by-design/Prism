@@ -1,14 +1,26 @@
 #include "linden_common.h"
 #include "llbc7compressor.h"
+#include "llapp.h"
 #include "llgl.h"
 #include "llglheaders.h"
 #include "llglslshader.h"
+#include "llimage.h"
 #include "llrender.h"
+#include "llthread.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
+#if defined(__SSSE3__) || defined(__AVX2__) || defined(_M_X64)
+#include <tmmintrin.h>
+#endif
 
 namespace
 {
@@ -16,6 +28,8 @@ namespace
     std::atomic<U64> sBC7CompressErrors{ 0 };
     std::atomic<U64> sBC7DownscaleCount{ 0 };
     std::atomic<U64> sBC7DownscaleErrors{ 0 };
+    std::atomic<U64> sBC7CacheHitCount{ 0 };
+    std::atomic<U64> sBC7CacheSaveCount{ 0 };
     std::atomic<U32> sBC7LastGLError{ 0 };
 
     GLuint sBC7Program = 0;
@@ -43,6 +57,357 @@ namespace
     U32 sScratchRingCursor = 0;
 
     S32    sSupportedState = -1; // -1 = untested, 0 = unsupported, 1 = supported
+
+    // Fast SSSE3 RGB24 -> RGBA32 (alpha=255) converter + CPU SIMD mipchain staging buffer
+    std::vector<U8> sCpuRgbaMipStaging;
+
+    void expandRGB24ToRGBA32(const U8* src_rgb, U8* dst_rgba, size_t num_pixels)
+    {
+        size_t i = 0;
+#if defined(__SSSE3__) || defined(__AVX2__) || defined(_M_X64)
+        const __m128i shuf = _mm_setr_epi8(
+            0, 1, 2, -1,
+            3, 4, 5, -1,
+            6, 7, 8, -1,
+            9, 10, 11, -1);
+        const __m128i alpha_mask = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+        // Stop 1 pixel early so 16-byte load from 12-byte stride never reads past end of src_rgb
+        if (num_pixels >= 6)
+        {
+            const size_t simd_end = num_pixels - 2;
+            for (; i + 4 <= simd_end; i += 4)
+            {
+                const __m128i in_bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src_rgb + i * 3));
+                const __m128i out_px = _mm_or_si128(_mm_shuffle_epi8(in_bytes, shuf), alpha_mask);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst_rgba + i * 4), out_px);
+            }
+        }
+#endif
+        for (; i < num_pixels; ++i)
+        {
+            dst_rgba[i * 4 + 0] = src_rgb[i * 3 + 0];
+            dst_rgba[i * 4 + 1] = src_rgb[i * 3 + 1];
+            dst_rgba[i * 4 + 2] = src_rgb[i * 3 + 2];
+            dst_rgba[i * 4 + 3] = 255u;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Persistent Disk BC7/BC1 Cache (<cache>/bcn_cache/) + Async PBO Readback
+    // -------------------------------------------------------------------------
+    constexpr U32 BCN_CACHE_MAGIC = 0x314E4342u; // 'BCN1'
+    constexpr U32 BCN_CACHE_VERSION = 1u;
+
+#pragma pack(push, 1)
+    struct BcnFileHeader
+    {
+        U32 magic;
+        U32 version;
+        U32 internalFormat;
+        U16 width;
+        U16 height;
+        U8  mipLevels;
+        U8  hasAlphaAnalysis;
+        U8  isMask;
+        U8  reserved;
+        U16 pickMaskWidth;
+        U16 pickMaskHeight;
+        U32 pickMaskBytes;
+        U32 payloadBytes;
+    };
+#pragma pack(pop)
+
+    struct BcnIndexEntry
+    {
+        U16 width = 0;
+        U16 height = 0;
+        U8  mipLevels = 0;
+        U32 fileBytes = 0;
+    };
+
+    struct LLUUIDFastHash
+    {
+        size_t operator()(const LLUUID& id) const noexcept
+        {
+            U64 lo = 0, hi = 0;
+            memcpy(&lo, id.mData, 8);
+            memcpy(&hi, id.mData + 8, 8);
+            return static_cast<size_t>(lo ^ (hi * 0x9E3779B97F4A7C15ULL));
+        }
+    };
+
+    struct BcnDiskWriteJob
+    {
+        LLUUID id;
+        BcnFileHeader hdr{};
+        std::vector<U8> pickMask;
+        std::vector<U8> payload;
+    };
+
+    constexpr U32 PACK_PBO_RING_SIZE = 8;
+    struct AsyncPackSlot
+    {
+        GLuint pbo = 0;
+        GLsync fence = nullptr;
+        bool   busy = false;
+        LLUUID id;
+        BcnFileHeader hdr{};
+        std::vector<U8> pickMask;
+    };
+
+    AsyncPackSlot sPackSlots[PACK_PBO_RING_SIZE];
+    std::atomic<bool> sDiskCacheEnabled{ false };
+    std::atomic<bool> sDiskCacheIndexReady{ false };
+    std::atomic<U64>  sDiskCacheMaxBytes{ 4096ULL * 1024ULL * 1024ULL };
+    std::string sBcnCacheRootDir;
+
+    std::mutex sBcnIndexMutex;
+    std::unordered_map<LLUUID, BcnIndexEntry, LLUUIDFastHash> sBcnIndex;
+    U64 sBcnTotalBytes = 0;
+
+    std::mutex sBcnWorkerMutex;
+    std::condition_variable sBcnWorkerCV;
+    std::deque<BcnDiskWriteJob> sBcnWriteQueue;
+    bool sBcnWorkerStop = false;
+    bool sBcnNeedScan = false;
+    bool sBcnNeedPurge = false;
+    std::thread sBcnWorkerThread;
+
+    std::filesystem::path buildBcnFilePath(const std::string& root, const LLUUID& id)
+    {
+        const std::string uuid_str = id.asString();
+        const char sub[3] = { uuid_str[0], uuid_str[1], '\0' };
+        return std::filesystem::path(root) / sub / (uuid_str + ".bcn");
+    }
+
+    void scanAndEnforceLruOnWorker(const std::string& root_dir, U64 max_bytes)
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        if (root_dir.empty())
+        {
+            return;
+        }
+        fs::create_directories(root_dir, ec);
+        for (int b = 0; b < 256; ++b)
+        {
+            char sub[3];
+            snprintf(sub, sizeof(sub), "%02x", b);
+            fs::create_directories(fs::path(root_dir) / sub, ec);
+        }
+
+        struct DiskFileRec
+        {
+            LLUUID id;
+            fs::path path;
+            fs::file_time_type mtime;
+            BcnIndexEntry meta;
+        };
+        std::vector<DiskFileRec> found;
+        U64 total_bytes = 0;
+
+        for (auto it = fs::recursive_directory_iterator(root_dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        {
+            if (!it->is_regular_file(ec)) continue;
+            const fs::path& p = it->path();
+            if (p.extension() != ".bcn")
+            {
+                if (p.extension() == ".tmp") fs::remove(p, ec);
+                continue;
+            }
+            const std::string stem = p.stem().string();
+            if (stem.size() != 36) continue;
+            LLUUID id(stem);
+            if (id.isNull()) continue;
+
+            const auto fsize = it->file_size(ec);
+            if (ec || fsize <= sizeof(BcnFileHeader) || fsize > 64 * 1024 * 1024)
+            {
+                fs::remove(p, ec);
+                continue;
+            }
+
+            std::ifstream ifs(p, std::ios::binary);
+            BcnFileHeader hdr{};
+            if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))
+                || hdr.magic != BCN_CACHE_MAGIC
+                || hdr.version != BCN_CACHE_VERSION
+                || sizeof(BcnFileHeader) + static_cast<U64>(hdr.pickMaskBytes) + static_cast<U64>(hdr.payloadBytes) != fsize)
+            {
+                ifs.close();
+                fs::remove(p, ec);
+                continue;
+            }
+
+            DiskFileRec rec;
+            rec.id = id;
+            rec.path = p;
+            rec.mtime = it->last_write_time(ec);
+            rec.meta.width = hdr.width;
+            rec.meta.height = hdr.height;
+            rec.meta.mipLevels = hdr.mipLevels;
+            rec.meta.fileBytes = static_cast<U32>(fsize);
+            total_bytes += rec.meta.fileBytes;
+            found.push_back(std::move(rec));
+        }
+
+        if (total_bytes > max_bytes && found.size() > 1)
+        {
+            std::sort(found.begin(), found.end(), [](const DiskFileRec& a, const DiskFileRec& b) {
+                return a.mtime < b.mtime;
+            });
+            const U64 target_bytes = (max_bytes * 9) / 10;
+            size_t evict_count = 0;
+            while (evict_count < found.size() && total_bytes > target_bytes)
+            {
+                fs::remove(found[evict_count].path, ec);
+                total_bytes -= found[evict_count].meta.fileBytes;
+                ++evict_count;
+            }
+            if (evict_count > 0)
+            {
+                found.erase(found.begin(), found.begin() + static_cast<ptrdiff_t>(evict_count));
+            }
+        }
+
+        std::unordered_map<LLUUID, BcnIndexEntry, LLUUIDFastHash> rebuilt;
+        rebuilt.reserve(found.size() + 1024);
+        for (const auto& rec : found)
+        {
+            rebuilt[rec.id] = rec.meta;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(sBcnIndexMutex);
+            sBcnIndex.swap(rebuilt);
+            sBcnTotalBytes = total_bytes;
+        }
+        sDiskCacheIndexReady.store(true, std::memory_order_release);
+    }
+
+    void bcnDiskWorkerLoop()
+    {
+        set_thread_name("PrismBCNCache");
+        LLThread::applyBackgroundWorkerCpuSets();
+
+        for (;;)
+        {
+            BcnDiskWriteJob job;
+            bool do_scan = false;
+            bool do_purge = false;
+            std::string root_dir;
+            {
+                std::unique_lock<std::mutex> lk(sBcnWorkerMutex);
+                sBcnWorkerCV.wait(lk, []() {
+                    return sBcnWorkerStop || sBcnNeedPurge || sBcnNeedScan || !sBcnWriteQueue.empty();
+                });
+                if (sBcnWorkerStop && sBcnWriteQueue.empty() && !sBcnNeedPurge)
+                {
+                    return;
+                }
+                root_dir = sBcnCacheRootDir;
+                if (sBcnNeedPurge)
+                {
+                    sBcnNeedPurge = false;
+                    sBcnWriteQueue.clear();
+                    do_purge = true;
+                }
+                else if (sBcnNeedScan)
+                {
+                    sBcnNeedScan = false;
+                    do_scan = true;
+                }
+                else if (!sBcnWriteQueue.empty())
+                {
+                    job = std::move(sBcnWriteQueue.front());
+                    sBcnWriteQueue.pop_front();
+                }
+            }
+
+            if (do_purge)
+            {
+                std::error_code ec;
+                if (!root_dir.empty())
+                {
+                    std::filesystem::remove_all(root_dir, ec);
+                    scanAndEnforceLruOnWorker(root_dir, sDiskCacheMaxBytes.load(std::memory_order_relaxed));
+                }
+                continue;
+            }
+
+            if (do_scan)
+            {
+                scanAndEnforceLruOnWorker(root_dir, sDiskCacheMaxBytes.load(std::memory_order_relaxed));
+                continue;
+            }
+
+            if (job.id.notNull() && !root_dir.empty())
+            {
+                std::error_code ec;
+                const std::filesystem::path final_path = buildBcnFilePath(root_dir, job.id);
+                std::filesystem::path tmp_path = final_path;
+                tmp_path += ".tmp";
+
+                std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+                bool ok = false;
+                if (ofs.is_open())
+                {
+                    ofs.write(reinterpret_cast<const char*>(&job.hdr), sizeof(job.hdr));
+                    if (job.hdr.pickMaskBytes > 0 && !job.pickMask.empty())
+                    {
+                        ofs.write(reinterpret_cast<const char*>(job.pickMask.data()), job.hdr.pickMaskBytes);
+                    }
+                    if (job.hdr.payloadBytes > 0 && !job.payload.empty())
+                    {
+                        ofs.write(reinterpret_cast<const char*>(job.payload.data()), job.hdr.payloadBytes);
+                    }
+                    ofs.flush();
+                    ok = ofs.good();
+                    ofs.close();
+                }
+
+                if (ok)
+                {
+                    std::filesystem::rename(tmp_path, final_path, ec);
+                    if (ec)
+                    {
+                        std::filesystem::remove(final_path, ec);
+                        ec.clear();
+                        std::filesystem::rename(tmp_path, final_path, ec);
+                    }
+                    if (!ec)
+                    {
+                        const U32 total_file_bytes = static_cast<U32>(sizeof(BcnFileHeader)) + job.hdr.pickMaskBytes + job.hdr.payloadBytes;
+                        bool trigger_lru_trim = false;
+                        {
+                            std::lock_guard<std::mutex> lk(sBcnIndexMutex);
+                            auto it = sBcnIndex.find(job.id);
+                            if (it != sBcnIndex.end())
+                            {
+                                if (sBcnTotalBytes >= it->second.fileBytes) sBcnTotalBytes -= it->second.fileBytes;
+                            }
+                            sBcnIndex[job.id] = { job.hdr.width, job.hdr.height, job.hdr.mipLevels, total_file_bytes };
+                            sBcnTotalBytes += total_file_bytes;
+                            trigger_lru_trim = (sBcnTotalBytes > sDiskCacheMaxBytes.load(std::memory_order_relaxed));
+                        }
+                        sBC7CacheSaveCount.fetch_add(1, std::memory_order_relaxed);
+                        if (trigger_lru_trim)
+                        {
+                            scanAndEnforceLruOnWorker(root_dir, sDiskCacheMaxBytes.load(std::memory_order_relaxed));
+                        }
+                    }
+                    else
+                    {
+                        std::filesystem::remove(tmp_path, ec);
+                    }
+                }
+                else
+                {
+                    std::filesystem::remove(tmp_path, ec);
+                }
+            }
+        }
+    }
 
     // OpenGL 4.3 Compute Shader: Fast Opaque BC1 (DXT1 4-color) Encoder (1 thread = 4x4 block -> 8-byte uvec2)
     // Used for opaque 3-channel GL_RGB textures: 0.5 B/px (2x less VRAM & bandwidth than BC7, 8x less than RGBA8).
@@ -534,25 +899,75 @@ bool LLBC7Compressor::compress2D(
     }
     const GLuint src_tex = bucket.tex[ping];
 
-    // Stage via orphaned PBO without synchronous glGetIntegerv queries so glTexSubImage2D + glGenerateMipmap run asynchronously
+    // Stage full RGBA8 mipchain via CPU SIMD (SSSE3 RGB24->RGBA32 + SSE2 generateMip) into a single orphaned PBO,
+    // eliminating driver-side GL_RGB->GL_RGBA8 software conversion and synchronous glGenerateMipmap FBO flushes.
     if (sUploadPBO[slot_idx] == 0)
     {
         glGenBuffers(1, &sUploadPBO[slot_idx]);
     }
-    const GLsizeiptr upload_bytes = static_cast<GLsizeiptr>(width) * static_cast<GLsizeiptr>(height)
-        * (src_format == GL_RGBA ? 4 : 3);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, sUploadPBO[slot_idx]);
-    glBufferData(GL_PIXEL_UNPACK_BUFFER, upload_bytes, nullptr, GL_STREAM_DRAW);
-    glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, upload_bytes, data_in);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, src_format, GL_UNSIGNED_BYTE, nullptr);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-
-    if (generate_mips && num_mips > 1)
+    size_t total_rgba_bytes = 0;
     {
-        glGenerateMipmap(GL_TEXTURE_2D);
+        S32 mw = width;
+        S32 mh = height;
+        for (S32 mip = 0; mip < num_mips; ++mip)
+        {
+            total_rgba_bytes += static_cast<size_t>(mw) * static_cast<size_t>(mh) * 4u;
+            mw >>= 1;
+            mh >>= 1;
+        }
     }
+
+    const bool can_upload_mip0_direct = (src_format == GL_RGBA && num_mips == 1);
+    const U8* staging_base = data_in;
+    if (!can_upload_mip0_direct)
+    {
+        if (sCpuRgbaMipStaging.size() < total_rgba_bytes)
+        {
+            sCpuRgbaMipStaging.resize(total_rgba_bytes);
+        }
+        const size_t mip0_bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
+        if (src_format == GL_RGB)
+        {
+            expandRGB24ToRGBA32(data_in, sCpuRgbaMipStaging.data(), static_cast<size_t>(width) * static_cast<size_t>(height));
+        }
+        else
+        {
+            memcpy(sCpuRgbaMipStaging.data(), data_in, mip0_bytes);
+        }
+
+        size_t prev_off = 0;
+        size_t cur_off = mip0_bytes;
+        S32 mw = width >> 1;
+        S32 mh = height >> 1;
+        for (S32 mip = 1; mip < num_mips; ++mip)
+        {
+            LLImageBase::generateMip(sCpuRgbaMipStaging.data() + prev_off, sCpuRgbaMipStaging.data() + cur_off, mw, mh, 4);
+            prev_off = cur_off;
+            cur_off += static_cast<size_t>(mw) * static_cast<size_t>(mh) * 4u;
+            mw >>= 1;
+            mh >>= 1;
+        }
+        staging_base = sCpuRgbaMipStaging.data();
+    }
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, sUploadPBO[slot_idx]);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(total_rgba_bytes), nullptr, GL_STREAM_DRAW);
+    glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(total_rgba_bytes), staging_base);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    {
+        size_t pbo_off = 0;
+        S32 mw = width;
+        S32 mh = height;
+        for (S32 mip = 0; mip < num_mips; ++mip)
+        {
+            glTexSubImage2D(GL_TEXTURE_2D, mip, 0, 0, mw, mh, GL_RGBA, GL_UNSIGNED_BYTE, reinterpret_cast<const void*>(pbo_off));
+            pbo_off += static_cast<size_t>(mw) * static_cast<size_t>(mh) * 4u;
+            mw >>= 1;
+            mh >>= 1;
+        }
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, num_mips - 1);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 
     // 2. Ensure ring slot's mipmapped RGBA32UI scratch texture fits all mip levels concurrently
     const S32 req_dim = std::max(width >> 2, height >> 2);
@@ -576,23 +991,16 @@ bool LLBC7Compressor::compress2D(
         glTexStorage2D(GL_TEXTURE_2D, levels, scratch_fmt, pow2_dim, pow2_dim);
     }
 
-    // 3. Allocate complete destination BC7/BC1 mipchain before glCopyImageSubData
+    // 3. Allocate complete immutable destination BC7/BC1 mipchain in one driver call via glTexStorage2D
     glBindTexture(GL_TEXTURE_2D, dst_tex_name);
+    glTexStorage2D(GL_TEXTURE_2D, num_mips, dst_internal_fmt, width, height);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, num_mips - 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (num_mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    (void)bytes_per_block;
     S32 mw = width;
     S32 mh = height;
-    for (S32 mip = 0; mip < num_mips; ++mip)
-    {
-        const S32 bw = mw >> 2;
-        const S32 bh = mh >> 2;
-        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * bytes_per_block);
-        glCompressedTexImage2D(GL_TEXTURE_2D, mip, dst_internal_fmt, mw, mh, 0, byte_size, nullptr);
-        mw >>= 1;
-        mh >>= 1;
-    }
 
     // 4. Synchronize prior texture/copy ops, then batch-dispatch BC7/BC1 compute across all mip levels
     glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
@@ -705,25 +1113,29 @@ bool LLBC7Compressor::downscaleBC7(
     unit0->activate();
 
     glBindTexture(GL_TEXTURE_2D, dst_tex_name);
+    if (glTexStorage2D)
+    {
+        glTexStorage2D(GL_TEXTURE_2D, dst_mips, internal_format, dst_width, dst_height);
+    }
+    else
+    {
+        S32 mw_alloc = dst_width;
+        S32 mh_alloc = dst_height;
+        for (S32 mip = 0; mip < dst_mips; ++mip)
+        {
+            const GLsizei byte_size = static_cast<GLsizei>((mw_alloc >> 2) * (mh_alloc >> 2) * bytes_per_block);
+            glCompressedTexImage2D(GL_TEXTURE_2D, mip, internal_format, mw_alloc, mh_alloc, 0, byte_size, nullptr);
+            mw_alloc >>= 1;
+            mh_alloc >>= 1;
+        }
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, dst_mips - 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (dst_mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
-    // Pass 1: Allocate ALL destination mip levels first so dst_tex_name is mipmap-complete
-    // before any glCopyImageSubData call (OpenGL rejects glCopyImageSubData with GL_INVALID_OPERATION 1282
-    // if the destination texture is still incomplete!).
     S32 mw = dst_width;
     S32 mh = dst_height;
-    for (S32 mip = 0; mip < dst_mips; ++mip)
-    {
-        const S32 bw = mw >> 2;
-        const S32 bh = mh >> 2;
-        const GLsizei byte_size = static_cast<GLsizei>(bw * bh * bytes_per_block);
-        glCompressedTexImage2D(GL_TEXTURE_2D, mip, internal_format, mw, mh, 0, byte_size, nullptr);
-        mw >>= 1;
-        mh >>= 1;
-    }
 
     if (gDebugGL)
     {
@@ -769,10 +1181,469 @@ U64 LLBC7Compressor::getCompressCount()      { return sBC7CompressCount.load(std
 U64 LLBC7Compressor::getCompressErrorCount() { return sBC7CompressErrors.load(std::memory_order_relaxed); }
 U64 LLBC7Compressor::getDownscaleCount()     { return sBC7DownscaleCount.load(std::memory_order_relaxed); }
 U64 LLBC7Compressor::getDownscaleErrorCount(){ return sBC7DownscaleErrors.load(std::memory_order_relaxed); }
+U64 LLBC7Compressor::getCacheHitCount()      { return sBC7CacheHitCount.load(std::memory_order_relaxed); }
+U64 LLBC7Compressor::getCacheSaveCount()     { return sBC7CacheSaveCount.load(std::memory_order_relaxed); }
 U32 LLBC7Compressor::getLastGLError()        { return sBC7LastGLError.load(std::memory_order_relaxed); }
+
+void LLBC7Compressor::initDiskCache(const std::string& cache_parent_dir, bool enabled, U32 max_size_mb)
+{
+    sDiskCacheEnabled.store(enabled, std::memory_order_release);
+    sDiskCacheMaxBytes.store(static_cast<U64>(std::max<U32>(128u, max_size_mb)) * 1024ULL * 1024ULL, std::memory_order_release);
+    if (cache_parent_dir.empty())
+    {
+        return;
+    }
+    const std::string root = (std::filesystem::path(cache_parent_dir) / "bcn_cache").string();
+    {
+        std::lock_guard<std::mutex> lk(sBcnWorkerMutex);
+        sBcnCacheRootDir = root;
+        sBcnWorkerStop = false;
+        sBcnNeedScan = true;
+        if (!sBcnWorkerThread.joinable())
+        {
+            sBcnWorkerThread = std::thread(bcnDiskWorkerLoop);
+        }
+    }
+    sBcnWorkerCV.notify_one();
+}
+
+void LLBC7Compressor::setDiskCacheEnabled(bool enabled, U32 max_size_mb)
+{
+    sDiskCacheEnabled.store(enabled, std::memory_order_release);
+    sDiskCacheMaxBytes.store(static_cast<U64>(std::max<U32>(128u, max_size_mb)) * 1024ULL * 1024ULL, std::memory_order_release);
+}
+
+void LLBC7Compressor::purgeDiskCache()
+{
+    {
+        std::lock_guard<std::mutex> lk(sBcnIndexMutex);
+        sBcnIndex.clear();
+        sBcnTotalBytes = 0;
+    }
+    {
+        std::lock_guard<std::mutex> lk(sBcnWorkerMutex);
+        if (!sBcnCacheRootDir.empty() && sBcnWorkerThread.joinable())
+        {
+            sBcnNeedPurge = true;
+            sBcnWorkerCV.notify_one();
+        }
+    }
+}
+
+void LLBC7Compressor::pumpAsyncDiskCache()
+{
+    if (!on_main_thread() || !glClientWaitSync || !glMapBufferRange || !glUnmapBuffer)
+    {
+        return;
+    }
+    for (U32 i = 0; i < PACK_PBO_RING_SIZE; ++i)
+    {
+        AsyncPackSlot& slot = sPackSlots[i];
+        if (!slot.busy || !slot.fence)
+        {
+            continue;
+        }
+        const GLenum status = glClientWaitSync(slot.fence, 0, 0);
+        if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+        {
+            if (status == GL_WAIT_FAILED)
+            {
+                glDeleteSync(slot.fence);
+                slot.fence = nullptr;
+                slot.busy = false;
+                slot.pickMask.clear();
+            }
+            continue;
+        }
+
+        glDeleteSync(slot.fence);
+        slot.fence = nullptr;
+
+        BcnDiskWriteJob job;
+        job.id = slot.id;
+        job.hdr = slot.hdr;
+        job.pickMask = std::move(slot.pickMask);
+
+        bool mapped_ok = false;
+        if (slot.pbo != 0 && slot.hdr.payloadBytes > 0)
+        {
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, slot.pbo);
+            const void* ptr = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, slot.hdr.payloadBytes, GL_MAP_READ_BIT);
+            if (ptr)
+            {
+                job.payload.resize(slot.hdr.payloadBytes);
+                memcpy(job.payload.data(), ptr, slot.hdr.payloadBytes);
+                mapped_ok = true;
+                glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+            }
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        }
+        slot.busy = false;
+
+        if (mapped_ok && sDiskCacheEnabled.load(std::memory_order_acquire))
+        {
+            bool notify = false;
+            {
+                std::lock_guard<std::mutex> lk(sBcnWorkerMutex);
+                if (sBcnWorkerThread.joinable() && sBcnWriteQueue.size() < 256)
+                {
+                    sBcnWriteQueue.push_back(std::move(job));
+                    notify = true;
+                }
+            }
+            if (notify)
+            {
+                sBcnWorkerCV.notify_one();
+            }
+        }
+    }
+}
+
+bool LLBC7Compressor::tryLoadCachedBCN(
+    const LLUUID& asset_id,
+    LLGLuint dst_tex_name,
+    S32 width,
+    S32 height,
+    bool want_mips,
+    S32& out_mip_levels,
+    LLGLenum& out_internal_format,
+    CachedAlphaPickMeta& out_meta)
+{
+    if (!sDiskCacheEnabled.load(std::memory_order_acquire)
+        || !sDiskCacheIndexReady.load(std::memory_order_acquire)
+        || !on_main_thread()
+        || asset_id.isNull()
+        || dst_tex_name == 0
+        || width < 64 || height < 64
+        || (width & (width - 1)) != 0 || (height & (height - 1)) != 0
+        || !isSupported())
+    {
+        return false;
+    }
+
+    BcnIndexEntry entry;
+    {
+        std::lock_guard<std::mutex> lk(sBcnIndexMutex);
+        auto it = sBcnIndex.find(asset_id);
+        if (it == sBcnIndex.end())
+        {
+            return false;
+        }
+        entry = it->second;
+    }
+
+    // Cached pyramid must be >= requested resolution with identical power-of-two aspect ratio
+    if (entry.width < width || entry.height < height)
+    {
+        return false;
+    }
+    S32 mip_skip = 0;
+    S32 cw = entry.width;
+    S32 ch = entry.height;
+    while (cw > width && ch > height)
+    {
+        cw >>= 1;
+        ch >>= 1;
+        ++mip_skip;
+    }
+    if (cw != width || ch != height || mip_skip >= entry.mipLevels)
+    {
+        return false;
+    }
+
+    std::string root_dir;
+    {
+        std::lock_guard<std::mutex> lk(sBcnWorkerMutex);
+        root_dir = sBcnCacheRootDir;
+    }
+    if (root_dir.empty())
+    {
+        return false;
+    }
+
+    const std::filesystem::path fpath = buildBcnFilePath(root_dir, asset_id);
+    std::ifstream ifs(fpath, std::ios::binary);
+    if (!ifs.is_open())
+    {
+        return false;
+    }
+
+    BcnFileHeader hdr{};
+    if (!ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr))
+        || hdr.magic != BCN_CACHE_MAGIC
+        || hdr.version != BCN_CACHE_VERSION
+        || hdr.width != entry.width
+        || hdr.height != entry.height
+        || hdr.mipLevels != entry.mipLevels
+        || (hdr.internalFormat != GL_COMPRESSED_RGBA_BPTC_UNORM && hdr.internalFormat != GL_COMPRESSED_RGBA_S3TC_DXT1_EXT))
+    {
+        return false;
+    }
+
+    out_meta.hasAlphaAnalysis = (hdr.hasAlphaAnalysis != 0);
+    out_meta.isMask = (hdr.isMask != 0);
+    out_meta.pickMaskWidth = hdr.pickMaskWidth;
+    out_meta.pickMaskHeight = hdr.pickMaskHeight;
+    out_meta.pickMask.clear();
+    if (hdr.pickMaskBytes > 0)
+    {
+        if (hdr.pickMaskBytes > 1024 * 1024)
+        {
+            return false;
+        }
+        out_meta.pickMask.resize(hdr.pickMaskBytes);
+        if (!ifs.read(reinterpret_cast<char*>(out_meta.pickMask.data()), hdr.pickMaskBytes))
+        {
+            return false;
+        }
+    }
+
+    const S32 bytes_per_block = (hdr.internalFormat == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) ? 8 : 16;
+    size_t skip_bytes = 0;
+    S32 sw = hdr.width;
+    S32 sh = hdr.height;
+    for (S32 m = 0; m < mip_skip; ++m)
+    {
+        skip_bytes += static_cast<size_t>(sw >> 2) * static_cast<size_t>(sh >> 2) * static_cast<size_t>(bytes_per_block);
+        sw >>= 1;
+        sh >>= 1;
+    }
+
+    const S32 upload_mips = want_mips ? (static_cast<S32>(hdr.mipLevels) - mip_skip) : 1;
+    if (upload_mips < 1)
+    {
+        return false;
+    }
+
+    size_t upload_bytes = 0;
+    S32 uw = width;
+    S32 uh = height;
+    for (S32 m = 0; m < upload_mips; ++m)
+    {
+        upload_bytes += static_cast<size_t>(uw >> 2) * static_cast<size_t>(uh >> 2) * static_cast<size_t>(bytes_per_block);
+        uw >>= 1;
+        uh >>= 1;
+    }
+
+    if (skip_bytes + upload_bytes > hdr.payloadBytes)
+    {
+        return false;
+    }
+    if (skip_bytes > 0)
+    {
+        ifs.seekg(static_cast<std::streamoff>(skip_bytes), std::ios::cur);
+    }
+
+    if (sCpuRgbaMipStaging.size() < upload_bytes)
+    {
+        sCpuRgbaMipStaging.resize(upload_bytes);
+    }
+    if (!ifs.read(reinterpret_cast<char*>(sCpuRgbaMipStaging.data()), static_cast<std::streamsize>(upload_bytes)))
+    {
+        return false;
+    }
+
+    const U32 prev_active_unit = gGL.getCurrentTexUnitIndex();
+    LLTexUnit* unit0 = gGL.getTexUnit(0);
+    const U32 prev_tex0 = unit0->getCurrTexture();
+    unit0->activate();
+
+    const U32 slot_idx = (sScratchRingCursor++) & (SCRATCH_RING_SIZE - 1u);
+    if (sUploadPBO[slot_idx] == 0)
+    {
+        glGenBuffers(1, &sUploadPBO[slot_idx]);
+    }
+
+    glBindTexture(GL_TEXTURE_2D, dst_tex_name);
+    glTexStorage2D(GL_TEXTURE_2D, upload_mips, hdr.internalFormat, width, height);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, upload_mips - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (upload_mips > 1) ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, sUploadPBO[slot_idx]);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, static_cast<GLsizeiptr>(upload_bytes), nullptr, GL_STREAM_DRAW);
+    glBufferSubData(GL_PIXEL_UNPACK_BUFFER, 0, static_cast<GLsizeiptr>(upload_bytes), sCpuRgbaMipStaging.data());
+
+    size_t pbo_off = 0;
+    uw = width;
+    uh = height;
+    for (S32 m = 0; m < upload_mips; ++m)
+    {
+        const GLsizei mip_bytes = static_cast<GLsizei>((uw >> 2) * (uh >> 2) * bytes_per_block);
+        glCompressedTexSubImage2D(GL_TEXTURE_2D, m, 0, 0, uw, uh, hdr.internalFormat, mip_bytes, reinterpret_cast<const void*>(pbo_off));
+        pbo_off += static_cast<size_t>(mip_bytes);
+        uw >>= 1;
+        uh >>= 1;
+    }
+
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, prev_tex0);
+    if (prev_active_unit != 0)
+    {
+        gGL.getTexUnit(prev_active_unit)->activate();
+    }
+
+    out_mip_levels = upload_mips;
+    out_internal_format = hdr.internalFormat;
+    sBC7CacheHitCount.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void LLBC7Compressor::enqueueAsyncCacheSave(
+    const LLUUID& asset_id,
+    LLGLuint src_tex_name,
+    S32 width,
+    S32 height,
+    S32 num_mips,
+    LLGLenum internal_format,
+    bool has_alpha_analysis,
+    bool is_mask,
+    U16 pick_mask_w,
+    U16 pick_mask_h,
+    const U8* pick_mask_data,
+    U32 pick_mask_bytes)
+{
+    if (!sDiskCacheEnabled.load(std::memory_order_acquire)
+        || !sDiskCacheIndexReady.load(std::memory_order_acquire)
+        || !on_main_thread()
+        || asset_id.isNull()
+        || src_tex_name == 0
+        || width < 64 || height < 64 || num_mips < 1
+        || !glFenceSync)
+    {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(sBcnIndexMutex);
+        auto it = sBcnIndex.find(asset_id);
+        if (it != sBcnIndex.end() && it->second.width >= width && it->second.height >= height && it->second.mipLevels >= num_mips)
+        {
+            return;
+        }
+    }
+
+    AsyncPackSlot* free_slot = nullptr;
+    for (U32 i = 0; i < PACK_PBO_RING_SIZE; ++i)
+    {
+        if (!sPackSlots[i].busy)
+        {
+            free_slot = &sPackSlots[i];
+            break;
+        }
+    }
+    if (!free_slot)
+    {
+        // Never block or stall the main thread if all 8 async pack slots are in-flight
+        return;
+    }
+
+    const S32 bytes_per_block = (internal_format == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) ? 8 : 16;
+    U32 total_bytes = 0;
+    {
+        S32 mw = width;
+        S32 mh = height;
+        for (S32 m = 0; m < num_mips; ++m)
+        {
+            total_bytes += static_cast<U32>((mw >> 2) * (mh >> 2) * bytes_per_block);
+            mw >>= 1;
+            mh >>= 1;
+        }
+    }
+    if (total_bytes == 0 || total_bytes > 32 * 1024 * 1024)
+    {
+        return;
+    }
+
+    if (free_slot->pbo == 0)
+    {
+        glGenBuffers(1, &free_slot->pbo);
+        if (free_slot->pbo == 0) return;
+    }
+
+    const U32 prev_active_unit = gGL.getCurrentTexUnitIndex();
+    LLTexUnit* unit0 = gGL.getTexUnit(0);
+    const U32 prev_tex0 = unit0->getCurrTexture();
+    unit0->activate();
+
+    glBindTexture(GL_TEXTURE_2D, src_tex_name);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, free_slot->pbo);
+    glBufferData(GL_PIXEL_PACK_BUFFER, static_cast<GLsizeiptr>(total_bytes), nullptr, GL_STREAM_READ);
+
+    size_t pbo_off = 0;
+    S32 mw = width;
+    S32 mh = height;
+    for (S32 m = 0; m < num_mips; ++m)
+    {
+        glGetCompressedTexImage(GL_TEXTURE_2D, m, reinterpret_cast<void*>(pbo_off));
+        pbo_off += static_cast<size_t>((mw >> 2) * (mh >> 2) * bytes_per_block);
+        mw >>= 1;
+        mh >>= 1;
+    }
+
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glBindTexture(GL_TEXTURE_2D, prev_tex0);
+    if (prev_active_unit != 0)
+    {
+        gGL.getTexUnit(prev_active_unit)->activate();
+    }
+
+    free_slot->id = asset_id;
+    free_slot->hdr.magic = BCN_CACHE_MAGIC;
+    free_slot->hdr.version = BCN_CACHE_VERSION;
+    free_slot->hdr.internalFormat = internal_format;
+    free_slot->hdr.width = static_cast<U16>(width);
+    free_slot->hdr.height = static_cast<U16>(height);
+    free_slot->hdr.mipLevels = static_cast<U8>(num_mips);
+    free_slot->hdr.hasAlphaAnalysis = has_alpha_analysis ? 1u : 0u;
+    free_slot->hdr.isMask = is_mask ? 1u : 0u;
+    free_slot->hdr.reserved = 0u;
+    free_slot->hdr.pickMaskWidth = (pick_mask_data && pick_mask_bytes > 0) ? pick_mask_w : 0;
+    free_slot->hdr.pickMaskHeight = (pick_mask_data && pick_mask_bytes > 0) ? pick_mask_h : 0;
+    free_slot->hdr.pickMaskBytes = (pick_mask_data && pick_mask_bytes > 0) ? pick_mask_bytes : 0;
+    free_slot->hdr.payloadBytes = total_bytes;
+    if (pick_mask_data && pick_mask_bytes > 0)
+    {
+        free_slot->pickMask.assign(pick_mask_data, pick_mask_data + pick_mask_bytes);
+    }
+    else
+    {
+        free_slot->pickMask.clear();
+    }
+    free_slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    free_slot->busy = (free_slot->fence != nullptr);
+}
 
 void LLBC7Compressor::cleanupGL()
 {
+    for (U32 i = 0; i < PACK_PBO_RING_SIZE; ++i)
+    {
+        if (sPackSlots[i].fence)
+        {
+            if (glDeleteSync) glDeleteSync(sPackSlots[i].fence);
+            sPackSlots[i].fence = nullptr;
+        }
+        if (sPackSlots[i].pbo)
+        {
+            glDeleteBuffers(1, &sPackSlots[i].pbo);
+            sPackSlots[i].pbo = 0;
+        }
+        sPackSlots[i].busy = false;
+        sPackSlots[i].pickMask.clear();
+    }
+    if (LLApp::isExiting())
+    {
+        {
+            std::lock_guard<std::mutex> lk(sBcnWorkerMutex);
+            sBcnWorkerStop = true;
+        }
+        sBcnWorkerCV.notify_all();
+        if (sBcnWorkerThread.joinable())
+        {
+            sBcnWorkerThread.join();
+        }
+    }
     if (sBC7Program) { glDeleteProgram(sBC7Program); sBC7Program = 0; }
     if (sBC1Program) { glDeleteProgram(sBC1Program); sBC1Program = 0; }
     sLocMip = -1;

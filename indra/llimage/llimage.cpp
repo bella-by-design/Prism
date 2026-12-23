@@ -42,6 +42,9 @@
 #include "llmemory.h"
 
 #include <cerrno> // <FS:Beq/> [FIRE-36494] Small memory allocation fail bugsplat reporting improvement
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#endif
 
 #include <boost/preprocessor.hpp>
 
@@ -2735,33 +2738,116 @@ void LLImageBase::generateMip(const U8* indata, U8* mipdata, S32 width, S32 heig
 {
     llassert(width > 0 && height > 0);
     U8* data = mipdata;
-    S32 in_width = width*2;
-    for (S32 h=0; h<height; h++)
+    const S32 in_width = width * 2;
+    const ptrdiff_t row_bytes = static_cast<ptrdiff_t>(in_width) * nchannels;
+
+    switch (nchannels)
     {
-        for (S32 w=0; w<width; w++)
+    case 4:
+    {
+        for (S32 h = 0; h < height; ++h)
         {
-            switch(nchannels)
+            const U8* row0 = indata;
+            const U8* row1 = indata + row_bytes;
+            S32 w = 0;
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+            const __m128i zero = _mm_setzero_si128();
+            for (; w + 4 <= width; w += 4)
             {
-              case 4:
-                avg4_colors4(indata, indata+4, indata+4*in_width, indata+4*in_width+4, data);
-                break;
-              case 3:
-                avg4_colors3(indata, indata+3, indata+3*in_width, indata+3*in_width+3, data);
-                break;
-              case 2:
-                avg4_colors2(indata, indata+2, indata+2*in_width, indata+2*in_width+2, data);
-                break;
-              case 1:
-                *(U8*)data = (U8)(((U32)(indata[0]) + indata[1] + indata[in_width] + indata[in_width+1])>>2);
-                break;
-              default:
-                LL_WARNS() << "generateMmip called with bad num channels: " << nchannels << LL_ENDL;
-                return;
+                // Load 8 RGBA pixels (32 bytes) from row0 and row1 -> produce 4 averaged RGBA pixels (16 bytes)
+                const __m128i r0a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row0));
+                const __m128i r0b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row0 + 16));
+                const __m128i r1a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row1));
+                const __m128i r1b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row1 + 16));
+
+                // Vertically sum row0 + row1 in 16-bit lanes
+                const __m128i v0_lo = _mm_add_epi16(_mm_unpacklo_epi8(r0a, zero), _mm_unpacklo_epi8(r1a, zero)); // px0, px1
+                const __m128i v0_hi = _mm_add_epi16(_mm_unpackhi_epi8(r0a, zero), _mm_unpackhi_epi8(r1a, zero)); // px2, px3
+                const __m128i v1_lo = _mm_add_epi16(_mm_unpacklo_epi8(r0b, zero), _mm_unpacklo_epi8(r1b, zero)); // px4, px5
+                const __m128i v1_hi = _mm_add_epi16(_mm_unpackhi_epi8(r0b, zero), _mm_unpackhi_epi8(r1b, zero)); // px6, px7
+
+                // Pairwise horizontal sum: (px0 + px1), (px2 + px3), (px4 + px5), (px6 + px7)
+                // Permute 64-bit halves so even pixels and odd pixels align
+                const __m128i even_02 = _mm_unpacklo_epi64(v0_lo, v0_hi); // px0, px2
+                const __m128i odd_13  = _mm_unpackhi_epi64(v0_lo, v0_hi); // px1, px3
+                const __m128i sum_01_23 = _mm_srli_epi16(_mm_add_epi16(even_02, odd_13), 2);
+
+                const __m128i even_46 = _mm_unpacklo_epi64(v1_lo, v1_hi); // px4, px6
+                const __m128i odd_57  = _mm_unpackhi_epi64(v1_lo, v1_hi); // px5, px7
+                const __m128i sum_45_67 = _mm_srli_epi16(_mm_add_epi16(even_46, odd_57), 2);
+
+                const __m128i packed = _mm_packus_epi16(sum_01_23, sum_45_67);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(data), packed);
+
+                row0 += 32;
+                row1 += 32;
+                data += 16;
             }
-            indata += nchannels*2;
-            data += nchannels;
+#endif
+            for (; w < width; ++w)
+            {
+                avg4_colors4(row0, row0 + 4, row1, row1 + 4, data);
+                row0 += 8;
+                row1 += 8;
+                data += 4;
+            }
+            indata += row_bytes * 2;
         }
-        indata += nchannels*in_width; // skip odd lines
+        break;
+    }
+    case 3:
+    {
+        for (S32 h = 0; h < height; ++h)
+        {
+            const U8* row0 = indata;
+            const U8* row1 = indata + row_bytes;
+            for (S32 w = 0; w < width; ++w)
+            {
+                avg4_colors3(row0, row0 + 3, row1, row1 + 3, data);
+                row0 += 6;
+                row1 += 6;
+                data += 3;
+            }
+            indata += row_bytes * 2;
+        }
+        break;
+    }
+    case 2:
+    {
+        for (S32 h = 0; h < height; ++h)
+        {
+            const U8* row0 = indata;
+            const U8* row1 = indata + row_bytes;
+            for (S32 w = 0; w < width; ++w)
+            {
+                avg4_colors2(row0, row0 + 2, row1, row1 + 2, data);
+                row0 += 4;
+                row1 += 4;
+                data += 2;
+            }
+            indata += row_bytes * 2;
+        }
+        break;
+    }
+    case 1:
+    {
+        for (S32 h = 0; h < height; ++h)
+        {
+            const U8* row0 = indata;
+            const U8* row1 = indata + row_bytes;
+            for (S32 w = 0; w < width; ++w)
+            {
+                *data++ = static_cast<U8>((static_cast<U32>(row0[0]) + row0[1] + row1[0] + row1[1]) >> 2);
+                row0 += 2;
+                row1 += 2;
+            }
+            indata += row_bytes * 2;
+        }
+        break;
+    }
+    default:
+        LL_WARNS() << "generateMip called with bad num channels: " << nchannels << LL_ENDL;
+        return;
     }
 }
 

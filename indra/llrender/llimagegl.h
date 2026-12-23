@@ -213,6 +213,7 @@ public:
     virtual void cleanup(); // Clean up the LLImageGL so it can be reinitialized.  Be careful when using this in derived class destructors
 
     void setNeedsAlphaAndPickMask(bool need_mask);
+    void setCacheUUID(const LLUUID& id) { mCacheUUID = id; }
 
 #if LL_IMAGEGL_THREAD_CHECK
     // thread debugging
@@ -253,6 +254,7 @@ private:
     LLPointer<LLImageRaw> mSaveData; // used for destroyGL/restoreGL
     LL::WorkQueue::weak_t mMainQueue;
     U8* mPickMask;  //downsampled bitmap approximation of alpha channel.  NULL if no alpha channel
+    U32 mPickMaskSize = 0;
     U16 mPickMaskWidth;
     U16 mPickMaskHeight;
     S8 mUseMipMaps;
@@ -347,6 +349,8 @@ private:
     U64      mBindlessHandle = 0;
     LLGLuint mBindlessTexName = 0;
     U32      mBindlessSamplerKey = 0xFFFFFFFFu;
+    LLGLuint mImmutableTexName = 0;
+    LLUUID   mCacheUUID;
 public:
 
     //for debug use: show texture size distribution

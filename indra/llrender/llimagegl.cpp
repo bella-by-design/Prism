@@ -1202,6 +1202,10 @@ void LLImageGL::releaseBindlessAndDeleteOldTex(LLGLuint new_tex, bool free_accou
     if (old_tex != 0 && old_tex != new_tex)
     {
         releaseBindlessHandle();
+        if (mImmutableTexName == old_tex && mImmutableTexName != new_tex)
+        {
+            mImmutableTexName = 0;
+        }
         if (free_accounting)
         {
             free_tex_image(old_tex);
@@ -1218,7 +1222,8 @@ void LLImageGL::releaseBindlessAndDeleteOldTex(LLGLuint new_tex, bool free_accou
 
 bool LLImageGL::swapBindlessTexNameForMutation(bool rebind_unit0, S32* usename_io)
 {
-    if (mBindlessHandle == 0 || !on_main_thread())
+    const bool is_immutable = (mTexName != 0 && mImmutableTexName == mTexName);
+    if ((mBindlessHandle == 0 && !is_immutable) || !on_main_thread())
     {
         return true;
     }
@@ -1227,7 +1232,7 @@ bool LLImageGL::swapBindlessTexNameForMutation(bool rebind_unit0, S32* usename_i
         return true;
     }
 
-    // Immutable bindless textures cannot have storage re-specified in-place; swap to a fresh texture name
+    // Immutable bindless / glTexStorage2D textures cannot have storage re-specified in-place; swap to a fresh texture name
     LLGLuint new_tex = 0;
     LLImageGL::generateTextures(1, &new_tex);
     if (new_tex == 0)
@@ -1254,14 +1259,73 @@ bool LLImageGL::tryCompressBC7(LLGLuint dst_tex, S32 w, S32 h, const U8* data_in
     {
         S32 comp_mips = 1;
         LLGLenum comp_fmt = GL_COMPRESSED_RGBA_BPTC_UNORM;
+
+        if (mCacheUUID.notNull())
+        {
+            LLBC7Compressor::CachedAlphaPickMeta cached_meta;
+            if (LLBC7Compressor::tryLoadCachedBCN(mCacheUUID, dst_tex, w, h, generate_mips, comp_mips, comp_fmt, cached_meta))
+            {
+                free_cur_tex_image();
+                mFormatInternal = comp_fmt;
+                mMipLevels = comp_mips;
+                mImmutableTexName = dst_tex;
+                alloc_tex_image(w, h, comp_fmt, 1);
+
+                if (mNeedsAlphaAndPickMask)
+                {
+                    if (cached_meta.hasAlphaAnalysis)
+                    {
+                        ++mAlphaAnalysisSerial;
+                        mIsMask = cached_meta.isMask;
+                        freePickMask();
+                        if (!cached_meta.pickMask.empty()
+                            && mFormatType == GL_UNSIGNED_BYTE
+                            && (mFormatPrimary == GL_RGBA || mFormatPrimary == GL_SRGB_ALPHA))
+                        {
+                            mPickMaskSize = static_cast<U32>(cached_meta.pickMask.size());
+                            mPickMask = new U8[mPickMaskSize];
+                            memcpy(mPickMask, cached_meta.pickMask.data(), mPickMaskSize);
+                            mPickMaskWidth = cached_meta.pickMaskWidth;
+                            mPickMaskHeight = cached_meta.pickMaskHeight;
+                        }
+                    }
+                    else
+                    {
+                        analyzeAlpha(data_in, w, h);
+                        updatePickMask(w, h, data_in);
+                    }
+                }
+                return true;
+            }
+        }
+
         if (LLBC7Compressor::compress2D(dst_tex, w, h, mFormatPrimary, data_in, generate_mips, comp_mips, &comp_fmt))
         {
             free_cur_tex_image();
             mFormatInternal = comp_fmt;
             mMipLevels = comp_mips;
+            mImmutableTexName = dst_tex;
             alloc_tex_image(w, h, comp_fmt, 1);
             analyzeAlpha(data_in, w, h);
             updatePickMask(w, h, data_in);
+
+            if (mCacheUUID.notNull())
+            {
+                const bool has_alpha = mNeedsAlphaAndPickMask && !sSkipAnalyzeAlpha;
+                LLBC7Compressor::enqueueAsyncCacheSave(
+                    mCacheUUID,
+                    dst_tex,
+                    w,
+                    h,
+                    comp_mips,
+                    comp_fmt,
+                    has_alpha,
+                    mIsMask,
+                    mPickMaskWidth,
+                    mPickMaskHeight,
+                    mPickMask,
+                    mPickMask ? mPickMaskSize : 0u);
+            }
             return true;
         }
     }
@@ -1764,6 +1828,7 @@ void LLImageGL::deferReleaseBindlessHandle(U64 handle)
 void LLImageGL::updateClass()
 {
     sFrameCount++;
+    LLBC7Compressor::pumpAsyncDiskCache();
 
     // Retire bindless handles and delete textures 7 full frames after release so no in-flight GPU
     // command references them, and strictly make handles non-resident BEFORE glDeleteTextures so
@@ -2115,6 +2180,7 @@ bool LLImageGL::createGLTexture(S32 discard_level, const U8* data_in, bool data_
     if (main_thread // <--- always force creation of new_texname when not on main thread ...
         && !defer_copy // <--- ... or defer copy is set
         && mBindlessHandle == 0 // <--- never mutate storage of an immutable bindless texture in-place
+        && mImmutableTexName != mTexName // <--- never mutate glTexStorage2D immutable storage in-place
         && mTexName != 0 && discard_level == mCurrentDiscardLevel)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_TEXTURE("cglt - early setImage");
@@ -2840,6 +2906,7 @@ U32 LLImageGL::createPickMask(S32 pWidth, S32 pHeight)
     U32 size = pick_width * pick_height;
     size = (size + 7) / 8; // pixelcount-to-bits
     mPickMask = new U8[size];
+    mPickMaskSize = size;
     mPickMaskWidth = pick_width - 1;
     mPickMaskHeight = pick_height - 1;
 
@@ -2856,6 +2923,7 @@ void LLImageGL::freePickMask()
         delete [] mPickMask;
     }
     mPickMask = nullptr;
+    mPickMaskSize = 0;
     mPickMaskWidth = mPickMaskHeight = 0;
 }
 
@@ -3024,6 +3092,10 @@ bool LLImageGL::scaleDownCompressed(S32 desired_discard, S32 mip, S32 desired_wi
     if (LLBC7Compressor::downscaleBC7(old_tex, new_tex, mMipLevels, mip, desired_width, desired_height, mHasMipMaps, dst_mips, comp_fmt))
     {
         releaseBindlessAndDeleteOldTex(new_tex, true, true);
+        if (glTexStorage2D)
+        {
+            mImmutableTexName = new_tex;
+        }
         mMipLevels = dst_mips;
         gGL.getTexUnit(0)->bind(this, false, true);
         alloc_tex_image(desired_width, desired_height, comp_fmt, 1);
@@ -3055,7 +3127,7 @@ bool LLImageGL::scaleDownViaFBO(S32 desired_width, S32 desired_height)
     glFlush();
 #endif
 
-    const bool swapped_bindless = (mBindlessHandle != 0);
+    const bool swapped_bindless = (mBindlessHandle != 0 || (mTexName != 0 && mImmutableTexName == mTexName));
     if (swapped_bindless)
     {
         if (!swapBindlessTexNameForMutation(true))
@@ -3124,7 +3196,7 @@ bool LLImageGL::scaleDownViaPBO(S32 desired_discard, S32 mip, S32 desired_width,
 
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
-    const bool swapped_bindless = (mBindlessHandle != 0);
+    const bool swapped_bindless = (mBindlessHandle != 0 || (mTexName != 0 && mImmutableTexName == mTexName));
     if (swapped_bindless)
     {
         if (!swapBindlessTexNameForMutation(true))

@@ -44,8 +44,10 @@
 #include "llvowlsky.h"
 #include "llsettingsvo.h"
 #include "llviewercontrol.h"
+#include <optional>
 
 extern bool gCubeSnapshot;
+bool LLDrawPoolWLSky::sEarlyZSkyActive = false;
 
 static LLStaticHashedString sCamPosLocal("camPosLocal");
 static LLStaticHashedString sCustomAlpha("custom_alpha");
@@ -88,8 +90,11 @@ void LLDrawPoolWLSky::endDeferredPass(S32 pass)
     sun_shader   = nullptr;
     moon_shader  = nullptr;
 
-    // clear the depth buffer so haze shaders can use unwritten depth as a mask
-    glClear(GL_DEPTH_BUFFER_BIT);
+    if (!sEarlyZSkyActive)
+    {
+        // clear the depth buffer so haze shaders can use unwritten depth as a mask
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
 }
 
 void LLDrawPoolWLSky::renderDome(const LLVector3& camPosLocal, F32 camHeightLocal, LLGLSLShader * shader) const
@@ -178,7 +183,12 @@ void LLDrawPoolWLSky::renderSkyHazeDeferred(const LLVector3& camPosLocal, F32 ca
             sky_shader->bind();
         }
 
-        LLGLSPipelineDepthTestSkyBox sky(true, true);
+        LLGLSPipelineDepthTestSkyBox sky(true, !sEarlyZSkyActive);
+        std::optional<LLGLDepthTest> early_z_depth;
+        if (sEarlyZSkyActive)
+        {
+            early_z_depth.emplace(GL_TRUE, GL_FALSE, GL_EQUAL);
+        }
 
         sky_shader->uniform1i(LLShaderMgr::CUBE_SNAPSHOT, gCubeSnapshot ? 1 : 0);
 
@@ -224,6 +234,11 @@ void LLDrawPoolWLSky::renderStarsDeferred(const LLVector3& camPosLocal) const
     }
 
     LLGLSPipelineBlendSkyBox gls_sky(true, false);
+    std::optional<LLGLDepthTest> early_z_depth;
+    if (sEarlyZSkyActive)
+    {
+        early_z_depth.emplace(GL_TRUE, GL_FALSE, GL_EQUAL);
+    }
 
     gGL.setSceneBlendType(LLRender::BT_ADD_WITH_ALPHA);
 
@@ -298,7 +313,12 @@ void LLDrawPoolWLSky::renderSkyCloudsDeferred(const LLVector3& camPosLocal, F32 
     {
         LLSettingsSky::ptr_t psky = LLEnvironment::instance().getCurrentSky();
 
-        LLGLSPipelineBlendSkyBox pipeline(true, true);
+        LLGLSPipelineBlendSkyBox pipeline(true, !sEarlyZSkyActive);
+        std::optional<LLGLDepthTest> early_z_depth;
+        if (sEarlyZSkyActive)
+        {
+            early_z_depth.emplace(GL_TRUE, GL_FALSE, GL_EQUAL);
+        }
 
         cloudshader->bind();
 
@@ -355,7 +375,12 @@ void LLDrawPoolWLSky::renderHeavenlyBodies()
 {
     if (!gSky.mVOSkyp || use_hdri_sky()) return;
 
-    LLGLSPipelineBlendSkyBox gls_skybox(true, true); // SL-14113 we need moon to write to depth to clip stars behind
+    LLGLSPipelineBlendSkyBox gls_skybox(true, !sEarlyZSkyActive); // SL-14113 we need moon to write to depth to clip stars behind
+    std::optional<LLGLDepthTest> early_z_depth;
+    if (sEarlyZSkyActive)
+    {
+        early_z_depth.emplace(GL_TRUE, GL_FALSE, GL_EQUAL);
+    }
 
     LLVector3 const & origin = LLViewerCamera::getInstance()->getOrigin();
     gGL.pushMatrix();
@@ -485,11 +510,42 @@ void LLDrawPoolWLSky::renderDeferred(S32 pass)
 
     if (gPipeline.canUseWindLightShaders())
     {
-        renderSkyHazeDeferred(origin, camHeightLocal);
-        renderHeavenlyBodies();
-        if (!gCubeSnapshot)
+        struct ScopedEarlyZDepthRange
         {
-            renderStarsDeferred(origin);
+            bool active;
+            explicit ScopedEarlyZDepthRange(bool enable) : active(enable)
+            {
+                if (active)
+                {
+                    glDepthRange(1.0, 1.0);
+                }
+            }
+            ~ScopedEarlyZDepthRange()
+            {
+                if (active)
+                {
+                    glDepthRange(0.0, 1.0);
+                }
+            }
+        } depth_range_guard(sEarlyZSkyActive);
+
+        renderSkyHazeDeferred(origin, camHeightLocal);
+        if (sEarlyZSkyActive)
+        {
+            // Painter's order with depth writes disabled: stars first, then Sun/Moon (BT_ALPHA occludes stars behind discs), then clouds.
+            if (!gCubeSnapshot)
+            {
+                renderStarsDeferred(origin);
+            }
+            renderHeavenlyBodies();
+        }
+        else
+        {
+            renderHeavenlyBodies();
+            if (!gCubeSnapshot)
+            {
+                renderStarsDeferred(origin);
+            }
         }
 
         if (!gCubeSnapshot || gPipeline.mReflectionMapManager.isRadiancePass()) // don't draw clouds in irradiance maps to avoid popping

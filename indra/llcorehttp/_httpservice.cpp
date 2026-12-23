@@ -287,6 +287,7 @@ void HttpService::threadRun(LLCoreInt::HttpThread * thread)
 {
     set_thread_name("HttpService");
     LL_PROFILER_SET_THREAD_NAME("HttpService");
+    LLThread::applyBackgroundWorkerCpuSets();
 
     ELoopSpeed loop(REQUEST_SLEEP);
     while (! mExitRequested)

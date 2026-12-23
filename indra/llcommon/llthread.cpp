@@ -139,8 +139,139 @@ namespace
         // handle it, convert to std::exception
         return EXCEPTION_EXECUTE_HANDLER;
     }
+
+    using PFN_GetSystemCpuSetInformation = BOOL(WINAPI*)(PSYSTEM_CPU_SET_INFORMATION, ULONG, PULONG, HANDLE, ULONG);
+    using PFN_SetThreadSelectedCpuSets = BOOL(WINAPI*)(HANDLE, const ULONG*, ULONG);
+
+    PFN_SetThreadSelectedCpuSets sSetThreadSelectedCpuSets = nullptr;
+    std::vector<ULONG> sPrimaryCpuSetIds;
+    std::vector<ULONG> sBackgroundCpuSetIds;
+    std::atomic<bool> sCpuSetsInitialized{ false };
 #endif // LL_WINDOWS
 } // anonymous namespace
+
+void LLThread::initCpuSetTopology()
+{
+#if LL_WINDOWS
+    bool expected = false;
+    if (!sCpuSetsInitialized.compare_exchange_strong(expected, true))
+    {
+        return;
+    }
+    HMODULE hKernel = ::GetModuleHandleW(L"kernel32.dll");
+    if (!hKernel)
+    {
+        return;
+    }
+    auto pGetCpuSets = reinterpret_cast<PFN_GetSystemCpuSetInformation>(::GetProcAddress(hKernel, "GetSystemCpuSetInformation"));
+    auto pSetCpuSets = reinterpret_cast<PFN_SetThreadSelectedCpuSets>(::GetProcAddress(hKernel, "SetThreadSelectedCpuSets"));
+    if (!pGetCpuSets || !pSetCpuSets)
+    {
+        return;
+    }
+
+    ULONG required_bytes = 0;
+    pGetCpuSets(nullptr, 0, &required_bytes, ::GetCurrentProcess(), 0);
+    if (required_bytes == 0 || required_bytes > 1024 * 1024)
+    {
+        return;
+    }
+
+    std::vector<U8> buffer(required_bytes);
+    if (!pGetCpuSets(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buffer.data()), required_bytes, &required_bytes, ::GetCurrentProcess(), 0))
+    {
+        return;
+    }
+
+    struct CpuEntry
+    {
+        ULONG id;
+        BYTE llc_index;
+        BYTE efficiency_class;
+    };
+    std::vector<CpuEntry> entries;
+    BYTE max_efficiency = 0;
+    size_t offset = 0;
+    while (offset + sizeof(DWORD) * 2 <= required_bytes)
+    {
+        auto* info = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buffer.data() + offset);
+        if (info->Size == 0)
+        {
+            break;
+        }
+        if (info->Type == CpuSetInformation && !info->CpuSet.Parked)
+        {
+            entries.push_back({ info->CpuSet.Id, info->CpuSet.LastLevelCacheIndex, info->CpuSet.EfficiencyClass });
+            if (info->CpuSet.EfficiencyClass > max_efficiency)
+            {
+                max_efficiency = info->CpuSet.EfficiencyClass;
+            }
+        }
+        offset += info->Size;
+    }
+
+    if (entries.size() < 12)
+    {
+        return;
+    }
+
+    // Group highest-efficiency CPU sets by LastLevelCacheIndex (e.g. CCD0 vs CCD1 on multi-CCD Ryzen, or P-cores vs E-cores on Intel Hybrid)
+    std::map<BYTE, std::vector<ULONG>> llc_groups;
+    for (const auto& e : entries)
+    {
+        if (e.efficiency_class == max_efficiency)
+        {
+            llc_groups[e.llc_index].push_back(e.id);
+        }
+    }
+    if (llc_groups.empty())
+    {
+        return;
+    }
+
+    // Pick the primary high-efficiency LLC group (CCD0 / P-core cluster)
+    const std::vector<ULONG>& primary = llc_groups.begin()->second;
+    std::vector<ULONG> secondary;
+    for (const auto& e : entries)
+    {
+        if (e.efficiency_class != max_efficiency || e.llc_index != llc_groups.begin()->first)
+        {
+            secondary.push_back(e.id);
+        }
+    }
+
+    // Only partition when primary LLC has >= 8 logical CPUs and secondary has >= 4 logical CPUs
+    if (primary.size() >= 8 && secondary.size() >= 4)
+    {
+        sPrimaryCpuSetIds = primary;
+        sBackgroundCpuSetIds = secondary;
+        sSetThreadSelectedCpuSets = pSetCpuSets;
+        LL_INFOS("THREAD") << "Initialized Windows CPU Set topology: " << sPrimaryCpuSetIds.size()
+                           << " primary frame-critical logical CPUs, " << sBackgroundCpuSetIds.size()
+                           << " background worker logical CPUs." << LL_ENDL;
+    }
+#endif
+}
+
+void LLThread::applyFrameCriticalCpuSets()
+{
+#if LL_WINDOWS
+    if (sSetThreadSelectedCpuSets && !sPrimaryCpuSetIds.empty())
+    {
+        sSetThreadSelectedCpuSets(::GetCurrentThread(), sPrimaryCpuSetIds.data(), static_cast<ULONG>(sPrimaryCpuSetIds.size()));
+    }
+#endif
+}
+
+void LLThread::applyBackgroundWorkerCpuSets()
+{
+#if LL_WINDOWS
+    if (sSetThreadSelectedCpuSets && !sBackgroundCpuSetIds.empty())
+    {
+        sSetThreadSelectedCpuSets(::GetCurrentThread(), sBackgroundCpuSetIds.data(), static_cast<ULONG>(sBackgroundCpuSetIds.size()));
+    }
+#endif
+}
 
 LL_COMMON_API bool on_main_thread()
 {
@@ -166,6 +297,7 @@ void LLThread::threadRun()
 {
     set_thread_name(mName.c_str());
     LL_PROFILER_SET_THREAD_NAME( mName.c_str() );
+    applyBackgroundWorkerCpuSets();
 
     // this is the first point at which we're actually running in the new thread
     mID = currentID();

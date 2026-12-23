@@ -1736,6 +1736,11 @@ bool LLViewerFetchedTexture::createTexture(S32 usename/*= 0*/)
         return false;
     }
 
+    if (mGLTexturep.notNull() && mUrl.empty())
+    {
+        mGLTexturep->setCacheUUID(mID);
+    }
+
     bool res = mGLTexturep->createGLTexture(mRawDiscardLevel, mRawImage, usename, true, mBoostLevel);
 
     return res;

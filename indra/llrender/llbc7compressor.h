@@ -2,6 +2,9 @@
 #define LL_LLBC7COMPRESSOR_H
 
 #include "llgltypes.h"
+#include "lluuid.h"
+#include <string>
+#include <vector>
 
 #ifndef GL_COMPRESSED_RGBA_BPTC_UNORM
 #define GL_COMPRESSED_RGBA_BPTC_UNORM 0x8E8C
@@ -48,11 +51,52 @@ public:
 
     static void cleanupGL();
 
+    // Persistent Disk BC7/BC1 Cache (<cache>/bcn_cache/) with async PBO readback & LRU budget
+    struct CachedAlphaPickMeta
+    {
+        bool hasAlphaAnalysis = false;
+        bool isMask = false;
+        U16  pickMaskWidth = 0;
+        U16  pickMaskHeight = 0;
+        std::vector<U8> pickMask;
+    };
+
+    static void initDiskCache(const std::string& cache_parent_dir, bool enabled, U32 max_size_mb);
+    static void setDiskCacheEnabled(bool enabled, U32 max_size_mb);
+    static void purgeDiskCache();
+    static void pumpAsyncDiskCache();
+
+    static bool tryLoadCachedBCN(
+        const LLUUID& asset_id,
+        LLGLuint dst_tex_name,
+        S32 width,
+        S32 height,
+        bool want_mips,
+        S32& out_mip_levels,
+        LLGLenum& out_internal_format,
+        CachedAlphaPickMeta& out_meta);
+
+    static void enqueueAsyncCacheSave(
+        const LLUUID& asset_id,
+        LLGLuint src_tex_name,
+        S32 width,
+        S32 height,
+        S32 num_mips,
+        LLGLenum internal_format,
+        bool has_alpha_analysis,
+        bool is_mask,
+        U16 pick_mask_w,
+        U16 pick_mask_h,
+        const U8* pick_mask_data,
+        U32 pick_mask_bytes);
+
     // Lightweight diagnostic counters (lock-free atomics)
     static U64 getCompressCount();
     static U64 getCompressErrorCount();
     static U64 getDownscaleCount();
     static U64 getDownscaleErrorCount();
+    static U64 getCacheHitCount();
+    static U64 getCacheSaveCount();
     static U32 getLastGLError();
 };
 

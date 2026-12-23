@@ -889,6 +889,9 @@ int APIENTRY WINMAIN(HINSTANCE hInstance,
         }
     }
 
+    LLThread::initCpuSetTopology();
+    LLThread::applyFrameCriticalCpuSets();
+
     LLAppViewerWin32* viewer_app_ptr = new LLAppViewerWin32(ll_convert_wide_to_string(pCmdLine).c_str());
 
     gOldTerminateHandler = std::set_terminate(exceptionTerminateHandler);

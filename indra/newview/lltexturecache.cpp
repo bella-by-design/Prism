@@ -29,6 +29,7 @@
 #include "lltexturecache.h"
 
 #include "llapr.h"
+#include "llbc7compressor.h"
 #include "lldir.h"
 #include "llimage.h"
 #include "llimagej2c.h" // for version control
@@ -1009,6 +1010,13 @@ S64 LLTextureCache::initCache(ELLPath location, S64 max_size, bool texture_cache
 
     if (!mReadOnly)
     {
+        const bool bcn_enabled = gSavedSettings.getBOOL("PrismBCNCacheEnabled");
+        const U32 bcn_max_mb = gSavedSettings.getU32("PrismBCNCacheMaxSizeMB");
+        LLBC7Compressor::initDiskCache(mCacheParentDirName, bcn_enabled, bcn_max_mb);
+    }
+
+    if (!mReadOnly)
+    {
         if (mStartupPurgeThread.joinable())
         {
             mStartupPurgeThread.join();
@@ -1589,6 +1597,7 @@ void LLTextureCache::purgeAllTextures(bool purge_directories)
 {
     if (!mReadOnly)
     {
+        LLBC7Compressor::purgeDiskCache();
 // <FS:ND> Windows can be really slow deleting a huge texture cache.
 // In case of a full purge rename the directory and then purge this using a low priority background thread.
 #if LL_WINDOWS

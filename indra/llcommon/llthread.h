@@ -65,6 +65,10 @@ public:
     static LL_FORCE_INLINE id_t currentID(){return std::this_thread::get_id();}; // Return ID of current thread
     static void yield(); // Static because it can be called by the main thread, which doesn't have an LLThread data structure.
 
+    static void initCpuSetTopology();
+    static void applyFrameCriticalCpuSets();
+    static void applyBackgroundWorkerCpuSets();
+
 public:
     // PAUSE / RESUME functionality. See source code for important usage notes.
     // Called from MAIN THREAD.

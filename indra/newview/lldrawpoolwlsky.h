@@ -63,6 +63,7 @@ public:
 
     static void cleanupGL();
     static void restoreGL();
+    static bool sEarlyZSkyActive;
 private:
     void renderDome(const LLVector3& camPosLocal, F32 camHeightLocal, LLGLSLShader * shader) const;
 

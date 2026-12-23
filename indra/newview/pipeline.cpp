@@ -64,6 +64,8 @@
 #include "lldrawpoolbump.h"
 #include "lldrawpooltree.h"
 #include "lldrawpoolwater.h"
+#include "lldrawpoolwlsky.h"
+#include "llthread.h"
 #include "llface.h"
 #include "llfeaturemanager.h"
 #include "llfloatertelehub.h"
@@ -2690,7 +2692,12 @@ static inline bool shouldCullShadowGroup(const LLSpatialGroup* group)
     }
     if (sCurSunShadowCascade >= 2)
     {
-        const F32 min_r = (sCurSunShadowCascade == 2) ? 1.5f : 3.5f;
+        static LLCachedControl<bool> far_shadow_prune(gSavedSettings, "PrismFarCascadeShadowPrune", true);
+        F32 min_r = (sCurSunShadowCascade == 2) ? 1.5f : 3.5f;
+        if (far_shadow_prune && sCurShadowOrthoMinRadius > 0.f)
+        {
+            min_r = llmax(min_r, sCurShadowOrthoMinRadius * 1.5f);
+        }
         if (group->mRadius < min_r)
         {
             return true;
@@ -4186,6 +4193,7 @@ struct PostSortPool
         {
             workers[w] = std::thread([this, shard_id = w + 1]()
             {
+                LLThread::applyFrameCriticalCpuSets();
                 U64 my_epoch = 0;
                 for (;;)
                 {
@@ -4955,6 +4963,9 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             mHeroProbeManager.updateUniforms();
         }
 
+        static LLCachedControl<bool> early_z_sky(gSavedSettings, "PrismEarlyZSky", true);
+        const bool defer_sky_to_end = early_z_sky() && !LLPipeline::sImpostorRender;
+
         U32 cur_type = 0;
 
         gGL.setColorMask(true, true);
@@ -4977,17 +4988,38 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
             }
 
             pool_set_t::iterator iter2 = iter1;
-            if (hasRenderType(poolp->getType()) && poolp->getNumDeferredPasses() > 0)
+            if (!defer_sky_to_end || cur_type != LLDrawPool::POOL_WL_SKY)
             {
-                LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
-
-                gGLLastMatrix = nullptr;
-                gGL.loadMatrix(gGLModelView);
-
-                for( S32 i = 0; i < poolp->getNumDeferredPasses(); i++ )
+                if (hasRenderType(poolp->getType()) && poolp->getNumDeferredPasses() > 0)
                 {
-                    LLVertexBuffer::unbind();
-                    poolp->beginDeferredPass(i);
+                    LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
+
+                    gGLLastMatrix = nullptr;
+                    gGL.loadMatrix(gGLModelView);
+
+                    for( S32 i = 0; i < poolp->getNumDeferredPasses(); i++ )
+                    {
+                        LLVertexBuffer::unbind();
+                        poolp->beginDeferredPass(i);
+                        for (iter2 = iter1; iter2 != mPools.end(); iter2++)
+                        {
+                            LLDrawPool *p = *iter2;
+                            if (p->getType() != cur_type)
+                            {
+                                break;
+                            }
+
+                            if ( !p->getSkipRenderFlag() ) { p->renderDeferred(i); }
+                        }
+                        poolp->endDeferredPass(i);
+                        LLVertexBuffer::unbind();
+
+                        LLGLState::checkStates();
+                    }
+                }
+                else
+                {
+                    // Skip all pools of this type
                     for (iter2 = iter1; iter2 != mPools.end(); iter2++)
                     {
                         LLDrawPool *p = *iter2;
@@ -4995,28 +5027,43 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
                         {
                             break;
                         }
-
-                        if ( !p->getSkipRenderFlag() ) { p->renderDeferred(i); }
                     }
-                    poolp->endDeferredPass(i);
-                    LLVertexBuffer::unbind();
-
-                    LLGLState::checkStates();
                 }
             }
             else
             {
-                // Skip all pools of this type
                 for (iter2 = iter1; iter2 != mPools.end(); iter2++)
                 {
-                    LLDrawPool *p = *iter2;
-                    if (p->getType() != cur_type)
+                    if ((*iter2)->getType() != cur_type)
                     {
                         break;
                     }
                 }
             }
             iter1 = iter2;
+            stop_glerror();
+        }
+
+        if (defer_sky_to_end && mWLSkyPool && hasRenderType(LLDrawPool::POOL_WL_SKY) && !mWLSkyPool->getSkipRenderFlag())
+        {
+            LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render - EarlyZ sky");
+            struct ScopedEarlyZSkyFlag
+            {
+                ScopedEarlyZSkyFlag()  { LLDrawPoolWLSky::sEarlyZSkyActive = true; }
+                ~ScopedEarlyZSkyFlag() { LLDrawPoolWLSky::sEarlyZSkyActive = false; }
+            } sky_flag_guard;
+
+            gGLLastMatrix = nullptr;
+            gGL.loadMatrix(gGLModelView);
+            for (S32 i = 0; i < mWLSkyPool->getNumDeferredPasses(); ++i)
+            {
+                LLVertexBuffer::unbind();
+                mWLSkyPool->beginDeferredPass(i);
+                mWLSkyPool->renderDeferred(i);
+                mWLSkyPool->endDeferredPass(i);
+                LLVertexBuffer::unbind();
+                LLGLState::checkStates();
+            }
             stop_glerror();
         }
 
@@ -12327,6 +12374,24 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     {
         bool rigged = j == 1;
         if (rigged && sCurSunShadowCascade >= 3)
+        {
+            continue;
+        }
+        bool has_any_shadow_batches = (beginRenderMap(LLRenderPass::PASS_GLTF_PBR + (rigged ? 1u : 0u)) !=
+                                       endRenderMap(LLRenderPass::PASS_GLTF_PBR + (rigged ? 1u : 0u)));
+        if (!has_any_shadow_batches)
+        {
+            const U32 rig_off = rigged ? 1u : 0u;
+            for (U32 pass_t : types)
+            {
+                if (beginRenderMap(pass_t + rig_off) != endRenderMap(pass_t + rig_off))
+                {
+                    has_any_shadow_batches = true;
+                    break;
+                }
+            }
+        }
+        if (!has_any_shadow_batches)
         {
             continue;
         }

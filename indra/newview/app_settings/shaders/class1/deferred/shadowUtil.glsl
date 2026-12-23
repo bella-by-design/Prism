@@ -74,7 +74,15 @@ float pcfShadow(sampler2DShadow shadowMap, vec3 norm, vec4 stc, float bias_mul, 
 float pcfSpotShadow(sampler2DShadow shadowMap, vec4 stc, float bias_scale, vec2 pos_screen)
 {
 #if defined(SPOT_SHADOW)
+    if (stc.w <= 0.0)
+    {
+        return 1.0;
+    }
     stc.xyz /= stc.w;
+    if (stc.x < 0.0 || stc.x > 1.0 || stc.y < 0.0 || stc.y > 1.0 || stc.z < 0.0 || stc.z > 1.0)
+    {
+        return 1.0;
+    }
     stc.z += spot_shadow_bias * bias_scale;
     stc.x = floor(proj_shadow_res.x * stc.x + fract(pos_screen.y*0.666666666)) / proj_shadow_res.x; // snap
 
@@ -218,11 +226,19 @@ float sampleSpotShadow(vec3 pos, vec3 norm, int index, vec2 pos_screen)
             if (index == 0)
             {
                 lpos = shadow_matrix[4]*spos;
+                if (lpos.w <= 0.0)
+                {
+                    return 1.0;
+                }
                 shadow += pcfSpotShadow(shadowMap4, lpos, 0.8, spos.xy)*w;
             }
             else
             {
                 lpos = shadow_matrix[5]*spos;
+                if (lpos.w <= 0.0)
+                {
+                    return 1.0;
+                }
                 shadow += pcfSpotShadow(shadowMap5, lpos, 0.8, spos.xy)*w;
             }
             weight += w;

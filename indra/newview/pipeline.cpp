@@ -11081,14 +11081,16 @@ void LLPipeline::bindDeferredShader(LLGLSLShader& shader, LLRenderTarget* light_
     stop_glerror();
 
     F32 mat[16*6];
+    const bool spot0_active = mShadowSpotLight[0].notNull();
+    const bool spot1_active = mShadowSpotLight[1].notNull();
     for (U32 i = 0; i < 16; i++)
     {
         mat[i] = glm::value_ptr(mSunShadowMatrix[0])[i];
         mat[i+16] = glm::value_ptr(mSunShadowMatrix[1])[i];
         mat[i+32] = glm::value_ptr(mSunShadowMatrix[2])[i];
         mat[i+48] = glm::value_ptr(mSunShadowMatrix[3])[i];
-        mat[i+64] = glm::value_ptr(mSunShadowMatrix[4])[i];
-        mat[i+80] = glm::value_ptr(mSunShadowMatrix[5])[i];
+        mat[i+64] = spot0_active ? glm::value_ptr(mSunShadowMatrix[4])[i] : 0.f;
+        mat[i+80] = spot1_active ? glm::value_ptr(mSunShadowMatrix[5])[i] : 0.f;
     }
 
     shader.uniformMatrix4fv(LLShaderMgr::DEFERRED_SHADOW_MATRIX, 6, false, mat);

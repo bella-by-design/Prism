@@ -29,6 +29,18 @@
 #include "_httpoperation.h"
 #include "_mutex.h"
 
+#include <chrono>
+#if LL_WINDOWS
+#include "llwin32headers.h"
+#include <winsock2.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 
 using namespace LLCoreInt;
 
@@ -42,12 +54,67 @@ HttpRequestQueue::HttpRequestQueue()
     : RefCounted(true),
       mQueueStopped(false)
 {
+#if LL_WINDOWS
+    SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s != INVALID_SOCKET)
+    {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        int addr_len = sizeof(addr);
+        u_long nonblock = 1;
+        if (::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            ::getsockname(s, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0 &&
+            ::ioctlsocket(s, FIONBIO, &nonblock) == 0)
+        {
+            mWakeSocket = static_cast<uintptr_t>(s);
+            mWakePort = addr.sin_port;
+        }
+        else
+        {
+            ::closesocket(s);
+        }
+    }
+#else
+    int s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s >= 0)
+    {
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        socklen_t addr_len = sizeof(addr);
+        int flags = ::fcntl(s, F_GETFL, 0);
+        if (flags >= 0 &&
+            ::fcntl(s, F_SETFL, flags | O_NONBLOCK) == 0 &&
+            ::bind(s, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0 &&
+            ::getsockname(s, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0)
+        {
+            mWakeSocket = static_cast<uintptr_t>(s);
+            mWakePort = addr.sin_port;
+        }
+        else
+        {
+            ::close(s);
+        }
+    }
+#endif
 }
 
 
 HttpRequestQueue::~HttpRequestQueue()
 {
     mQueue.clear();
+    if (mWakeSocket != ~uintptr_t(0))
+    {
+#if LL_WINDOWS
+        ::closesocket(static_cast<SOCKET>(mWakeSocket));
+#else
+        ::close(static_cast<int>(mWakeSocket));
+#endif
+        mWakeSocket = ~uintptr_t(0);
+    }
 }
 
 
@@ -81,10 +148,12 @@ HttpStatus HttpRequestQueue::addOp(const HttpRequestQueue::opPtr_t &op)
         }
         wake = mQueue.empty();
         mQueue.push_back(op);
+        mHasItems.store(true, std::memory_order_seq_cst);
     }
     if (wake)
     {
         mQueueCV.notify_all();
+        notifyWakeSocket();
     }
     return HttpStatus();
 }
@@ -99,6 +168,7 @@ HttpRequestQueue::opPtr_t HttpRequestQueue::fetchOp(bool wait)
 
         while (mQueue.empty())
         {
+            mHasItems.store(false, std::memory_order_release);
             if (! wait || mQueueStopped)
                 return HttpOperation::ptr_t();
             mQueueCV.wait(lock);
@@ -106,6 +176,7 @@ HttpRequestQueue::opPtr_t HttpRequestQueue::fetchOp(bool wait)
 
         result = mQueue.front();
         mQueue.erase(mQueue.begin());
+        mHasItems.store(!mQueue.empty(), std::memory_order_release);
     }
 
     // Caller also acquires the reference count
@@ -118,17 +189,24 @@ void HttpRequestQueue::fetchAll(bool wait, OpContainer & ops)
     // Not valid putting something back on the queue...
     llassert_always(ops.empty());
 
+    if (!wait && !mHasItems.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     {
         HttpScopedLock lock(mQueueMutex);
 
         while (mQueue.empty())
         {
+            mHasItems.store(false, std::memory_order_release);
             if (! wait || mQueueStopped)
                 return;
             mQueueCV.wait(lock);
         }
 
         mQueue.swap(ops);
+        mHasItems.store(false, std::memory_order_release);
     }
 
     // Caller also acquires the reference counts on each op.
@@ -139,6 +217,7 @@ void HttpRequestQueue::fetchAll(bool wait, OpContainer & ops)
 void HttpRequestQueue::wakeAll()
 {
     mQueueCV.notify_all();
+    notifyWakeSocket();
 }
 
 
@@ -150,12 +229,63 @@ bool HttpRequestQueue::stopQueue()
         if (!mQueueStopped)
         {
             mQueueStopped = true;
+            mStopFlag.store(true, std::memory_order_seq_cst);
             wakeAll();
             return true;
         }
         wakeAll();
         return false;
     }
+}
+
+void HttpRequestQueue::notifyWakeSocket()
+{
+    if (!mSelectWaiting.exchange(false, std::memory_order_seq_cst))
+    {
+        return;
+    }
+    if (mWakeSocket == ~uintptr_t(0) || mWakePort == 0)
+    {
+        return;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = mWakePort;
+    const char byte = 1;
+#if LL_WINDOWS
+    ::sendto(static_cast<SOCKET>(mWakeSocket), &byte, 1, 0, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+#else
+    ::sendto(static_cast<int>(mWakeSocket), &byte, 1, 0, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+#endif
+}
+
+void HttpRequestQueue::drainWakeSocket()
+{
+    if (mWakeSocket == ~uintptr_t(0))
+    {
+        return;
+    }
+    char buf[64];
+#if LL_WINDOWS
+    while (::recv(static_cast<SOCKET>(mWakeSocket), buf, sizeof(buf), 0) > 0) {}
+#else
+    while (::recv(static_cast<int>(mWakeSocket), buf, sizeof(buf), 0) > 0) {}
+#endif
+}
+
+void HttpRequestQueue::waitForRequestMs(long wait_ms)
+{
+    if (wait_ms <= 0 || mHasItems.load(std::memory_order_acquire) || mStopFlag.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    HttpScopedLock lock(mQueueMutex);
+    if (!mQueue.empty() || mQueueStopped)
+    {
+        return;
+    }
+    mQueueCV.wait_for(lock, std::chrono::milliseconds(wait_ms));
 }
 
 

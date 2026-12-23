@@ -78,14 +78,13 @@ void LLBBox::addBBoxAgent(const LLBBox& b)
     vertex[6].setVec( b.mMaxLocal.mV[VX], b.mMaxLocal.mV[VY], b.mMinLocal.mV[VZ] );
     vertex[7].setVec( b.mMaxLocal.mV[VX], b.mMaxLocal.mV[VY], b.mMaxLocal.mV[VZ] );
 
-    LLMatrix4 m( b.mRotation );
-    m.translate( b.mPosAgent );
-    m.translate( -mPosAgent );
-    m.rotate( ~mRotation );
+    const LLQuaternion inv_rot = ~mRotation;
+    const LLQuaternion rel_rot = b.mRotation * inv_rot;
+    const LLVector3 rel_pos = (b.mPosAgent - mPosAgent) * inv_rot;
 
-    for( S32 i=0; i<8; i++ )
+    for (S32 i = 0; i < 8; ++i)
     {
-        addPointLocal( vertex[i] * m );
+        addPointLocal((vertex[i] * rel_rot) + rel_pos);
     }
 }
 
@@ -115,29 +114,22 @@ void LLBBox::expand( F32 delta )
 
 LLVector3 LLBBox::localToAgent(const LLVector3& v) const
 {
-    LLMatrix4 m( mRotation );
-    m.translate( mPosAgent );
-    return v * m;
+    return (v * mRotation) + mPosAgent;
 }
 
 LLVector3 LLBBox::agentToLocal(const LLVector3& v) const
 {
-    LLMatrix4 m;
-    m.translate( -mPosAgent );
-    m.rotate( ~mRotation );  // inverse rotation
-    return v * m;
+    return (v - mPosAgent) * (~mRotation);
 }
 
 LLVector3 LLBBox::localToAgentBasis(const LLVector3& v) const
 {
-    LLMatrix4 m( mRotation );
-    return v * m;
+    return v * mRotation;
 }
 
 LLVector3 LLBBox::agentToLocalBasis(const LLVector3& v) const
 {
-    LLMatrix4 m( ~mRotation );  // inverse rotation
-    return v * m;
+    return v * (~mRotation);
 }
 
 bool LLBBox::containsPointLocal(const LLVector3& p) const

@@ -295,20 +295,32 @@ void HttpService::threadRun(LLCoreInt::HttpThread * thread)
         try
         {
             loop = processRequestQueue(loop);
-            const ELoopSpeed req_loop = loop;
 
             // Process ready queue issuing new requests as needed
-            const ELoopSpeed ready_loop = mPolicy->processReadyQueue();
+            long policy_wait_ms = 25;
+            const ELoopSpeed ready_loop = mPolicy->processReadyQueue(&policy_wait_ms);
             loop = (std::min)(loop, ready_loop);
 
             // Give libcurl some cycles
-            ELoopSpeed new_loop = mTransport->processTransport();
+            bool completed_any = false;
+            ELoopSpeed new_loop = mTransport->processTransport(&completed_any);
             loop = (std::min)(loop, new_loop);
 
-            // Determine whether to spin, sleep briefly or sleep for next request
-            if (REQUEST_SLEEP != loop)
+            // If a transfer just completed, immediately loop once to promote any queued ready work into the freed slot.
+            if (completed_any)
             {
-                ms_sleep(HTTP_SERVICE_LOOP_SLEEP_NORMAL_MS);
+                const ELoopSpeed promote_loop = mPolicy->processReadyQueue(&policy_wait_ms);
+                loop = (std::min)(loop, promote_loop);
+                if (promote_loop == NORMAL)
+                {
+                    mTransport->processTransport(nullptr);
+                }
+            }
+
+            // Wait on active transport sockets + request wakeup socket instead of 1,000 Hz ms_sleep(1) spin
+            if (REQUEST_SLEEP != loop && !mExitRequested)
+            {
+                mTransport->waitForTransport(mRequestQueue, policy_wait_ms);
             }
         }
         catch (const LLContinueError&)
@@ -343,32 +355,28 @@ HttpService::ELoopSpeed HttpService::processRequestQueue(ELoopSpeed loop)
     const bool wait_for_req(REQUEST_SLEEP == loop);
 
     mRequestQueue->fetchAll(wait_for_req, ops);
-    while (! ops.empty())
+    if (!ops.empty())
     {
-        HttpOperation::ptr_t op(ops.front());
-        ops.erase(ops.begin());
-
-        // Process operation
-        if (! mExitRequested)
+        long tracing(HTTP_TRACE_OFF);
+        mPolicy->getGlobalOptions().get(HttpRequest::PO_TRACE, &tracing);
+        for (HttpOperation::ptr_t& op : ops)
         {
-            // Setup for subsequent tracing
-            long tracing(HTTP_TRACE_OFF);
-            mPolicy->getGlobalOptions().get(HttpRequest::PO_TRACE, &tracing);
-            op->mTracing = (std::max)(op->mTracing, int(tracing));
-
-            if (op->mTracing > HTTP_TRACE_OFF)
+            if (!mExitRequested)
             {
-                LL_INFOS(LOG_CORE) << "TRACE, FromRequestQueue, Handle:  "
-                                   << op->getHandle()
-                                   << LL_ENDL;
+                op->mTracing = (std::max)(op->mTracing, int(tracing));
+
+                if (op->mTracing > HTTP_TRACE_OFF)
+                {
+                    LL_INFOS(LOG_CORE) << "TRACE, FromRequestQueue, Handle:  "
+                                       << op->getHandle()
+                                       << LL_ENDL;
+                }
+
+                op->stageFromRequest(this);
             }
-
-            // Stage
-            op->stageFromRequest(this);
+            op.reset();
         }
-
-        // Done with operation
-        op.reset();
+        ops.clear();
     }
 
     // Queue emptied, allow polling loop to sleep

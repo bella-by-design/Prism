@@ -28,6 +28,8 @@
 #define _LLCORE_HTTP_REPLY_QUEUE_H_
 
 
+#include <atomic>
+
 #include "_refcounted.h"
 #include "_mutex.h"
 
@@ -99,6 +101,7 @@ protected:
 
     OpContainer                         mQueue;
     LLCoreInt::HttpMutex                mQueueMutex;
+    std::atomic<bool>                   mHasItems{ false };
 
 }; // end class HttpReplyQueue
 

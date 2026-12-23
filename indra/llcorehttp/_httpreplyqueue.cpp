@@ -55,22 +55,32 @@ void HttpReplyQueue::addOp(const HttpReplyQueue::opPtr_t &op)
         HttpScopedLock lock(mQueueMutex);
 
         mQueue.push_back(op);
+        mHasItems.store(true, std::memory_order_release);
     }
 }
 
 
 HttpReplyQueue::opPtr_t HttpReplyQueue::fetchOp()
 {
+    if (!mHasItems.load(std::memory_order_acquire))
+    {
+        return opPtr_t();
+    }
+
     HttpOperation::ptr_t result;
 
     {
         HttpScopedLock lock(mQueueMutex);
 
         if (mQueue.empty())
+        {
+            mHasItems.store(false, std::memory_order_release);
             return opPtr_t();
+        }
 
         result = mQueue.front();
         mQueue.erase(mQueue.begin());
+        mHasItems.store(!mQueue.empty(), std::memory_order_release);
     }
 
     // Caller also acquires the reference count
@@ -83,6 +93,11 @@ void HttpReplyQueue::fetchAll(OpContainer & ops)
     // Not valid putting something back on the queue...
     llassert_always(ops.empty());
 
+    if (!mHasItems.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
     {
         HttpScopedLock lock(mQueueMutex);
 
@@ -90,6 +105,7 @@ void HttpReplyQueue::fetchAll(OpContainer & ops)
         {
             mQueue.swap(ops);
         }
+        mHasItems.store(false, std::memory_order_release);
     }
 }
 

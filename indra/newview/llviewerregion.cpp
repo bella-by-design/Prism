@@ -109,7 +109,7 @@ const U32 DEFAULT_MAX_REGION_WIDE_PRIM_COUNT = 15000;
 bool LLViewerRegion::sVOCacheCullingEnabled = false;
 S32  LLViewerRegion::sLastCameraUpdated = 0;
 S32  LLViewerRegion::sNewObjectCreationThrottle = -1;
-LLViewerRegion::vocache_entry_map_t LLViewerRegion::sRegionCacheCleanup;
+std::vector<LLPointer<LLVOCacheEntry>> LLViewerRegion::sRegionCacheCleanup;
 
 typedef std::unordered_map<std::string, std::string, ll::string_hash, std::equal_to<>> CapabilityMap;
 
@@ -885,10 +885,13 @@ void LLViewerRegion::saveObjectCache()
     }
     else
     {
-        // Map of LLVOCacheEntry takes time to release, store map for cleanup on idle
-        sRegionCacheCleanup.insert(mImpl->mCacheMap.begin(), mImpl->mCacheMap.end());
+        // Map of LLVOCacheEntry takes time to release, move pointers to flat cleanup vector for O(1) idle draining
+        sRegionCacheCleanup.reserve(sRegionCacheCleanup.size() + mImpl->mCacheMap.size());
+        for (auto& kv : mImpl->mCacheMap)
+        {
+            sRegionCacheCleanup.push_back(std::move(kv.second));
+        }
         mImpl->mCacheMap.clear();
-        // TODO - probably need to do the same for overrides cache
     }
 }
 
@@ -1770,10 +1773,19 @@ void LLViewerRegion::idleUpdate(F32 max_update_time)
 // static
 void LLViewerRegion::idleCleanup(F32 max_update_time)
 {
-    LLTimer update_timer;
-    while (!sRegionCacheCleanup.empty() && (max_update_time - update_timer.getElapsedTimeF32() > 0))
+    if (sRegionCacheCleanup.empty())
     {
-        sRegionCacheCleanup.erase(sRegionCacheCleanup.begin());
+        return;
+    }
+    LLTimer update_timer;
+    while (!sRegionCacheCleanup.empty() && (max_update_time - update_timer.getElapsedTimeF32() > 0.f))
+    {
+        const size_t batch = llmin(sRegionCacheCleanup.size(), static_cast<size_t>(64));
+        sRegionCacheCleanup.resize(sRegionCacheCleanup.size() - batch);
+    }
+    if (sRegionCacheCleanup.empty() && sRegionCacheCleanup.capacity() > 4096)
+    {
+        sRegionCacheCleanup.shrink_to_fit();
     }
 }
 

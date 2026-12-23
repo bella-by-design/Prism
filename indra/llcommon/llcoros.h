@@ -238,6 +238,7 @@ public:
 
     /// set string coroutine status for diagnostic purposes
     static void setStatus(const std::string& status);
+    static void setStatus(std::string&& status);
     static std::string getStatus();
 
     /// RAII control of status
@@ -245,14 +246,21 @@ public:
     {
     public:
         TempStatus(const std::string& status):
-            mOldStatus(getStatus())
+            mOldStatus(swapStatus(status))
         {
-            setStatus(status);
+        }
+        TempStatus(std::string&& status):
+            mOldStatus(swapStatus(std::move(status)))
+        {
+        }
+        TempStatus(const char* status):
+            mOldStatus(swapStatus(std::string(status)))
+        {
         }
         TempStatus(const TempStatus&) = delete;
         ~TempStatus()
         {
-            setStatus(mOldStatus);
+            setStatus(std::move(mOldStatus));
         }
 
     private:
@@ -323,10 +331,11 @@ public:
     using local_ptr = boost::fibers::fiber_specific_ptr<T>;
 
 private:
+    static std::string swapStatus(std::string status);
     std::string generateDistinctName(const std::string& prefix) const;
     void toplevel(std::string name, callable_t callable);
     struct CoroData;
-    static CoroData& get_CoroData(const std::string& caller);
+    static CoroData& get_CoroData();
     void saveException(const std::string& name, std::exception_ptr exc);
 
     struct ExceptionData

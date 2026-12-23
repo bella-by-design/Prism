@@ -87,7 +87,7 @@ public:
     ///                 should be called again.
     ///
     /// Threading:  called by worker thread
-    HttpService::ELoopSpeed processReadyQueue();
+    HttpService::ELoopSpeed processReadyQueue(long* out_max_wait_ms = nullptr);
 
     /// Add request to a ready queue.  Caller is expected to have
     /// provided us with a reference count to hold the request.  (No

@@ -45,9 +45,39 @@ void LLMsgVarData::addData(const void *data, S32 size, EMsgVariableType type, S3
     }
     if(size)
     {
-        delete[] mData; // Delete it if it already exists
+        deleteData(); // Delete it if it already exists
         mData = new U8[size];
+        mOwnsData = true;
         htolememcpy(mData, data, mType, size);
+    }
+}
+
+void LLMsgVarData::addDataArena(U8 *arena_dst, const void *data, S32 size, EMsgVariableType type, S32 data_size)
+{
+    mSize = size;
+    mDataSize = data_size;
+    if ((type != MVT_VARIABLE) && (type != MVT_FIXED)
+        && (mType != MVT_VARIABLE) && (mType != MVT_FIXED))
+    {
+        if (mType != type)
+        {
+            LL_WARNS() << "Type mismatch in LLMsgVarData::addDataArena for " << mName
+                    << LL_ENDL;
+        }
+    }
+    deleteData();
+    if (size && arena_dst)
+    {
+        mData = arena_dst;
+        mOwnsData = false;
+        if (data)
+        {
+            htolememcpy(mData, data, mType, size);
+        }
+        else
+        {
+            memset(mData, 0, size);
+        }
     }
 }
 

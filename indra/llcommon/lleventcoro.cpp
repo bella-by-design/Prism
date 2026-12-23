@@ -144,9 +144,9 @@ void llcoro::suspendUntilNextFrame()
 
     // Listen for the next event on the "mainloop" event pump.
     // Once per frame we get mainloop.post(newFrame);
-    LLEventPumpOrPumpName mainloop_pump("mainloop");
+    static LLEventPump& sMainloopPump(LLEventPumps::instance().obtain("mainloop"));
     // Wait for the next event (the event data is ignored).
-    suspendUntilEventOn(mainloop_pump);
+    suspendUntilEventOn(sMainloopPump);
 }
 
 namespace
@@ -180,7 +180,7 @@ postAndSuspendSetup(const std::string& callerName,
     // notice the pending LLApp status first.
     LLBoundListener stopper(
         LLEventPumps::instance().obtain("LLApp").listen(
-            listenerName,
+            LLEventPump::ANONYMOUS,
             [&promise, listenerName](const LLSD& status)
             {
                 // anything except "running" should wake up the waiting
@@ -209,7 +209,7 @@ postAndSuspendSetup(const std::string& callerName,
             }));
     LLBoundListener connection(
         replyPump.listen(
-            listenerName,
+            LLEventPump::ANONYMOUS,
             [&promise, consuming, listenerName](const LLSD& result)
             {
                 try

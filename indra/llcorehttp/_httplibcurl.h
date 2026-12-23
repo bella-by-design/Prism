@@ -75,7 +75,13 @@ public:
     ///                 willing to wait for next service call.
     ///
     /// Threading:  called by worker thread.
-    HttpService::ELoopSpeed processTransport();
+    HttpService::ELoopSpeed processTransport(bool* out_completed_any = nullptr);
+
+    /// Block until any active libcurl socket is ready, a new request arrives
+    /// on @req_queue, or @max_wait_ms elapses.
+    ///
+    /// Threading:  called by worker thread.
+    void waitForTransport(HttpRequestQueue* req_queue, long max_wait_ms);
 
     /// Add request to the active list.  Caller is expected to have
     /// provided us with a reference count on the op to hold the

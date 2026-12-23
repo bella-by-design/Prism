@@ -52,11 +52,16 @@ public:
 
     void deleteData()
     {
-        delete[] mData;
+        if (mOwnsData)
+        {
+            delete[] mData;
+        }
         mData = NULL;
+        mOwnsData = true;
     }
 
     void addData(const void *indata, S32 size, EMsgVariableType type, S32 data_size = -1);
+    void addDataArena(U8 *arena_dst, const void *indata, S32 size, EMsgVariableType type, S32 data_size = -1);
 
     char *getName() const   { return mName; }
     S32 getSize() const     { return mSize; }
@@ -72,6 +77,7 @@ protected:
 
     U8                  *mData;
     EMsgVariableType    mType;
+    bool                mOwnsData{ true };
 };
 
 class LLMsgBlkData
@@ -101,6 +107,12 @@ public:
     {
         LLMsgVarData* temp = &mMemberVarData[name]; // creates a new entry if one doesn't exist
         temp->addData(data, size, type, data_size);
+    }
+
+    void addDataArena(char *name, U8 *arena_dst, const void *data, S32 size, EMsgVariableType type, S32 data_size = -1)
+    {
+        LLMsgVarData* temp = &mMemberVarData[name];
+        temp->addDataArena(arena_dst, data, size, type, data_size);
     }
 
     S32                                 mBlockNumber;

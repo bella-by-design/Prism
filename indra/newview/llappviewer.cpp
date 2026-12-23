@@ -1750,8 +1750,8 @@ namespace
 
     void pumpEventsAndCoroutines(LLAppViewer& app)
     {
-        LLEventPump& mainloop(LLEventPumps::instance().obtain("mainloop"));
-        LLSD newFrame;
+        static LLEventPump& mainloop(LLEventPumps::instance().obtain("mainloop"));
+        static const LLSD newFrame;
 
         LLPerfStats::RecordSceneTime T(LLPerfStats::StatType_t::RENDER_IDLE); // ensure we have the entire top scope of frame covered (input event and coro)
         LL_PROFILE_ZONE_NAMED_CATEGORY_APP("df processMiscNativeEvents");

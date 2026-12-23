@@ -64,7 +64,7 @@
 // static
 bool LLCoros::on_main_coro()
 {
-    if (!LLCoros::instanceExists() || LLCoros::getName().empty())
+    if (!LLCoros::instanceExists() || get_CoroData().mName.empty())
     {
         return true;
     }
@@ -79,7 +79,7 @@ bool LLCoros::on_main_thread_main_coro()
 }
 
 // static
-LLCoros::CoroData& LLCoros::get_CoroData(const std::string& caller)
+LLCoros::CoroData& LLCoros::get_CoroData()
 {
     CoroData* current{ nullptr };
     // be careful about attempted accesses in the final throes of app shutdown
@@ -111,7 +111,7 @@ LLCoros::coro::id LLCoros::get_self()
 //static
 void LLCoros::set_consuming(bool consuming)
 {
-    CoroData& data(get_CoroData("set_consuming()"));
+    CoroData& data(get_CoroData());
     // DO NOT call this on the main() coroutine.
     llassert_always(! data.mName.empty());
     data.mConsuming = consuming;
@@ -120,19 +120,34 @@ void LLCoros::set_consuming(bool consuming)
 //static
 bool LLCoros::get_consuming()
 {
-    return get_CoroData("get_consuming()").mConsuming;
+    return get_CoroData().mConsuming;
 }
 
 // static
 void LLCoros::setStatus(const std::string& status)
 {
-    get_CoroData("setStatus()").mStatus = status;
+    get_CoroData().mStatus = status;
+}
+
+// static
+void LLCoros::setStatus(std::string&& status)
+{
+    get_CoroData().mStatus = std::move(status);
+}
+
+// static
+std::string LLCoros::swapStatus(std::string status)
+{
+    std::string& cur = get_CoroData().mStatus;
+    std::string old = std::move(cur);
+    cur = std::move(status);
+    return old;
 }
 
 // static
 std::string LLCoros::getStatus()
 {
-    return get_CoroData("getStatus()").mStatus;
+    return get_CoroData().mStatus;
 }
 
 LLCoros::LLCoros():
@@ -151,31 +166,100 @@ LLCoros::~LLCoros()
 {
 }
 
+namespace
+{
+    class PooledProtectedFixedsizeStack
+    {
+    public:
+        using traits_type = boost::fibers::protected_fixedsize_stack::traits_type;
+
+        explicit PooledProtectedFixedsizeStack(std::size_t size) noexcept
+            : mSize(size)
+        {}
+
+        boost::context::stack_context allocate()
+        {
+            {
+                std::lock_guard<std::mutex> lk(sPoolMutex());
+                auto& pool = sPool();
+                for (auto it = pool.rbegin(); it != pool.rend(); ++it)
+                {
+                    if (it->size >= mSize && it->size <= mSize * 2)
+                    {
+                        boost::context::stack_context sctx = *it;
+                        pool.erase(std::next(it).base());
+                        return sctx;
+                    }
+                }
+            }
+            boost::fibers::protected_fixedsize_stack inner(mSize);
+            return inner.allocate();
+        }
+
+        void deallocate(boost::context::stack_context& sctx) noexcept
+        {
+            {
+                std::lock_guard<std::mutex> lk(sPoolMutex());
+                auto& pool = sPool();
+                if (!sDraining().load(std::memory_order_relaxed) && pool.size() < MAX_POOLED_STACKS)
+                {
+                    pool.push_back(sctx);
+                    return;
+                }
+            }
+            boost::fibers::protected_fixedsize_stack inner(sctx.size);
+            inner.deallocate(sctx);
+        }
+
+        static void drainPool() noexcept
+        {
+            sDraining().store(true, std::memory_order_relaxed);
+            std::vector<boost::context::stack_context> local;
+            {
+                std::lock_guard<std::mutex> lk(sPoolMutex());
+                local.swap(sPool());
+            }
+            for (auto& sctx : local)
+            {
+                boost::fibers::protected_fixedsize_stack inner(sctx.size);
+                inner.deallocate(sctx);
+            }
+        }
+
+    private:
+        static constexpr std::size_t MAX_POOLED_STACKS = 32;
+        std::size_t mSize;
+
+        static std::mutex& sPoolMutex()
+        {
+            static std::mutex mtx;
+            return mtx;
+        }
+        static std::vector<boost::context::stack_context>& sPool()
+        {
+            static std::vector<boost::context::stack_context> pool;
+            return pool;
+        }
+        static std::atomic<bool>& sDraining()
+        {
+            static std::atomic<bool> draining{ false };
+            return draining;
+        }
+    };
+}
+
 void LLCoros::cleanupSingleton()
 {
     // Some of the coroutines (like voice) will depend onto
     // origin singletons, so clean coros before deleting those
 
     printActiveCoroutines("at entry to ~LLCoros()");
-    // Other LLApp status-change listeners do things like close
-    // work queues and inject the Stop exception into pending
-    // promises, to force coroutines waiting on those things to
-    // notice and terminate. The only problem is that by the time
-    // LLApp sets "quitting" status, the main loop has stopped
-    // pumping the fiber scheduler with yield() calls. A waiting
-    // coroutine still might not wake up until after resources on
-    // which it depends have been freed. Pump it a few times
-    // ourselves. Of course, stop pumping as soon as the last of
-    // the coroutines has terminated.
     for (size_t count = 0; count < 10 && CoroData::instanceCount() > 0; ++count)
     {
-        // don't use llcoro::suspend() because that module depends
-        // on this one
-        // This will yield current(main) thread and will let active
-        // corutines run once
         boost::this_fiber::yield();
     }
     printActiveCoroutines("after pumping");
+    PooledProtectedFixedsizeStack::drainPool();
 }
 
 std::string LLCoros::generateDistinctName(const std::string& prefix) const
@@ -218,13 +302,13 @@ bool LLCoros::kill(const std::string& name)
 //static
 std::string LLCoros::getName()
 {
-    return get_CoroData("getName()").mName;
+    return get_CoroData().mName;
 }
 
 //static
 std::string LLCoros::logname()
 {
-    LLCoros::CoroData& data(get_CoroData("logname()"));
+    LLCoros::CoroData& data(get_CoroData());
     return data.mName.empty()? data.getKey() : data.mName;
 }
 
@@ -285,7 +369,7 @@ std::string LLCoros::launch(const std::string& prefix, const callable_t& callabl
     {
         boost::fibers::fiber newCoro(boost::fibers::launch::dispatch,
             std::allocator_arg,
-            boost::fibers::protected_fixedsize_stack(mStackSize),
+            PooledProtectedFixedsizeStack(mStackSize),
             [this, &name, &callable]() { toplevel(name, callable); });
 
         // You have two choices with a fiber instance: you can join() it or you

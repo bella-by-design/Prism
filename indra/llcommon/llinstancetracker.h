@@ -172,7 +172,7 @@ public:
         }
 
         // lock static data during construction
-#if ! LL_WINDOWS
+#if ! LL_WINDOWS || _MSC_VER >= 1930
         LockStatic mLock;
 #else  // LL_WINDOWS
         // We want to be able to use (e.g.) our instance_snapshot subclass as:
@@ -437,7 +437,7 @@ public:
         }
 
         // lock static data during construction
-#if ! LL_WINDOWS
+#if ! LL_WINDOWS || _MSC_VER >= 1930
         LockStatic mLock;
 #else  // LL_WINDOWS
         // We want to be able to use our instance_snapshot subclass as:

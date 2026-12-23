@@ -661,7 +661,7 @@ public:
     LLSD mSimulatorFeatures;
 
     typedef std::map<U32, LLPointer<LLVOCacheEntry> >      vocache_entry_map_t;
-    static vocache_entry_map_t sRegionCacheCleanup;
+    static std::vector<LLPointer<LLVOCacheEntry>> sRegionCacheCleanup;
 
     // the materials capability throttle
     LLFrameTimer mMaterialsCapThrottleTimer;

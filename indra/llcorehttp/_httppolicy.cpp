@@ -211,11 +211,12 @@ void HttpPolicy::retryOp(const HttpOpRequest::ptr_t &op)
 // viewer and server that makes it hard to change parameters
 // and I hope we can make this go away with pipelining.
 //
-HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
+HttpService::ELoopSpeed HttpPolicy::processReadyQueue(long* out_max_wait_ms)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;// <FS:Beq/> missing http trace
     HttpTime now(0);
     bool have_now(false);
+    long min_wait_ms = 25;
     HttpService::ELoopSpeed result(HttpService::REQUEST_SLEEP);
     HttpLibcurl & transport(mService->getTransport());
 
@@ -252,6 +253,8 @@ HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
         if (throttle_current && state.mThrottleLeft <= 0)
         {
             // Throttled condition, don't serve this class but don't sleep hard.
+            const long rem_ms = static_cast<long>((state.mThrottleEnd - now) / HttpTime(1000)) + 1L;
+            if (rem_ms < min_wait_ms) min_wait_ms = (std::max)(1L, rem_ms);
             result = HttpService::NORMAL;
             continue;
         }
@@ -329,6 +332,25 @@ HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
 
     throttle_on:
 
+        if (!retryq.empty())
+        {
+            const HttpTime retry_at = retryq.top()->mPolicyRetryAt;
+            if (retry_at <= now)
+            {
+                if (needed > 0) min_wait_ms = 0;
+            }
+            else
+            {
+                const long rem_ms = static_cast<long>((retry_at - now) / HttpTime(1000)) + 1L;
+                if (rem_ms < min_wait_ms) min_wait_ms = (std::max)(1L, rem_ms);
+            }
+        }
+        if (throttle_enabled && state.mThrottleLeft <= 0 && now < state.mThrottleEnd)
+        {
+            const long rem_ms = static_cast<long>((state.mThrottleEnd - now) / HttpTime(1000)) + 1L;
+            if (rem_ms < min_wait_ms) min_wait_ms = (std::max)(1L, rem_ms);
+        }
+
         if (! readyq.empty() || ! retryq.empty())
         {
             // If anything is ready, continue looping...
@@ -336,6 +358,10 @@ HttpService::ELoopSpeed HttpPolicy::processReadyQueue()
         }
     } // end foreach policy_class
 
+    if (out_max_wait_ms)
+    {
+        *out_max_wait_ms = min_wait_ms;
+    }
     return result;
 }
 

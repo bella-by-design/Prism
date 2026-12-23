@@ -132,7 +132,7 @@ public:
     friend LLQuaternion operator~(const LLQuaternion &a);                           // Returns a* (Conjugate of a)
     bool operator==(const LLQuaternion &b) const;           // Returns a == b
     bool operator!=(const LLQuaternion &b) const;           // Returns a != b
-    F64 operator[](int idx) const { return mQ[idx]; }
+    F32 operator[](int idx) const { return mQ[idx]; }
 
     friend const LLQuaternion& operator*=(LLQuaternion &a, const LLQuaternion &b);  // Returns a * b
 
@@ -505,17 +505,18 @@ const F32 ONE_PART_IN_A_MILLION = 0.000001f;
 
 inline F32  LLQuaternion::normalize()
 {
-    F32 mag = sqrtf(mQ[VX]*mQ[VX] + mQ[VY]*mQ[VY] + mQ[VZ]*mQ[VZ] + mQ[VS]*mQ[VS]);
+    const F32 mag_sq = mQ[VX]*mQ[VX] + mQ[VY]*mQ[VY] + mQ[VZ]*mQ[VZ] + mQ[VS]*mQ[VS];
+    if (fabsf(1.f - mag_sq) <= 2.f * ONE_PART_IN_A_MILLION)
+    {
+        return 1.f;
+    }
 
+    const F32 mag = sqrtf(mag_sq);
     if (mag > FP_MAG_THRESHOLD)
     {
-        // Floating point error can prevent some quaternions from achieving
-        // exact unity length.  When trying to renormalize such quaternions we
-        // can oscillate between multiple quantized states.  To prevent such
-        // drifts we only renomalize if the length is far enough from unity.
-        if (fabs(1.f - mag) > ONE_PART_IN_A_MILLION)
+        if (fabsf(1.f - mag) > ONE_PART_IN_A_MILLION)
         {
-            F32 oomag = 1.f/mag;
+            const F32 oomag = 1.f / mag;
             mQ[VX] *= oomag;
             mQ[VY] *= oomag;
             mQ[VZ] *= oomag;
@@ -537,29 +538,7 @@ inline F32  LLQuaternion::normalize()
 // deprecated
 inline F32  LLQuaternion::normQuat()
 {
-    F32 mag = sqrtf(mQ[VX]*mQ[VX] + mQ[VY]*mQ[VY] + mQ[VZ]*mQ[VZ] + mQ[VS]*mQ[VS]);
-
-    if (mag > FP_MAG_THRESHOLD)
-    {
-        if (fabs(1.f - mag) > ONE_PART_IN_A_MILLION)
-        {
-            // only renormalize if length not close enough to 1.0 already
-            F32 oomag = 1.f/mag;
-            mQ[VX] *= oomag;
-            mQ[VY] *= oomag;
-            mQ[VZ] *= oomag;
-            mQ[VS] *= oomag;
-        }
-    }
-    else
-    {
-        mQ[VX] = 0.f;
-        mQ[VY] = 0.f;
-        mQ[VZ] = 0.f;
-        mQ[VS] = 1.f;
-    }
-
-    return mag;
+    return normalize();
 }
 
 LLQuaternion::Order StringToOrder( const char *str );

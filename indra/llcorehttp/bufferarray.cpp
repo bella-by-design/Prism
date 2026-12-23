@@ -176,7 +176,9 @@ void * BufferArray::appendBufferAlloc(size_t len)
     {
         mBlocks.reserve(mBlocks.size() + 5);
     }
-    Block * block = Block::alloc((std::max)(BLOCK_ALLOC_SIZE, len));
+    const size_t alloc_len = (std::max)(BLOCK_ALLOC_SIZE, len);
+    Block * block = Block::alloc(alloc_len);
+    memset(block->mData, 0, alloc_len);
     block->mUsed = len;
     mBlocks.push_back(block);
     mLen += len;
@@ -289,14 +291,47 @@ int BufferArray::findBlock(size_t pos, size_t * ret_offset)
         return -1;      // Doesn't exist
 
     const int block_limit(narrow<size_t>(mBlocks.size()));
-    for (int i(0); i < block_limit; ++i)
+    int start_idx = 0;
+    size_t cur_start = 0;
+    if (mLastBlockIdx >= 0 && mLastBlockIdx < block_limit && pos >= mLastBlockStartPos)
     {
-        if (pos < mBlocks[i]->mUsed)
+        start_idx = mLastBlockIdx;
+        cur_start = mLastBlockStartPos;
+    }
+
+    size_t rel_pos = pos - cur_start;
+    for (int i(start_idx); i < block_limit; ++i)
+    {
+        const size_t used = mBlocks[i]->mUsed;
+        if (rel_pos < used)
         {
-            *ret_offset = pos;
+            mLastBlockIdx = i;
+            mLastBlockStartPos = cur_start;
+            *ret_offset = rel_pos;
             return i;
         }
-        pos -= mBlocks[i]->mUsed;
+        rel_pos -= used;
+        cur_start += used;
+    }
+
+    // Fallback full scan if an earlier block's mUsed changed unexpectedly
+    if (start_idx > 0)
+    {
+        cur_start = 0;
+        rel_pos = pos;
+        for (int i(0); i < block_limit; ++i)
+        {
+            const size_t used = mBlocks[i]->mUsed;
+            if (rel_pos < used)
+            {
+                mLastBlockIdx = i;
+                mLastBlockStartPos = cur_start;
+                *ret_offset = rel_pos;
+                return i;
+            }
+            rel_pos -= used;
+            cur_start += used;
+        }
     }
 
     // Shouldn't get here but...
@@ -327,7 +362,6 @@ BufferArray::Block::Block(size_t len)
     : mUsed(0),
       mAlloced(len)
 {
-    memset(mData, 0, len);
 }
 
 

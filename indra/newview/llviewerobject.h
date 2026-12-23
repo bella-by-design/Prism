@@ -1021,6 +1021,7 @@ protected:
     bool            mOnActiveList;
     bool            mOnMap;                     // On the map.
     bool            mStatic;                    // Object doesn't move.
+    S32             mMapListIndex{ -1 };
     S32             mSeatCount;
     S32             mNumFaces;
 

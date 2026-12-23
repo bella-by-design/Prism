@@ -28,6 +28,9 @@
 #define LL_M4MATH_H
 
 #include "v3math.h"
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#endif
 
 class LLVector4;
 class LLMatrix3;
@@ -315,64 +318,93 @@ inline LLMatrix4 operator*(const LLMatrix4 &a, const LLMatrix4 &b)
 
 inline const LLMatrix4& operator*=(LLMatrix4 &a, const LLMatrix4 &b)
 {
-    U32     i, j;
-    LLMatrix4   mat;
-    for (i = 0; i < NUM_VALUES_IN_MAT4; i++)
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    const __m128 b0 = _mm_loadu_ps(b.mMatrix[0]);
+    const __m128 b1 = _mm_loadu_ps(b.mMatrix[1]);
+    const __m128 b2 = _mm_loadu_ps(b.mMatrix[2]);
+    const __m128 b3 = _mm_loadu_ps(b.mMatrix[3]);
+
+    for (U32 j = 0; j < NUM_VALUES_IN_MAT4; ++j)
     {
-        for (j = 0; j < NUM_VALUES_IN_MAT4; j++)
+        const __m128 aj = _mm_loadu_ps(a.mMatrix[j]);
+        __m128 r = _mm_mul_ps(_mm_shuffle_ps(aj, aj, _MM_SHUFFLE(0, 0, 0, 0)), b0);
+        r = _mm_add_ps(r, _mm_mul_ps(_mm_shuffle_ps(aj, aj, _MM_SHUFFLE(1, 1, 1, 1)), b1));
+        r = _mm_add_ps(r, _mm_mul_ps(_mm_shuffle_ps(aj, aj, _MM_SHUFFLE(2, 2, 2, 2)), b2));
+        r = _mm_add_ps(r, _mm_mul_ps(_mm_shuffle_ps(aj, aj, _MM_SHUFFLE(3, 3, 3, 3)), b3));
+        _mm_storeu_ps(a.mMatrix[j], r);
+    }
+#else
+    F32 out[NUM_VALUES_IN_MAT4][NUM_VALUES_IN_MAT4];
+    for (U32 j = 0; j < NUM_VALUES_IN_MAT4; ++j)
+    {
+        for (U32 i = 0; i < NUM_VALUES_IN_MAT4; ++i)
         {
-            mat.mMatrix[j][i] = a.mMatrix[j][0] * b.mMatrix[0][i] +
-                                a.mMatrix[j][1] * b.mMatrix[1][i] +
-                                a.mMatrix[j][2] * b.mMatrix[2][i] +
-                                a.mMatrix[j][3] * b.mMatrix[3][i];
+            out[j][i] = a.mMatrix[j][0] * b.mMatrix[0][i] +
+                        a.mMatrix[j][1] * b.mMatrix[1][i] +
+                        a.mMatrix[j][2] * b.mMatrix[2][i] +
+                        a.mMatrix[j][3] * b.mMatrix[3][i];
         }
     }
-    a = mat;
+    memcpy(a.mMatrix, out, sizeof(out));
+#endif
     return a;
 }
 
 inline const LLMatrix4& operator*=(LLMatrix4 &a, const F32 &b)
 {
-    U32     i, j;
-    LLMatrix4   mat;
-    for (i = 0; i < NUM_VALUES_IN_MAT4; i++)
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    const __m128 vb = _mm_set1_ps(b);
+    _mm_storeu_ps(a.mMatrix[0], _mm_mul_ps(_mm_loadu_ps(a.mMatrix[0]), vb));
+    _mm_storeu_ps(a.mMatrix[1], _mm_mul_ps(_mm_loadu_ps(a.mMatrix[1]), vb));
+    _mm_storeu_ps(a.mMatrix[2], _mm_mul_ps(_mm_loadu_ps(a.mMatrix[2]), vb));
+    _mm_storeu_ps(a.mMatrix[3], _mm_mul_ps(_mm_loadu_ps(a.mMatrix[3]), vb));
+#else
+    for (U32 j = 0; j < NUM_VALUES_IN_MAT4; ++j)
     {
-        for (j = 0; j < NUM_VALUES_IN_MAT4; j++)
+        for (U32 i = 0; i < NUM_VALUES_IN_MAT4; ++i)
         {
-            mat.mMatrix[j][i] = a.mMatrix[j][i] * b;
+            a.mMatrix[j][i] *= b;
         }
     }
-    a = mat;
+#endif
     return a;
 }
 
 inline const LLMatrix4& operator+=(LLMatrix4 &a, const LLMatrix4 &b)
 {
-    LLMatrix4 mat;
-    U32     i, j;
-    for (i = 0; i < NUM_VALUES_IN_MAT4; i++)
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    _mm_storeu_ps(a.mMatrix[0], _mm_add_ps(_mm_loadu_ps(a.mMatrix[0]), _mm_loadu_ps(b.mMatrix[0])));
+    _mm_storeu_ps(a.mMatrix[1], _mm_add_ps(_mm_loadu_ps(a.mMatrix[1]), _mm_loadu_ps(b.mMatrix[1])));
+    _mm_storeu_ps(a.mMatrix[2], _mm_add_ps(_mm_loadu_ps(a.mMatrix[2]), _mm_loadu_ps(b.mMatrix[2])));
+    _mm_storeu_ps(a.mMatrix[3], _mm_add_ps(_mm_loadu_ps(a.mMatrix[3]), _mm_loadu_ps(b.mMatrix[3])));
+#else
+    for (U32 j = 0; j < NUM_VALUES_IN_MAT4; ++j)
     {
-        for (j = 0; j < NUM_VALUES_IN_MAT4; j++)
+        for (U32 i = 0; i < NUM_VALUES_IN_MAT4; ++i)
         {
-            mat.mMatrix[j][i] = a.mMatrix[j][i] + b.mMatrix[j][i];
+            a.mMatrix[j][i] += b.mMatrix[j][i];
         }
     }
-    a = mat;
+#endif
     return a;
 }
 
 inline const LLMatrix4& operator-=(LLMatrix4 &a, const LLMatrix4 &b)
 {
-    LLMatrix4 mat;
-    U32     i, j;
-    for (i = 0; i < NUM_VALUES_IN_MAT4; i++)
+#if defined(__SSE__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    _mm_storeu_ps(a.mMatrix[0], _mm_sub_ps(_mm_loadu_ps(a.mMatrix[0]), _mm_loadu_ps(b.mMatrix[0])));
+    _mm_storeu_ps(a.mMatrix[1], _mm_sub_ps(_mm_loadu_ps(a.mMatrix[1]), _mm_loadu_ps(b.mMatrix[1])));
+    _mm_storeu_ps(a.mMatrix[2], _mm_sub_ps(_mm_loadu_ps(a.mMatrix[2]), _mm_loadu_ps(b.mMatrix[2])));
+    _mm_storeu_ps(a.mMatrix[3], _mm_sub_ps(_mm_loadu_ps(a.mMatrix[3]), _mm_loadu_ps(b.mMatrix[3])));
+#else
+    for (U32 j = 0; j < NUM_VALUES_IN_MAT4; ++j)
     {
-        for (j = 0; j < NUM_VALUES_IN_MAT4; j++)
+        for (U32 i = 0; i < NUM_VALUES_IN_MAT4; ++i)
         {
-            mat.mMatrix[j][i] = a.mMatrix[j][i] - b.mMatrix[j][i];
+            a.mMatrix[j][i] -= b.mMatrix[j][i];
         }
     }
-    a = mat;
+#endif
     return a;
 }
 

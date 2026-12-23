@@ -45,7 +45,8 @@ LLTemplateMessageReader::LLTemplateMessageReader(message_template_number_map_t&
     mReceiveSize(0),
     mCurrentRMessageTemplate(nullptr),
     mCurrentRMessageData(nullptr),
-    mMessageNumbers(number_template_map)
+    mMessageNumbers(number_template_map),
+    mPayloadArena(65536, 0)
 {
 }
 
@@ -557,6 +558,9 @@ bool LLTemplateMessageReader::decodeData(const U8* buffer, const LLHost& sender 
 
     // create base working data set
     mCurrentRMessageData = new LLMsgData(mCurrentRMessageTemplate->mName);
+    size_t arena_offset = 0;
+    const size_t arena_cap = mPayloadArena.size();
+    U8* const arena_base = mPayloadArena.data();
 
     // loop through the template building the data structure as we go
     LLMessageTemplate::message_block_map_t::const_iterator iter;
@@ -684,32 +688,56 @@ bool LLTemplateMessageReader::decodeData(const U8* buffer, const LLHost& sender 
                         }
                     }
                     decode_pos += data_size;
+                    if ((decode_pos + static_cast<S32>(tsize)) > mReceiveSize)
+                    {
+                        logRanOffEndOfPacket(sender, decode_pos, static_cast<S32>(tsize));
+                        tsize = 0;
+                    }
 
-                    cur_data_block->addData(mvci.getName(), &buffer[decode_pos], tsize, mvci.getType());
+                    if (tsize > 0 && arena_offset + tsize <= arena_cap)
+                    {
+                        cur_data_block->addDataArena(mvci.getName(), arena_base + arena_offset, &buffer[decode_pos], tsize, mvci.getType());
+                        arena_offset += tsize;
+                    }
+                    else
+                    {
+                        cur_data_block->addData(mvci.getName(), &buffer[decode_pos], tsize, mvci.getType());
+                    }
                     decode_pos += tsize;
                 }
                 else
                 {
                     // fixed!
                     // so, copy data pointer and set data size to fixed size
-                    if ((decode_pos + mvci.getSize()) > mReceiveSize)
+                    const S32 fsize = mvci.getSize();
+                    if ((decode_pos + fsize) > mReceiveSize)
                     {
-                        logRanOffEndOfPacket(sender, decode_pos, mvci.getSize());
+                        logRanOffEndOfPacket(sender, decode_pos, fsize);
 
-                        // default to 0s.
-                        U32 size = mvci.getSize();
-                        std::vector<U8> data(size, 0);
-                        cur_data_block->addData(mvci.getName(), &(data[0]),
-                                                size, mvci.getType());
+                        if (fsize > 0 && arena_offset + static_cast<size_t>(fsize) <= arena_cap)
+                        {
+                            cur_data_block->addDataArena(mvci.getName(), arena_base + arena_offset, nullptr, fsize, mvci.getType());
+                            arena_offset += static_cast<size_t>(fsize);
+                        }
+                        else
+                        {
+                            std::vector<U8> data(fsize, 0);
+                            cur_data_block->addData(mvci.getName(), &(data[0]), fsize, mvci.getType());
+                        }
                     }
                     else
                     {
-                        cur_data_block->addData(mvci.getName(),
-                                                &buffer[decode_pos],
-                                                mvci.getSize(),
-                                                mvci.getType());
+                        if (fsize > 0 && arena_offset + static_cast<size_t>(fsize) <= arena_cap)
+                        {
+                            cur_data_block->addDataArena(mvci.getName(), arena_base + arena_offset, &buffer[decode_pos], fsize, mvci.getType());
+                            arena_offset += static_cast<size_t>(fsize);
+                        }
+                        else
+                        {
+                            cur_data_block->addData(mvci.getName(), &buffer[decode_pos], fsize, mvci.getType());
+                        }
                     }
-                    decode_pos += mvci.getSize();
+                    decode_pos += fsize;
                 }
             }
         }

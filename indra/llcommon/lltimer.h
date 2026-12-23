@@ -105,6 +105,17 @@ public:
     F32SecondsImplicit getElapsedTimeF32() const;           // Returns elapsed time in seconds
     F64SecondsImplicit getElapsedTimeF64() const;           // Returns elapsed time in seconds
 
+    F32 getElapsedTimeWithClockF32(U64 now_ticks, F64 inv_freq) const
+    {
+        const U64 diff = (now_ticks >= mLastClockCount) ? (now_ticks - mLastClockCount) : 0;
+        return static_cast<F32>(static_cast<F64>(diff) * inv_freq);
+    }
+    void resetWithClock(U64 now_ticks)
+    {
+        mLastClockCount = now_ticks;
+        mExpirationTicks = 0;
+    }
+
     bool getStarted() const { return mStarted; }
 
 

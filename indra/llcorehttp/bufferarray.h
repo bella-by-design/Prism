@@ -131,6 +131,8 @@ protected:
 
     container_t         mBlocks;
     size_t              mLen;
+    int                 mLastBlockIdx{ 0 };
+    size_t              mLastBlockStartPos{ 0 };
 
 };  // end class BufferArray
 

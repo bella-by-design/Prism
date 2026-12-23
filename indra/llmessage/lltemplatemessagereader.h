@@ -30,6 +30,7 @@
 #include "llmessagereader.h"
 
 #include <map>
+#include <vector>
 
 class LLMessageTemplate;
 class LLMsgData;
@@ -122,6 +123,7 @@ private:
     LLMessageTemplate* mCurrentRMessageTemplate;
     LLMsgData* mCurrentRMessageData;
     message_template_number_map_t& mMessageNumbers;
+    std::vector<U8> mPayloadArena;
 };
 
 #endif // LL_LLTEMPLATEMESSAGEREADER_H

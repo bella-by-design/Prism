@@ -28,6 +28,8 @@
 #define _LLCORE_HTTP_REQUEST_QUEUE_H_
 
 
+#include <atomic>
+#include <cstdint>
 #include <vector>
 
 #include "httpcommon.h"
@@ -126,6 +128,14 @@ public:
     /// Threading:  callable by any thread.
     bool stopQueue();
 
+    bool hasPendingOps() const { return mHasItems.load(std::memory_order_acquire); }
+    bool isStopped() const { return mStopFlag.load(std::memory_order_acquire); }
+    uintptr_t getWakeSocket() const { return mWakeSocket; }
+    void setSelectWaiting(bool waiting) { mSelectWaiting.store(waiting, std::memory_order_seq_cst); }
+    void notifyWakeSocket();
+    void drainWakeSocket();
+    void waitForRequestMs(long wait_ms);
+
 protected:
     static HttpRequestQueue *           sInstance;
 
@@ -134,6 +144,11 @@ protected:
     LLCoreInt::HttpMutex                mQueueMutex;
     LLCoreInt::HttpConditionVariable    mQueueCV;
     bool                                mQueueStopped;
+    std::atomic<bool>                   mHasItems{ false };
+    std::atomic<bool>                   mStopFlag{ false };
+    std::atomic<bool>                   mSelectWaiting{ false };
+    uintptr_t                           mWakeSocket{ ~uintptr_t(0) };
+    uint16_t                            mWakePort{ 0 };
 
 }; // end class HttpRequestQueue
 

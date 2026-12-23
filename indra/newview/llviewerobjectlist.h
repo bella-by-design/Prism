@@ -318,15 +318,30 @@ inline LLViewerObject *LLViewerObjectList::getObject(const S32 index)
 
 inline void LLViewerObjectList::addToMap(LLViewerObject *objectp)
 {
-    mMapObjects.push_back(objectp);
+    if (objectp && objectp->mMapListIndex == -1)
+    {
+        objectp->mMapListIndex = static_cast<S32>(mMapObjects.size());
+        mMapObjects.push_back(objectp);
+    }
 }
 
 inline void LLViewerObjectList::removeFromMap(LLViewerObject *objectp)
 {
-    std::vector<LLPointer<LLViewerObject> >::iterator iter = std::find(mMapObjects.begin(), mMapObjects.end(), objectp);
-    if (iter != mMapObjects.end())
+    if (!objectp)
     {
-        mMapObjects.erase(iter);
+        return;
+    }
+    const S32 idx = objectp->mMapListIndex;
+    if (idx >= 0 && static_cast<size_t>(idx) < mMapObjects.size() && mMapObjects[idx].get() == objectp)
+    {
+        const S32 last = static_cast<S32>(mMapObjects.size()) - 1;
+        if (idx != last)
+        {
+            mMapObjects[idx] = std::move(mMapObjects[last]);
+            mMapObjects[idx]->mMapListIndex = idx;
+        }
+        mMapObjects.pop_back();
+        objectp->mMapListIndex = -1;
     }
 }
 

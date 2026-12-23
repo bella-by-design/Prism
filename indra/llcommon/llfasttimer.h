@@ -212,6 +212,7 @@ private:
 
 private:
     U64                     mStartTime;
+    BlockTimerStackRecord*  mStackRecord{ nullptr };
     BlockTimerStackRecord   mParentTimerData{};
 
 public:
@@ -281,13 +282,9 @@ LL_FORCE_INLINE BlockTimer::BlockTimer(BlockTimerStatHandle& timer)
     mStartTime = 0;
 #if LL_FAST_TIMER_ON
     BlockTimerStackRecord* cur_timer_data = LLThreadLocalSingletonPointer<BlockTimerStackRecord>::getInstance();
+    mStackRecord = cur_timer_data;
     if (!cur_timer_data)
     {
-        // How likely is it that
-        // LLThreadLocalSingletonPointer<T>::getInstance() will return NULL?
-        // Even without researching, what we can say is that if we exit
-        // without setting mStartTime at all, gcc 4.7 produces (fatal)
-        // warnings about a possibly-uninitialized data member.
         mStartTime = 0;
         return;
     }
@@ -310,9 +307,9 @@ LL_FORCE_INLINE BlockTimer::BlockTimer(BlockTimerStatHandle& timer)
 LL_FORCE_INLINE BlockTimer::~BlockTimer()
 {
 #if LL_FAST_TIMER_ON
-    U64 total_time = getCPUClockCount64() - mStartTime;
-    BlockTimerStackRecord* cur_timer_data = LLThreadLocalSingletonPointer<BlockTimerStackRecord>::getInstance();
+    BlockTimerStackRecord* cur_timer_data = mStackRecord;
     if (!cur_timer_data) return;
+    U64 total_time = getCPUClockCount64() - mStartTime;
 
     TimeBlockAccumulator& accumulator = cur_timer_data->mTimeBlock->getCurrentAccumulator();
 

@@ -1866,6 +1866,7 @@ void LLViewerObjectList::killAllObjects()
         objectp->setListIndex(-1);
         objectp->mRegionIndex = 0;
         objectp->mOnMap = false;
+        objectp->mMapListIndex = -1;
         killObject(objectp);
         // Object must be dead, or it's the LLVOAvatarSelf which never dies.
         llassert((objectp == gAgentAvatarp) || objectp->isDead());

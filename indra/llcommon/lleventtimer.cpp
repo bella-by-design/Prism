@@ -57,14 +57,26 @@ LLEventTimer::~LLEventTimer()
 //static
 void LLEventTimer::updateClass()
 {
+    if (instanceCount() == 0)
+    {
+        return;
+    }
+
+    const U64 now_ticks = get_clock_count();
+    const F64 inv_freq = get_timer_info().mClockFrequencyInv.value();
+
     for (auto& timer : instance_snapshot())
     {
-        F32 et = timer.mEventTimer.getElapsedTimeF32();
-        if (timer.mEventTimer.getStarted() && et > timer.mPeriod) {
-            timer.mEventTimer.reset();
-            if ( timer.tick() )
+        if (timer.mEventTimer.getStarted())
+        {
+            const F32 et = timer.mEventTimer.getElapsedTimeWithClockF32(now_ticks, inv_freq);
+            if (et > timer.mPeriod)
             {
-                delete &timer;
+                timer.mEventTimer.resetWithClock(now_ticks);
+                if (timer.tick())
+                {
+                    delete &timer;
+                }
             }
         }
     }

@@ -207,7 +207,7 @@ LLVOCacheEntry::LLVOCacheEntry(LLAPRFile* apr_file)
 {
     S32 size = -1;
     bool success;
-    static U8 data_buffer[ENTRY_HEADER_SIZE];
+    U8 data_buffer[ENTRY_HEADER_SIZE];
 
     mDP.assignBuffer(mBuffer, 0);
 
@@ -250,6 +250,58 @@ LLVOCacheEntry::LLVOCacheEntry(LLAPRFile* apr_file)
     }
 
     if(!success)
+    {
+        mLocalID = 0;
+        mCRC = 0;
+        mHitCount = 0;
+        mDupeCount = 0;
+        mCRCChangeCount = 0;
+        mBuffer = nullptr;
+        mEntry = nullptr;
+        mState = INACTIVE;
+    }
+}
+
+LLVOCacheEntry::LLVOCacheEntry(const U8*& cursor, const U8* end)
+:   LLViewerOctreeEntryData(LLViewerOctreeEntry::LLVOCACHEENTRY),
+    mBuffer(nullptr),
+    mUpdateFlags(-1),
+    mState(INACTIVE),
+    mSceneContrib(0.f),
+    mValid(false),
+    mParentID(0),
+    mBSphereRadius(-1.0f)
+{
+    mDP.assignBuffer(mBuffer, 0);
+
+    S32 size = -1;
+    bool success = (end - cursor) >= ENTRY_HEADER_SIZE;
+    if (success)
+    {
+        memcpy(&mLocalID, cursor, sizeof(U32));
+        memcpy(&mCRC, cursor + sizeof(U32), sizeof(U32));
+        memcpy(&mHitCount, cursor + (2 * sizeof(U32)), sizeof(S32));
+        memcpy(&mDupeCount, cursor + (3 * sizeof(U32)), sizeof(S32));
+        memcpy(&mCRCChangeCount, cursor + (4 * sizeof(U32)), sizeof(S32));
+        memcpy(&size, cursor + (5 * sizeof(U32)), sizeof(S32));
+        cursor += ENTRY_HEADER_SIZE;
+
+        if ((size > MAX_ENTRY_BODY_SIZE) || (size < 1) || (end - cursor) < size)
+        {
+            LL_WARNS() << "Bogus cache entry, size " << size << ", aborting!" << LL_ENDL;
+            success = false;
+        }
+    }
+
+    if (success && size > 0)
+    {
+        mBuffer = new U8[size];
+        memcpy(mBuffer, cursor, size);
+        cursor += size;
+        mDP.assignBuffer(mBuffer, size);
+    }
+
+    if (!success)
     {
         mLocalID = 0;
         mCRC = 0;
@@ -1581,43 +1633,62 @@ bool LLVOCache::readFromCache(U64 handle, const LLUUID& id, LLVOCacheEntry::voca
         return false; // arguably no a problem, but we'll mark this as dirty anyway.
     }
 
-    bool success = true ;
-    S32 num_entries = 0 ; // lifted out of inner loop.
-    std::string filename; // lifted out of loop
+    bool success = false;
+    S32 num_entries = 0;
+    std::string filename;
+    std::vector<U8> file_buf;
     {
-		LL_PROFILE_ZONE_NAMED_CATEGORY_NETWORK("VOCache:loadRegionObjectCache");        
-        LLUUID cache_id;
+        LL_PROFILE_ZONE_NAMED_CATEGORY_NETWORK("VOCache:loadRegionObjectCache");
         getObjectCacheFilename(handle, filename);
-        LLAPRFile apr_file(filename, APR_READ|APR_BINARY, mLocalAPRFilePoolp);
-
-        success = check_read(&apr_file, cache_id.mData, UUID_BYTES);
-
-        if(success)
+        LLAPRFile apr_file;
+        S32 file_size = 0;
+        constexpr S32 MIN_CACHE_FILE_SIZE = UUID_BYTES + static_cast<S32>(sizeof(S32));
+        constexpr S32 MAX_CACHE_FILE_SIZE = 256 * 1024 * 1024;
+        if (apr_file.open(filename, APR_READ | APR_BINARY, mLocalAPRFilePoolp, &file_size) == APR_SUCCESS &&
+            file_size >= MIN_CACHE_FILE_SIZE && file_size <= MAX_CACHE_FILE_SIZE)
         {
-            LL_PROFILE_ZONE_NAMED_CATEGORY_NETWORK("VOCache:loadCacheForRegion");
-            if(cache_id != id)
+            file_buf.resize(static_cast<size_t>(file_size));
+            success = (apr_file.read(file_buf.data(), file_size) == file_size);
+        }
+        apr_file.close();
+    }
+
+    if (success)
+    {
+        LL_PROFILE_ZONE_NAMED_CATEGORY_NETWORK("VOCache:loadCacheForRegion");
+        const U8* cursor = file_buf.data();
+        const U8* const end = cursor + file_buf.size();
+
+        LLUUID cache_id;
+        memcpy(cache_id.mData, cursor, UUID_BYTES);
+        cursor += UUID_BYTES;
+
+        if (cache_id != id)
+        {
+            LL_INFOS() << "Cache ID doesn't match for this region, discarding" << LL_ENDL;
+            success = false;
+        }
+        else
+        {
+            memcpy(&num_entries, cursor, sizeof(S32));
+            cursor += sizeof(S32);
+
+            if (num_entries < 0)
             {
-                LL_INFOS() << "Cache ID doesn't match for this region, discarding"<< LL_ENDL;
-                success = false ;
+                success = false;
             }
-
-            if(success)
+            else
             {
-                success = check_read(&apr_file, &num_entries, sizeof(S32)) ;
-
-                if(success)
+                for (S32 i = 0; i < num_entries && cursor < end; ++i)
                 {
-                    for (S32 i = 0; i < num_entries && apr_file.eof() != APR_EOF; i++)
+                    LLPointer<LLVOCacheEntry> entry = new LLVOCacheEntry(cursor, end);
+                    if (!entry->getLocalID())
                     {
-                        LLPointer<LLVOCacheEntry> entry = new LLVOCacheEntry(&apr_file);
-                        if (!entry->getLocalID())
-                        {
-                            LL_WARNS() << "Aborting cache file load for " << filename << ", cache file corruption!" << LL_ENDL;
-                            success = false ;
-                            break ;
-                        }
-                        cache_entry_map[entry->getLocalID()] = entry;
+                        LL_WARNS() << "Aborting cache file load for " << filename << ", cache file corruption!" << LL_ENDL;
+                        success = false;
+                        break;
                     }
+                    cache_entry_map[entry->getLocalID()] = std::move(entry);
                 }
             }
         }

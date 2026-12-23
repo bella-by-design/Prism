@@ -30,8 +30,16 @@
 #include "bufferarray.h"
 #include "_httpoprequest.h"
 #include "_httppolicy.h"
+#include "_httprequestqueue.h"
 
 #include "llhttpconstants.h"
+
+#if LL_WINDOWS
+#include "llwin32headers.h"
+#include <winsock2.h>
+#else
+#include <sys/select.h>
+#endif
 
 namespace
 {
@@ -142,10 +150,11 @@ void HttpLibcurl::start(int policy_count)
 // If active list goes empty *and* we didn't queue any
 // requests for retry, we return a request for a hard
 // sleep otherwise ask for a normal polling interval.
-HttpService::ELoopSpeed HttpLibcurl::processTransport()
+HttpService::ELoopSpeed HttpLibcurl::processTransport(bool* out_completed_any)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
     HttpService::ELoopSpeed ret(HttpService::REQUEST_SLEEP);
+    bool completed_any = false;
 
     // Give libcurl some cycles to do I/O & callbacks
     for (unsigned int policy_class(0); policy_class < mPolicyCount; ++policy_class)
@@ -190,6 +199,7 @@ HttpService::ELoopSpeed HttpLibcurl::processTransport()
 
                     completeRequest(mMultiHandles[policy_class], handle, result);
                     handle = nullptr;                  // No longer valid on return
+                    completed_any = true;
                     ret = HttpService::NORMAL;      // If anything completes, we may have a free slot.
                                                     // Turning around quickly reduces connection gap by 7-10mS.
                 }
@@ -209,11 +219,130 @@ HttpService::ELoopSpeed HttpLibcurl::processTransport()
         }
     }
 
+    if (out_completed_any)
+    {
+        *out_completed_any = completed_any;
+    }
+
     if (! mActiveOps.empty())
     {
         ret = HttpService::NORMAL;
     }
     return ret;
+}
+
+void HttpLibcurl::waitForTransport(HttpRequestQueue* req_queue, long max_wait_ms)
+{
+    if (!req_queue || max_wait_ms <= 0)
+    {
+        return;
+    }
+    if (req_queue->hasPendingOps() || req_queue->isStopped())
+    {
+        return;
+    }
+
+    long wait_ms = max_wait_ms;
+    int total_active = 0;
+    for (unsigned int policy_class = 0; policy_class < mPolicyCount; ++policy_class)
+    {
+        if (!mMultiHandles[policy_class] || mActiveHandles[policy_class] <= 0)
+        {
+            continue;
+        }
+        total_active += mActiveHandles[policy_class];
+        long curl_to = -1;
+        if (CURLM_OK == curl_multi_timeout(mMultiHandles[policy_class], &curl_to))
+        {
+            if (curl_to == 0)
+            {
+                return;
+            }
+            if (curl_to > 0 && curl_to < wait_ms)
+            {
+                wait_ms = curl_to;
+            }
+        }
+    }
+
+    if (total_active == 0)
+    {
+        req_queue->waitForRequestMs(wait_ms);
+        return;
+    }
+
+    const uintptr_t wake_sock_raw = req_queue->getWakeSocket();
+#if LL_WINDOWS
+    if (total_active >= (FD_SETSIZE - 2) || wake_sock_raw == ~uintptr_t(0))
+    {
+        req_queue->waitForRequestMs(1);
+        return;
+    }
+#else
+    if (wake_sock_raw == ~uintptr_t(0) || static_cast<int>(wake_sock_raw) >= FD_SETSIZE)
+    {
+        req_queue->waitForRequestMs(1);
+        return;
+    }
+#endif
+
+    fd_set read_fds;
+    fd_set write_fds;
+    fd_set exc_fds;
+    FD_ZERO(&read_fds);
+    FD_ZERO(&write_fds);
+    FD_ZERO(&exc_fds);
+
+    int max_fd = -1;
+    for (unsigned int policy_class = 0; policy_class < mPolicyCount; ++policy_class)
+    {
+        if (!mMultiHandles[policy_class] || mActiveHandles[policy_class] <= 0)
+        {
+            continue;
+        }
+        int cls_max_fd = -1;
+        if (CURLM_OK == curl_multi_fdset(mMultiHandles[policy_class], &read_fds, &write_fds, &exc_fds, &cls_max_fd))
+        {
+            if (cls_max_fd > max_fd)
+            {
+                max_fd = cls_max_fd;
+            }
+        }
+    }
+
+    if (max_fd == -1)
+    {
+        // Active transfers are in asynchronous DNS resolution with no socket open yet; poll gently.
+        wait_ms = (std::min)(wait_ms, 2L);
+    }
+
+    req_queue->setSelectWaiting(true);
+    if (req_queue->hasPendingOps() || req_queue->isStopped())
+    {
+        req_queue->setSelectWaiting(false);
+        return;
+    }
+
+#if LL_WINDOWS
+    const SOCKET wake_sock = static_cast<SOCKET>(wake_sock_raw);
+    FD_SET(wake_sock, &read_fds);
+    const int nfds = 0; // Ignored by Winsock select()
+#else
+    const int wake_sock = static_cast<int>(wake_sock_raw);
+    FD_SET(wake_sock, &read_fds);
+    const int nfds = ((std::max)(max_fd, wake_sock)) + 1;
+#endif
+
+    timeval tv;
+    tv.tv_sec = wait_ms / 1000L;
+    tv.tv_usec = (wait_ms % 1000L) * 1000L;
+
+    const int rc = ::select(nfds, &read_fds, &write_fds, &exc_fds, &tv);
+    req_queue->setSelectWaiting(false);
+    if (rc > 0 && FD_ISSET(wake_sock, &read_fds))
+    {
+        req_queue->drainWakeSocket();
+    }
 }
 
 

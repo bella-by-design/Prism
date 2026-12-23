@@ -425,6 +425,7 @@ void LLSplashScreen::hide()
 
 // TODO: replace with std::set
 static std::set<LLWindow*> sWindowList;
+static LLWindow* sPrimaryWindow = nullptr;
 
 LLWindow* LLWindowManager::createWindow(
     LLWindowCallbacks* callbacks,
@@ -482,6 +483,10 @@ LLWindow* LLWindowManager::createWindow(
         return nullptr;
     }
     sWindowList.insert(new_window);
+    if (!sPrimaryWindow)
+    {
+        sPrimaryWindow = new_window;
+    }
     return new_window;
 }
 
@@ -497,6 +502,10 @@ bool LLWindowManager::destroyWindow(LLWindow* window)
     window->close();
 
     sWindowList.erase(window);
+    if (sPrimaryWindow == window)
+    {
+        sPrimaryWindow = sWindowList.empty() ? nullptr : *sWindowList.begin();
+    }
 #if !defined(LL_MESA_HEADLESS)
     quit_sdl();
 #endif
@@ -517,7 +526,10 @@ LLCoordCommon LL_COORD_TYPE_WINDOW::convertToCommon() const
     const LLCoordWindow& self = LLCoordWindow::getTypedCoords(*this);
 
     LLCoordGL out;
-    LLWindow::instance_snapshot().begin()->convertCoords(self, &out);
+    if (LLWindow* win = sPrimaryWindow ? sPrimaryWindow : (!sWindowList.empty() ? *sWindowList.begin() : nullptr))
+    {
+        win->convertCoords(self, &out);
+    }
     return out.convert();
 }
 
@@ -526,7 +538,10 @@ void LL_COORD_TYPE_WINDOW::convertFromCommon(const LLCoordCommon& from)
     LLCoordWindow& self = LLCoordWindow::getTypedCoords(*this);
 
     LLCoordGL from_gl(from);
-    LLWindow::instance_snapshot().begin()->convertCoords(from_gl, &self);
+    if (LLWindow* win = sPrimaryWindow ? sPrimaryWindow : (!sWindowList.empty() ? *sWindowList.begin() : nullptr))
+    {
+        win->convertCoords(from_gl, &self);
+    }
 }
 
 LLCoordCommon LL_COORD_TYPE_SCREEN::convertToCommon() const
@@ -534,7 +549,10 @@ LLCoordCommon LL_COORD_TYPE_SCREEN::convertToCommon() const
     const LLCoordScreen& self = LLCoordScreen::getTypedCoords(*this);
 
     LLCoordGL out;
-    LLWindow::instance_snapshot().begin()->convertCoords(self, &out);
+    if (LLWindow* win = sPrimaryWindow ? sPrimaryWindow : (!sWindowList.empty() ? *sWindowList.begin() : nullptr))
+    {
+        win->convertCoords(self, &out);
+    }
     return out.convert();
 }
 
@@ -543,5 +561,8 @@ void LL_COORD_TYPE_SCREEN::convertFromCommon(const LLCoordCommon& from)
     LLCoordScreen& self = LLCoordScreen::getTypedCoords(*this);
 
     LLCoordGL from_gl(from);
-    LLWindow::instance_snapshot().begin()->convertCoords(from_gl, &self);
+    if (LLWindow* win = sPrimaryWindow ? sPrimaryWindow : (!sWindowList.empty() ? *sWindowList.begin() : nullptr))
+    {
+        win->convertCoords(from_gl, &self);
+    }
 }

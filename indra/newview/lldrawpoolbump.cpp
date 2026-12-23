@@ -643,6 +643,7 @@ void LLBumpImageList::clear()
     // these will be re-populated on-demand
     mBrightnessEntries.clear();
     mDarknessEntries.clear();
+    mPendingUpdates.clear();
 
     sRenderTarget.release();
 
@@ -755,6 +756,26 @@ void LLBumpImageList::updateImages()
 }
 
 
+void LLBumpImageList::flushPendingUpdates()
+{
+    if (mPendingUpdates.empty())
+    {
+        return;
+    }
+
+    LL_PROFILE_ZONE_SCOPED_CATEGORY_DRAWPOOL;
+    std::vector<PendingBumpUpdate> pending;
+    pending.swap(mPendingUpdates);
+
+    for (const PendingBumpUpdate& item : pending)
+    {
+        if (item.mSrc.notNull() && item.mSrc->getWidth() > 0 && item.mSrc->getHeight() > 0)
+        {
+            onSourceUpdated(item.mSrc, item.mBumpCode);
+        }
+    }
+}
+
 // Note: the caller SHOULD NOT keep the pointer that this function returns.  It may be updated as more data arrives.
 LLViewerTexture* LLBumpImageList::getBrightnessDarknessImage(LLViewerFetchedTexture* src_image, U8 bump_code )
 {
@@ -788,10 +809,29 @@ LLViewerTexture* LLBumpImageList::getBrightnessDarknessImage(LLViewerFetchedText
         src_image->getWidth() != bump->getWidth() ||
         src_image->getHeight() != bump->getHeight())
     {
-        onSourceUpdated(src_image, (EBumpEffect) bump_code);
+        const EBumpEffect effect = static_cast<EBumpEffect>(bump_code);
+        bool already_queued = false;
+        for (const PendingBumpUpdate& pending : mPendingUpdates)
+        {
+            if (pending.mSrc == src_image && pending.mBumpCode == effect)
+            {
+                already_queued = true;
+                break;
+            }
+        }
+        if (!already_queued)
+        {
+            mPendingUpdates.push_back({ src_image, effect });
+        }
+
+        if (bump != nullptr && bump->hasGLTexture())
+        {
+            return bump;
+        }
+        return LLViewerFetchedTexture::sFlatNormalImagep;
     }
 
-    return (*entries_list)[src_image->getID()];
+    return bump;
 }
 
 
@@ -833,45 +873,41 @@ void LLBumpImageList::generateNormalMapFromAlpha(LLImageRaw* src, LLImageRaw* nr
     F32 norm_scale = RenderNormalMapScale;
     // </FS:PP>
 
-    U32 idx = 0;
-    //generate normal map from pseudo-heightfield
+    const F32 two_scale = 2.f * norm_scale;
+    const F32 nz_const = 4.f * norm_scale * norm_scale;
+
+    // Generate normal map from pseudo-heightfield using algebraic central differences
+    // (exact identity to 4-cross-product sum without per-pixel % modulo divisions).
     for (S32 j = 0; j < resY; ++j)
     {
+        const S32 rY = (j + 1 == resY) ? 0 : (j + 1);
+        const S32 lY = (j == 0) ? (resY - 1) : (j - 1);
+        const S32 row_cur = j * resX;
+        const S32 row_up  = lY * resX;
+        const S32 row_dn  = rY * resX;
+
         for (S32 i = 0; i < resX; ++i)
         {
-            S32 rX = (i+1)%resX;
-            S32 rY = (j+1)%resY;
-            S32 lX = (i-1)%resX;
-            S32 lY = (j-1)%resY;
+            const S32 rX = (i + 1 == resX) ? 0 : (i + 1);
+            const S32 lX = (i == 0) ? (resX - 1) : (i - 1);
 
-            if (lX < 0)
-            {
-                lX += resX;
-            }
-            if (lY < 0)
-            {
-                lY += resY;
-            }
+            const U8  cA = src_data[(row_cur + i) * src_cmp + src_cmp - 1];
+            const F32 hR = static_cast<F32>(src_data[(row_cur + rX) * src_cmp + src_cmp - 1]);
+            const F32 hL = static_cast<F32>(src_data[(row_cur + lX) * src_cmp + src_cmp - 1]);
+            const F32 hU = static_cast<F32>(src_data[(row_up  + i)  * src_cmp + src_cmp - 1]);
+            const F32 hD = static_cast<F32>(src_data[(row_dn  + i)  * src_cmp + src_cmp - 1]);
 
-            F32 cH = (F32) src_data[(j*resX+i)*src_cmp+src_cmp-1];
+            const F32 nx = two_scale * (hL - hR);
+            const F32 ny = two_scale * (hU - hD);
+            const F32 nz = nz_const;
+            const F32 len_sq = nx * nx + ny * ny + nz * nz;
+            const F32 inv_len = (len_sq > 0.f) ? (1.f / sqrtf(len_sq)) : 0.f;
 
-            LLVector3 right = LLVector3(norm_scale, 0, (F32) src_data[(j*resX+rX)*src_cmp+src_cmp-1]-cH);
-            LLVector3 left = LLVector3(-norm_scale, 0, (F32) src_data[(j*resX+lX)*src_cmp+src_cmp-1]-cH);
-            LLVector3 up = LLVector3(0, -norm_scale, (F32) src_data[(lY*resX+i)*src_cmp+src_cmp-1]-cH);
-            LLVector3 down = LLVector3(0, norm_scale, (F32) src_data[(rY*resX+i)*src_cmp+src_cmp-1]-cH);
-
-            LLVector3 norm = right%down + down%left + left%up + up%right;
-
-            norm.normVec();
-
-            norm *= 0.5f;
-            norm += LLVector3(0.5f,0.5f,0.5f);
-
-            idx = (j*resX+i)*4;
-            nrm_data[idx+0]= (U8) (norm.mV[0]*255);
-            nrm_data[idx+1]= (U8) (norm.mV[1]*255);
-            nrm_data[idx+2]= (U8) (norm.mV[2]*255);
-            nrm_data[idx+3]= src_data[(j*resX+i)*src_cmp+src_cmp-1];
+            const U32 out_idx = static_cast<U32>((row_cur + i) * 4);
+            nrm_data[out_idx + 0] = static_cast<U8>((nx * inv_len * 0.5f + 0.5f) * 255.f);
+            nrm_data[out_idx + 1] = static_cast<U8>((ny * inv_len * 0.5f + 0.5f) * 255.f);
+            nrm_data[out_idx + 2] = static_cast<U8>((nz * inv_len * 0.5f + 0.5f) * 255.f);
+            nrm_data[out_idx + 3] = cA;
         }
     }
 }
@@ -1041,19 +1077,8 @@ void LLRenderPass::pushBumpBatch(LLDrawInfo& params, bool texture, bool batch_te
     { //not batching textures or batch has only 1 texture -- might need a texture matrix
         if (params.mTextureMatrix)
         {
-            if (shiny)
-            {
-                gGL.getTexUnit(0)->activate();
-                gGL.matrixMode(LLRender::MM_TEXTURE);
-            }
-            else
-            {
-                gGL.getTexUnit(0)->activate();
-                gGL.matrixMode(LLRender::MM_TEXTURE);
-                gGL.loadMatrix((GLfloat*) params.mTextureMatrix->mMatrix);
-                gPipeline.mTextureMatrixOps++;
-            }
-
+            gGL.getTexUnit(0)->activate();
+            gGL.matrixMode(LLRender::MM_TEXTURE);
             gGL.loadMatrix((GLfloat*) params.mTextureMatrix->mMatrix);
             gPipeline.mTextureMatrixOps++;
 

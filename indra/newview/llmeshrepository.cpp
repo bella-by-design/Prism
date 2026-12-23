@@ -4757,28 +4757,27 @@ void LLMeshRepository::notifyLoadedMeshes()
     if (mSkinInfoCullTimer.checkExpirationAndReset(10.f))
     {
         //// Clean up dead skin info
-        //U64Bytes skinbytes(0);
+        std::vector<LLUUID> dead_skin_ids;
         for (auto iter = mSkinMap.begin(), ender = mSkinMap.end(); iter != ender;)
         {
             auto copy_iter = iter++;
-            LLUUID id = copy_iter->first;
-
-            //skinbytes += U64Bytes(sizeof(LLMeshSkinInfo));
-            //skinbytes += U64Bytes(copy_iter->second->mJointNames.size() * sizeof(std::string));
-            //skinbytes += U64Bytes(copy_iter->second->mJointNums.size() * sizeof(S32));
-            //skinbytes += U64Bytes(copy_iter->second->mJointNames.size() * sizeof(LLMatrix4a));
-            //skinbytes += U64Bytes(copy_iter->second->mJointNames.size() * sizeof(LLMatrix4));
-
             if (copy_iter->second->getNumRefs() == 1)
             {
+                dead_skin_ids.push_back(copy_iter->first);
                 mSkinMap.erase(copy_iter);
             }
+        }
 
-            // erase from background thread
-            mThread->mWorkQueue.post([=, this]()
+        if (!dead_skin_ids.empty())
+        {
+            // Erase only unreferenced skins from background thread in one batched lock
+            mThread->mWorkQueue.post([dead_ids = std::move(dead_skin_ids), this]()
                 {
                     LLMutexLock skin_lock(mThread->mSkinMapMutex);
-                    mThread->mSkinMap.erase(id);
+                    for (const LLUUID& id : dead_ids)
+                    {
+                        mThread->mSkinMap.erase(id);
+                    }
                 });
         }
         //LL_INFOS() << "Skin info cache elements:" << mSkinMap.size() << " Memory: " << U64Kilobytes(skinbytes) << LL_ENDL;

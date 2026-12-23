@@ -52,8 +52,6 @@ const LLTransactionID LLTransactionID::tnull;
 // static
 LLMutex* LLUUID::mMutex = nullptr;
 
-static const U8 nullUUID[UUID_BYTES] = {};
-
 #define LL_USE_JANKY_RANDOM_NUMBER_GENERATOR 0
 #if LL_USE_JANKY_RANDOM_NUMBER_GENERATOR
 /**
@@ -910,54 +908,6 @@ LLAssetID LLTransactionID::makeAssetID(const LLUUID& session) const
     return result;
 }
 
-// Construct
-LLUUID::LLUUID()
-{
-    setNull();
-}
-
-
-// Faster than copying from memory
-void LLUUID::setNull()
-{
-    memset(mData, 0, sizeof(mData));
-}
-
-
-// Compare
-bool LLUUID::operator==(const LLUUID& rhs) const
-{
-    return !memcmp(mData, rhs.mData, sizeof(mData));
-}
-
-
-bool LLUUID::operator!=(const LLUUID& rhs) const
-{
-    return memcmp(mData, rhs.mData, sizeof(mData)) != 0;
-}
-
-/*
-// JC: This is dangerous.  It allows UUIDs to be cast automatically
-// to integers, among other things.  Use isNull() or notNull().
- LLUUID::operator bool() const
-{
-    U32 *word = (U32 *)mData;
-    return (word[0] | word[1] | word[2] | word[3]) > 0;
-}
-*/
-
-bool LLUUID::notNull() const
-{
-    return memcmp(mData, nullUUID, sizeof(mData)) != 0;
-}
-
-// Faster than == LLUUID::null because doesn't require
-// as much memory access.
-bool LLUUID::isNull() const
-{
-    return !memcmp(mData, nullUUID, sizeof(mData));
-}
-
 LLUUID::LLUUID(const char* in_string)
 {
     if (!in_string || in_string[0] == 0)
@@ -978,34 +928,6 @@ LLUUID::LLUUID(const std::string& in_string)
     }
 
     set(in_string);
-}
-
-// IW: DON'T "optimize" these w/ U32s or you'll scoogie the sort order
-// IW: this will make me very sad
-bool LLUUID::operator<(const LLUUID& rhs) const
-{
-    U32 i;
-    for (i = 0; i < (UUID_BYTES - 1); i++)
-    {
-        if (mData[i] != rhs.mData[i])
-        {
-            return (mData[i] < rhs.mData[i]);
-        }
-    }
-    return (mData[UUID_BYTES - 1] < rhs.mData[UUID_BYTES - 1]);
-}
-
-bool LLUUID::operator>(const LLUUID& rhs) const
-{
-    U32 i;
-    for (i = 0; i < (UUID_BYTES - 1); i++)
-    {
-        if (mData[i] != rhs.mData[i])
-        {
-            return (mData[i] > rhs.mData[i]);
-        }
-    }
-    return (mData[UUID_BYTES - 1] > rhs.mData[UUID_BYTES - 1]);
 }
 
 U16 LLUUID::getCRC16() const

@@ -2792,10 +2792,3 @@ U64 LLFace::getSkinHash()
 {
     return mSkinInfo ? mSkinInfo->mHash : 0;
 }
-
-bool LLFace::isInAlphaPool() const
-{
-    return  getPoolType() == LLDrawPool::POOL_ALPHA ||
-        getPoolType() == LLDrawPool::POOL_ALPHA_PRE_WATER ||
-        getPoolType() == LLDrawPool::POOL_ALPHA_POST_WATER;
-}

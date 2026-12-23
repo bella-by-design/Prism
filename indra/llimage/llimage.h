@@ -31,6 +31,7 @@
 #include "llpointer.h"
 #include "llstring.h"
 #include "lltrace.h"
+#include <atomic>
 #include "lluuid.h"
 
 #include <atomic> // <FS:Beq/> [FIRE-36494] Small memory allocation fail bugsplat reporting improvement
@@ -347,7 +348,7 @@ protected:
     void setDataAndSize(U8 *data, S32 width, S32 height, S8 components) ;
 
 public:
-    static S32 sRawImageCount;
+    static std::atomic<S32> sRawImageCount;
     // <FS:Techwolf Lupindo> texture comment metadata reader
     std::string mComment;
     // </FS:Techwolf Lupindo>
@@ -431,7 +432,7 @@ protected:
     S8 mLevels;         // Number of resolution levels in that image. Min is 1. 0 means unknown.
 
 public:
-    static S32 sGlobalFormattedMemory;
+    static std::atomic<S64> sGlobalFormattedMemory;
 };
 
 #endif

@@ -34,15 +34,15 @@
 template <typename Type, typename AtomicType = std::atomic< Type > > class LLAtomicBase
 {
 public:
-    LLAtomicBase() {};
-    LLAtomicBase(Type x) { mData.store(x); }
-    ~LLAtomicBase() {};
+    LLAtomicBase() = default;
+    LLAtomicBase(Type x) noexcept : mData(x) {}
+    ~LLAtomicBase() = default;
 
-    operator const Type() { return mData; }
+    operator const Type() const noexcept { return mData.load(std::memory_order_acquire); }
 
-    Type    CurrentValue() const { return mData; }
+    Type    CurrentValue() const noexcept { return mData.load(std::memory_order_acquire); }
 
-    Type operator =(const Type& x) { mData.store(x); return mData; }
+    Type operator =(const Type& x) noexcept { mData.store(x, std::memory_order_release); return x; }
     void operator -=(Type x) { mData -= x; }
     void operator +=(Type x) { mData += x; }
     Type operator ++(int) { return mData++; }

@@ -135,6 +135,10 @@ public:
 
     LLPointer<Type>& operator =(Type* ptr)
     {
+        if (mPointer == ptr)
+        {
+            return *this;
+        }
         // copy-and-swap idiom, see http://gotw.ca/gotw/059.htm
         LLPointer temp(ptr);
         using std::swap;            // per Swappable convention
@@ -151,17 +155,24 @@ public:
     // the LLPointer<Type> operators.
     LLPointer<Type>& operator =(const LLPointer<Type>& ptr)
     {
+        if (mPointer == ptr.mPointer)
+        {
+            return *this;
+        }
         LLPointer temp(ptr);
         using std::swap;            // per Swappable convention
         swap(*this, temp);
         return *this;
     }
 
-    LLPointer<Type>& operator =(LLPointer<Type>&& ptr)
+    LLPointer<Type>& operator =(LLPointer<Type>&& ptr) noexcept
     {
-        LLPointer temp(std::move(ptr));
-        using std::swap;            // per Swappable convention
-        swap(*this, temp);
+        if (this != &ptr)
+        {
+            LLPointer temp(std::move(ptr));
+            using std::swap;            // per Swappable convention
+            swap(*this, temp);
+        }
         return *this;
     }
 
@@ -169,6 +180,10 @@ public:
     template<typename Subclass>
     LLPointer<Type>& operator =(const LLPointer<Subclass>& ptr)
     {
+        if (mPointer == ptr.get())
+        {
+            return *this;
+        }
         LLPointer temp(ptr);
         using std::swap;            // per Swappable convention
         swap(*this, temp);
@@ -176,7 +191,7 @@ public:
     }
 
     template<typename Subclass>
-    LLPointer<Type>& operator =(LLPointer<Subclass>&& ptr)
+    LLPointer<Type>& operator =(LLPointer<Subclass>&& ptr) noexcept
     {
         LLPointer temp(std::move(ptr));
         using std::swap;            // per Swappable convention
@@ -185,14 +200,14 @@ public:
     }
 
     // Just exchange the pointers, which will not change the reference counts.
-    static void swap(LLPointer<Type>& a, LLPointer<Type>& b)
+    static void swap(LLPointer<Type>& a, LLPointer<Type>& b) noexcept
     {
         using std::swap;            // per Swappable convention
         swap(a.mPointer, b.mPointer);
     }
 
     // Put swap() overload in the global namespace, per Swappable convention
-    friend void swap(LLPointer<Type>& a, LLPointer<Type>& b)
+    friend void swap(LLPointer<Type>& a, LLPointer<Type>& b) noexcept
     {
         LLPointer<Type>::swap(a, b);
     }

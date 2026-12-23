@@ -322,7 +322,7 @@ LL_FORCE_INLINE void ll_aligned_free(void* ptr)
     }
     else if constexpr (ALIGNMENT == 64)
     {
-        return ll_aligned_free_32(ptr);
+        return ll_aligned_free_64(ptr);
     }
     else
     {

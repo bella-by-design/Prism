@@ -208,7 +208,15 @@ public:
 
     // GLTF render material
     // nuanced behavior here -- if there is no render material, fall back to getGLTFMaterial, but ONLY for the getter, not the setter
-    LLGLTFMaterial* getGLTFRenderMaterial() const;
+    inline LLGLTFMaterial* getGLTFRenderMaterial() const
+    {
+        if (mGLTFRenderMaterial.notNull())
+        {
+            return mGLTFRenderMaterial;
+        }
+        llassert(getGLTFMaterialOverride() == nullptr || getGLTFMaterialOverride()->isClearedForBaseMaterial());
+        return getGLTFMaterial();
+    }
     S32 setGLTFRenderMaterial(LLGLTFMaterial* mat);
 
 public:

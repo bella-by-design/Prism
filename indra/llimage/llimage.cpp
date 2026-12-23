@@ -892,7 +892,7 @@ U32 LLImageBase::getAllocationErrors()
 // LLImageRaw
 //---------------------------------------------------------------------------
 
-S32 LLImageRaw::sRawImageCount = 0;
+std::atomic<S32> LLImageRaw::sRawImageCount{ 0 };
 
 LLImageRaw::LLImageRaw()
     : LLImageBase()
@@ -915,6 +915,7 @@ LLImageRaw::LLImageRaw(const U8* data, U16 width, U16 height, S8 components)
     {
         memcpy(getData(), data, width * height * components);
     }
+    sRawImageCount.fetch_add(1, std::memory_order_relaxed);
 }
 
 LLImageRaw::LLImageRaw(U8 *data, U16 width, U16 height, S8 components, bool no_copy)
@@ -1177,13 +1178,13 @@ bool LLImageRaw::makeAlpha()
         {
             U32 di = i * 4;
             U32 si = i * 3;
-            for (U32 j = 0; j < 3; ++j)
-            {
-                new_data[di+j] = data[si+j];
-            }
+            new_data[di + 0] = data[si + 0];
+            new_data[di + 1] = data[si + 1];
+            new_data[di + 2] = data[si + 2];
+            new_data[di + 3] = 255;
         }
 
-        setDataAndSize(new_data, getWidth(), getHeight(), 3);
+        setDataAndSize(new_data, getWidth(), getHeight(), 4);
 
         return true;
     }
@@ -1791,7 +1792,7 @@ LLPointer<LLImageRaw> LLImageRaw::scaled(S32 new_width, S32 new_height)
 {
     LLPointer<LLImageRaw> result;
 
-    LLImageDataLock lock(this);
+    LLImageDataSharedLock lock(this);
 
     S32 components = getComponents();
     if (components != 1 && components != 3 && components != 4)
@@ -2315,7 +2316,7 @@ bool LLImageRaw::createFromFile(const std::string &filename, bool j2c_lowest_mip
 //---------------------------------------------------------------------------
 
 //static
-S32 LLImageFormatted::sGlobalFormattedMemory = 0;
+std::atomic<S64> LLImageFormatted::sGlobalFormattedMemory{ 0 };
 
 LLImageFormatted::LLImageFormatted(S8 codec)
     : LLImageBase(),

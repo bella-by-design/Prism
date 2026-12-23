@@ -201,6 +201,7 @@ void LLSingletonBase::push_initializing(const char* name)
     // log BEFORE pushing so logging singletons don't cry circularity
     locked_list.log("Pushing", name);
     locked_list.get().push_back(this);
+    sInitializingCount.fetch_add(1, std::memory_order_release);
 }
 
 void LLSingletonBase::pop_initializing()
@@ -219,6 +220,7 @@ void LLSingletonBase::pop_initializing()
     LLSingletonBase* back(list.back());
     // and pop it
     list.pop_back();
+    sInitializingCount.fetch_sub(1, std::memory_order_release);
 
     // The viewer launches an open-ended number of coroutines. While we don't
     // expect most of them to initialize LLSingleton instances, our present
@@ -256,9 +258,15 @@ void LLSingletonBase::reset_initializing(list_t::size_type size)
     MasterList::LockedInitializing locked_list;
     list_t& list(locked_list.get());
 
+    U32 popped = 0;
     while (list.size() > size)
     {
         list.pop_back();
+        ++popped;
+    }
+    if (popped > 0)
+    {
+        sInitializingCount.fetch_sub(popped, std::memory_order_release);
     }
 
     // as in pop_initializing()

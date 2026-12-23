@@ -41,6 +41,7 @@
 #include "llvertexbuffer.h"
 #include "llviewertexture.h"
 #include "lldrawable.h"
+#include "lldrawpool.h"
 #include "lljoint.h"
 #include "llmodel.h"// <FS:Beq/> be defensive about UAF with skinInfo during LocalMesh
 
@@ -242,7 +243,13 @@ public:
     U32 getDrawOrderIndex() const { return mDrawOrderIndex; }
 
     // return true if this face is in an alpha draw pool
-    bool isInAlphaPool() const;
+    inline bool isInAlphaPool() const
+    {
+        const U32 pt = getPoolType();
+        return pt == LLDrawPool::POOL_ALPHA ||
+               pt == LLDrawPool::POOL_ALPHA_PRE_WATER ||
+               pt == LLDrawPool::POOL_ALPHA_POST_WATER;
+    }
 public: //aligned members
 
     // bounding box of face in drawable space

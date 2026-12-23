@@ -166,16 +166,6 @@ S32 LLPrimTextureList::takeTexture(const U8 index, LLTextureEntry* te)
     return TEM_CHANGE_TEXTURE;
 }
 
-// returns pointer to texture at 'index' slot
-LLTextureEntry* LLPrimTextureList::getTexture(const U8 index) const
-{
-    if (index < mEntryList.size())
-    {
-        return mEntryList[index];
-    }
-    return nullptr;
-}
-
 LLTextureEntry& LLPrimTextureList::getTextureRef( const U8 index ) const
 {
     if( index >= mEntryList.size() )
@@ -396,11 +386,6 @@ LLMaterialPtr LLPrimTextureList::getMaterialParams(const U8 index)
     }
 
     return LLMaterialPtr();
-}
-
-S32 LLPrimTextureList::size() const
-{
-    return static_cast<S32>(mEntryList.size());
 }
 
 // sets the size of the mEntryList container

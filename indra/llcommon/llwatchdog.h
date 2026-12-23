@@ -33,6 +33,7 @@
 #include "llmutex.h"
 #include "llsingleton.h"
 
+#include <atomic>
 #include <functional>
 
 // LLWatchdogEntry is the interface used by the tasks that
@@ -77,13 +78,17 @@ public:
     void start(std::string_view state);
     void setTimeout(F32 d);
     void ping(std::string_view state);
-    const std::string& getState() {return mPingState; }
-    std::string getLastState() const override { return mPingState; }
+    std::string getState() const { return getLastState(); }
+    std::string getLastState() const override;
 
 private:
-    LLTimer mTimer;
-    F32 mTimeout;
-    std::string mPingState;
+    static U64 nowTickMs() noexcept;
+
+    std::atomic<U64>  mTimeoutMs{ 0 };
+    std::atomic<U64>  mExpiryTickMs{ 0 };
+    std::atomic<bool> mStarted{ false };
+    std::atomic<U32>  mActiveSlot{ 0 };
+    char              mPingStateBuf[4][128];
 };
 
 class LLWatchdogTimerThread; // Defined in the cpp

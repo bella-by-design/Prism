@@ -593,17 +593,6 @@ S32 LLTextureEntry::setBaseMaterial()
     return changed;
 }
 
-LLGLTFMaterial* LLTextureEntry::getGLTFRenderMaterial() const
-{
-    if (mGLTFRenderMaterial.notNull())
-    {
-        return mGLTFRenderMaterial;
-    }
-
-    llassert(getGLTFMaterialOverride() == nullptr || getGLTFMaterialOverride()->isClearedForBaseMaterial());
-    return getGLTFMaterial();
-}
-
 S32 LLTextureEntry::setGLTFRenderMaterial(LLGLTFMaterial* mat)
 {
     if (mGLTFRenderMaterial != mat)

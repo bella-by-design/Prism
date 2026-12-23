@@ -528,6 +528,9 @@ namespace
             LLViewerTexture::updateClass();
         }
 
+        // Generate any deferred brightness/darkness normal maps before FBO/G-buffer binding
+        gBumpImageList.flushPendingUpdates();
+
         if (!throttle_periodic || (gFrameCount & 3u) == 0u)
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Image Update Bump");

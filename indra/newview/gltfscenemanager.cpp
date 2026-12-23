@@ -659,7 +659,7 @@ void GLTFSceneManager::render(Asset& asset, U8 variant)
 
         if (batches.empty())
         {
-            return;
+            continue;
         }
 
         LLGLDisable cull_face(ds == 1 ? GL_CULL_FACE : 0);
@@ -782,32 +782,39 @@ void GLTFSceneManager::bindTexture(Asset& asset, TextureType texture_type, Textu
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_GLTF("gl bind texture");
                 glBindTexture(GL_TEXTURE_2D, tex->getTexName());
+                mLastTexture[type_idx] = info.mIndex;
 
-                if (channel != -1 && texture.mSampler != -1)
-                { // set sampler state
-                    Sampler& sampler = asset.mSamplers[texture.mSampler];
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler.mWrapS);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler.mWrapT);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler.mMagFilter);
-
-                    // NOTE: do not set min filter.  Always respect client preference for min filter
-                }
-                else
+                LLImageGL* gl_tex = tex->getGLTexture();
+                if (!gl_tex || !gl_tex->hasBindlessHandle())
                 {
-                    // set default sampler state
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    if (texture.mSampler != -1)
+                    { // set sampler state
+                        Sampler& sampler = asset.mSamplers[texture.mSampler];
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler.mWrapS);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler.mWrapT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler.mMagFilter);
+
+                        // NOTE: do not set min filter.  Always respect client preference for min filter
+                    }
+                    else
+                    {
+                        // set default sampler state
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    }
                 }
             }
             else
             {
                 glBindTexture(GL_TEXTURE_2D, fallback->getTexName());
+                mLastTexture[type_idx] = -2;
             }
         }
         else
         {
             glBindTexture(GL_TEXTURE_2D, fallback->getTexName());
+            mLastTexture[type_idx] = INVALID_INDEX;
         }
     }
 }

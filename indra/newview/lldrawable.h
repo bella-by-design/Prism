@@ -87,7 +87,7 @@ public:
     const LLTextureEntry* getTextureEntry(U8 which) const { return mVObjp->getTE(which); }
     LLPointer<LLViewerObject>& getVObj()                              { return mVObjp; }
     const LLViewerObject *getVObj() const                         { return mVObjp; }
-    LLVOVolume* getVOVolume() const; // cast mVObjp tp LLVOVolume if OK
+    inline LLVOVolume*  getVOVolume() const; // cast mVObjp to LLVOVolume if OK
 
     const LLMatrix4&      getWorldMatrix() const        { return mXform.getWorldMatrix(); }
     const LLMatrix4&      getRenderMatrix() const;
@@ -277,6 +277,7 @@ public:
         ACTIVE_CHILD    = 0x02000000,
         FOR_UNLOAD      = 0x04000000, //should be unload from memory
         MIRROR          = 0x08000000, // Used as a mirror, needs a hero probe position to be calculated.
+        IS_VOLUME       = 0x10000000, // Cached mVObjp->getPCode() == LL_PCODE_VOLUME tag
     } EDrawableFlags;
 
 public:
@@ -305,6 +306,13 @@ private:
     static std::vector<LLPointer<LLDrawable> > sDeadList;
 };
 
+
+inline LLVOVolume* LLDrawable::getVOVolume() const
+{
+    return ((mState & (DEAD | IS_VOLUME)) == IS_VOLUME)
+        ? reinterpret_cast<LLVOVolume*>(mVObjp.get())
+        : nullptr;
+}
 
 inline LLFace* LLDrawable::getFace(const S32 i) const
 {

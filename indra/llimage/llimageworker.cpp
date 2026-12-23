@@ -182,12 +182,20 @@ bool ImageRequest::processRequest()
             {
                 return true; // done (failed)
             }
+            S32 target_w = mFormattedImage->getWidth();
+            S32 target_h = mFormattedImage->getHeight();
             if (mDiscardLevel >= 0)
             {
                 mFormattedImage->setDiscardLevel(mDiscardLevel);
+                if (mFormattedImage->getCodec() == IMG_CODEC_J2C && mDiscardLevel > 0)
+                {
+                    const S32 shift = llmin<S32>(mDiscardLevel, MAX_DISCARD_LEVEL);
+                    target_w = llmax<S32>(1, (target_w + (1 << shift) - 1) >> shift);
+                    target_h = llmax<S32>(1, (target_h + (1 << shift) - 1) >> shift);
+                }
             }
-            mDecodedImageRaw = new LLImageRaw(mFormattedImage->getWidth(),
-                                              mFormattedImage->getHeight(),
+            mDecodedImageRaw = new LLImageRaw(static_cast<U16>(target_w),
+                                              static_cast<U16>(target_h),
                                               mFormattedImage->getComponents());
         }
 
@@ -214,8 +222,10 @@ bool ImageRequest::processRequest()
         // Decode aux channel
         if (!mDecodedImageAux)
         {
-            mDecodedImageAux = new LLImageRaw(mFormattedImage->getWidth(),
-                                              mFormattedImage->getHeight(),
+            const U16 aux_w = mDecodedImageRaw.notNull() ? mDecodedImageRaw->getWidth() : mFormattedImage->getWidth();
+            const U16 aux_h = mDecodedImageRaw.notNull() ? mDecodedImageRaw->getHeight() : mFormattedImage->getHeight();
+            mDecodedImageAux = new LLImageRaw(aux_w,
+                                              aux_h,
                                               1);
         }
         done = mFormattedImage->decodeChannels(mDecodedImageAux, decode_time_slice, 4, 4);

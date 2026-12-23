@@ -295,7 +295,7 @@ void LLHeroProbeManager::renderProbes()
         static bool sLastMirrorCamInit = false;
         static F32 sSmoothedFrameDt = 0.016f;
         static bool sMirrorPacedByLoad = false;
-        sSmoothedFrameDt = sSmoothedFrameDt * 0.9f + llclamp(static_cast<F32>(gFrameTimeSeconds), 0.001f, 0.1f) * 0.1f;
+        sSmoothedFrameDt = sSmoothedFrameDt * 0.9f + llclamp(static_cast<F32>(gFrameIntervalSeconds), 0.001f, 0.1f) * 0.1f;
         if (!sMirrorPacedByLoad && sSmoothedFrameDt > 0.0155f)
         {
             sMirrorPacedByLoad = true;

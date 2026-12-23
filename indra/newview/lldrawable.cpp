@@ -114,7 +114,7 @@ void LLDrawable::init(bool new_entry)
     mRenderType = 0;
     mCurrentScale = LLVector3(1,1,1);
     mDistanceWRTCamera = 0.0f;
-    mState     = 0;
+    mState     = (mVObjp.notNull() && mVObjp->getPCode() == LL_PCODE_VOLUME) ? IS_VOLUME : 0;
 
     // mFaces
     mRadius = 0.f;
@@ -223,19 +223,6 @@ void LLDrawable::markDead()
 //  sDeadList.push_back(this);
 }
 
-LLVOVolume* LLDrawable::getVOVolume() const
-{
-    LLViewerObject* objectp = mVObjp;
-    if ( !isDead() && objectp && (objectp->getPCode() == LL_PCODE_VOLUME))
-    {
-        return ((LLVOVolume*)objectp);
-    }
-    else
-    {
-        return nullptr;
-    }
-}
-
 const LLMatrix4& LLDrawable::getRenderMatrix() const
 {
     return isRoot() ? getWorldMatrix() : getParent()->getWorldMatrix();
@@ -274,6 +261,7 @@ void LLDrawable::cleanupReferences()
     removeFromOctree();
 
     // Cleanup references to other objects
+    clearState(IS_VOLUME);
     mVObjp = nullptr;
     mParent = nullptr;
 }

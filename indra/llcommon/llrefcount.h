@@ -96,19 +96,20 @@ public:
     LLThreadSafeRefCount(const LLThreadSafeRefCount&);
     LLThreadSafeRefCount& operator=(const LLThreadSafeRefCount& ref)
     {
-        mRef = 0;
+        mRef.store(0, std::memory_order_relaxed);
         return *this;
     }
 
-    void ref()
+    void ref() noexcept
     {
-        mRef++;
+        mRef.fetch_add(1, std::memory_order_relaxed);
     }
 
     void unref()
     {
-        llassert(mRef >= 1);
-        if ((--mRef) == 0)
+        const S32 prev = mRef.fetch_sub(1, std::memory_order_acq_rel);
+        llassert(prev >= 1);
+        if (prev == 1)
         {
             // If we hit zero, the caller should be the only smart pointer owning the object and we can delete it.
             // It is technically possible for a vanilla pointer to mess this up, or another thread to
@@ -118,14 +119,13 @@ public:
         }
     }
 
-    S32 getNumRefs() const
+    S32 getNumRefs() const noexcept
     {
-        const S32 currentVal = mRef.CurrentValue();
-        return currentVal;
+        return mRef.load(std::memory_order_relaxed);
     }
 
 private:
-    LLAtomicS32 mRef;
+    std::atomic<S32> mRef;
 };
 
 /**

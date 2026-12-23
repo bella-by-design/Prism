@@ -790,10 +790,9 @@ size_t LLTextureCache::update(F32 max_time_ms)
     res = LLWorkerThread::update(max_time_ms);
 
     mListMutex.lock();
-    handle_list_t priorty_list = mPrioritizeWriteList; // copy list
     mPrioritizeWriteList.clear();
-    responder_list_t completed_list = mCompletedList; // copy list
-    mCompletedList.clear();
+    responder_list_t completed_list;
+    completed_list.swap(mCompletedList);
     mListMutex.unlock();
 
     // call 'completed' with workers list unlocked (may call readComplete() or writeComplete()
@@ -2075,42 +2074,48 @@ LLPointer<LLImageRaw> LLTextureCache::readFromFastCache(const LLUUID& id, S32& d
     }
     offset *= TEXTURE_FAST_CACHE_ENTRY_SIZE;
 
-    U8* data;
+    U8* data = nullptr;
     S32 head[4];
     {
         LL_PROFILE_ZONE_NAMED("Read fast cache");
-        LLMutexLock lock(&mFastCacheMutex);
-
-        openFastCache(); // only reopens if needed, lasts 10 seconds
-
-        mFastCachep->seek(APR_SET, offset);
-
-        if(mFastCachep->read(head, TEXTURE_FAST_CACHE_ENTRY_OVERHEAD) != TEXTURE_FAST_CACHE_ENTRY_OVERHEAD)
+        alignas(16) U8 entry_buf[TEXTURE_FAST_CACHE_ENTRY_SIZE];
+        S32 bytes_read = 0;
         {
-            //cache corrupted or under thread race condition
-            closeFastCache();
+            LLMutexLock lock(&mFastCacheMutex);
+
+            openFastCache(); // only reopens if needed, lasts 10 seconds
+            if (!mFastCachep)
+            {
+                return nullptr;
+            }
+            mFastCacheTimer.reset();
+            mFastCachep->seek(APR_SET, offset);
+            bytes_read = mFastCachep->read(entry_buf, TEXTURE_FAST_CACHE_ENTRY_SIZE);
+            closeFastCache(false);
+        }
+
+        if (bytes_read < TEXTURE_FAST_CACHE_ENTRY_OVERHEAD)
+        {
             return nullptr;
         }
 
+        memcpy(head, entry_buf, TEXTURE_FAST_CACHE_ENTRY_OVERHEAD);
         S32 image_size = head[0] * head[1] * head[2];
-        if(image_size <= 0
+        if (image_size <= 0
            || image_size > TEXTURE_FAST_CACHE_DATA_SIZE
-           || head[3] < 0) //invalid
+           || head[3] < 0
+           || bytes_read < TEXTURE_FAST_CACHE_ENTRY_OVERHEAD + image_size) //invalid
         {
-            closeFastCache();
             return nullptr;
         }
         discardlevel = head[3];
 
         data = (U8*)ll_aligned_malloc_16(image_size);
-        if(mFastCachep->read(data, image_size) != image_size)
+        if (!data)
         {
-            ll_aligned_free_16(data);
-            closeFastCache();
             return nullptr;
         }
-
-        closeFastCache();
+        memcpy(data, entry_buf + TEXTURE_FAST_CACHE_ENTRY_OVERHEAD, image_size);
     }
 
     // directly construct image from new buffer.
@@ -2170,38 +2175,39 @@ bool LLTextureCache::writeToFastCache(LLUUID image_id, S32 id, LLPointer<LLImage
         ++i ;
     }
 
+    LLPointer<LLImageRaw> fast_raw = raw;
     if(i)
     {
         w >>= i;
         h >>= i;
-        if(w * h *c > 0) //valid
+        if(w * h * c > 0) //valid
         {
-            // Make a duplicate to keep the original raw image untouched.
-            raw = raw->duplicate();
+            // Directly scale into a tiny destination buffer without mutating or releasing locked 'raw'
+            fast_raw = raw->scaled(w, h);
 
-            if (raw->isBufferInvalid())
+            if (fast_raw.isNull() || fast_raw->isBufferInvalid() || !fast_raw->getData())
             {
-                LL_WARNS() << "Invalid image duplicate buffer" << LL_ENDL;
+                LL_WARNS() << "Invalid scaled fast-cache buffer" << LL_ENDL;
                 return false;
             }
-
-            raw->scale(w, h);
 
             discardlevel += i ;
         }
     }
 
-    //copy data
-    memcpy(mFastCachePadBuffer, &w, sizeof(S32));
-    memcpy(mFastCachePadBuffer + sizeof(S32), &h, sizeof(S32));
-    memcpy(mFastCachePadBuffer + sizeof(S32) * 2, &c, sizeof(S32));
-    memcpy(mFastCachePadBuffer + sizeof(S32) * 3, &discardlevel, sizeof(S32));
+    // Assemble into thread-local stack buffer (eliminates multi-thread data race on mFastCachePadBuffer)
+    alignas(16) U8 entry_buf[TEXTURE_FAST_CACHE_ENTRY_SIZE];
+    memset(entry_buf, 0, sizeof(entry_buf));
+    memcpy(entry_buf, &w, sizeof(S32));
+    memcpy(entry_buf + sizeof(S32), &h, sizeof(S32));
+    memcpy(entry_buf + sizeof(S32) * 2, &c, sizeof(S32));
+    memcpy(entry_buf + sizeof(S32) * 3, &discardlevel, sizeof(S32));
 
     S32 copy_size = w * h * c;
     if(copy_size > 0) //valid
     {
         copy_size = llmin(copy_size, TEXTURE_FAST_CACHE_ENTRY_SIZE - TEXTURE_FAST_CACHE_ENTRY_OVERHEAD);
-        memcpy(mFastCachePadBuffer + TEXTURE_FAST_CACHE_ENTRY_OVERHEAD, raw->getData(), copy_size);
+        memcpy(entry_buf + TEXTURE_FAST_CACHE_ENTRY_OVERHEAD, fast_raw->getData(), copy_size);
     }
     S32 offset = id * TEXTURE_FAST_CACHE_ENTRY_SIZE;
 
@@ -2209,15 +2215,14 @@ bool LLTextureCache::writeToFastCache(LLUUID image_id, S32 id, LLPointer<LLImage
         LLMutexLock lock(&mFastCacheMutex);
 
         openFastCache();
+        if (mFastCachep)
+        {
+            mFastCacheTimer.reset();
+            mFastCachep->seek(APR_SET, offset);
+            mFastCachep->write(entry_buf, TEXTURE_FAST_CACHE_ENTRY_SIZE);
+        }
 
-        mFastCachep->seek(APR_SET, offset);
-
-        //no need to do this assertion check. When it fails, let it fail quietly.
-        //this failure could happen because other viewer removes the fast cache file when clearing cache.
-        //--> llassert_always(mFastCachep->write(mFastCachePadBuffer, TEXTURE_FAST_CACHE_ENTRY_SIZE) == TEXTURE_FAST_CACHE_ENTRY_SIZE);
-        mFastCachep->write(mFastCachePadBuffer, TEXTURE_FAST_CACHE_ENTRY_SIZE);
-
-        closeFastCache(true);
+        closeFastCache(false);
     }
 
     return true;

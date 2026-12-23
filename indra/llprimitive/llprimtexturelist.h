@@ -82,7 +82,10 @@ public:
 //  void copyTexture(const U8 index, const LLTextureEntry* entry);
 
     // returns pointer to texture at 'index' slot
-    LLTextureEntry* getTexture( const U8 index ) const;
+    inline LLTextureEntry* getTexture(const U8 index) const
+    {
+        return (index < mEntryList.size()) ? mEntryList[index] : nullptr;
+    }
     LLTextureEntry& getTextureRef( const U8 index ) const;
 
     S32 setID(const U8 index, const LLUUID& id);
@@ -110,7 +113,7 @@ public:
 
     LLMaterialPtr getMaterialParams(const U8 index);
 
-    S32 size() const;
+    inline S32 size() const { return static_cast<S32>(mEntryList.size()); }
 
 //  void forceResize(S32 new_size);
     void setSize(S32 new_size);

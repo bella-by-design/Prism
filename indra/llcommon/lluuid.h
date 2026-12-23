@@ -26,10 +26,14 @@
 #ifndef LL_LLUUID_H
 #define LL_LLUUID_H
 
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <set>
 #include <vector>
+#ifdef _MSC_VER
+#include <stdlib.h>
+#endif
 #include "stdtypes.h"
 #include "llpreprocessor.h"
 #include <boost/functional/hash.hpp>
@@ -53,7 +57,10 @@ public:
     //
     // CREATORS
     //
-    LLUUID();
+    inline LLUUID() noexcept
+    {
+        setNull();
+    }
     explicit LLUUID(const char *in_string); // Convert from string.
     explicit LLUUID(const std::string& in_string); // Convert from string.
     ~LLUUID() = default;
@@ -68,7 +75,10 @@ public:
 
     bool    set(const char *in_string, bool emit = true);   // Convert from string, if emit is false, do not emit warnings
     bool    set(const std::string& in_string, bool emit = true);    // Convert from string, if emit is false, do not emit warnings
-    void    setNull();                  // Faster than setting to LLUUID::null.
+    inline void setNull() noexcept      // Faster than setting to LLUUID::null.
+    {
+        std::memset(mData, 0, UUID_BYTES);
+    }
 
     S32     cmpTime(uuid_time_t *t1, uuid_time_t *t2);
     static void    getSystemTime(uuid_time_t *timestamp);
@@ -77,16 +87,68 @@ public:
     //
     // ACCESSORS
     //
-    bool    isNull() const;         // Faster than comparing to LLUUID::null.
-    bool    notNull() const;        // Faster than comparing to LLUUID::null.
+    inline bool isNull() const noexcept     // Faster than comparing to LLUUID::null.
+    {
+        U64 a, b;
+        std::memcpy(&a, mData, 8);
+        std::memcpy(&b, mData + 8, 8);
+        return (a | b) == 0;
+    }
+    inline bool notNull() const noexcept    // Faster than comparing to LLUUID::null.
+    {
+        U64 a, b;
+        std::memcpy(&a, mData, 8);
+        std::memcpy(&b, mData + 8, 8);
+        return (a | b) != 0;
+    }
     // JC: This is dangerous.  It allows UUIDs to be cast automatically
     // to integers, among other things.  Use isNull() or notNull().
     //      operator bool() const;
 
-    bool    operator==(const LLUUID &rhs) const;
-    bool    operator!=(const LLUUID &rhs) const;
-    bool    operator<(const LLUUID &rhs) const;
-    bool    operator>(const LLUUID &rhs) const;
+    inline bool operator==(const LLUUID &rhs) const noexcept
+    {
+        U64 a, b, ra, rb;
+        std::memcpy(&a, mData, 8);
+        std::memcpy(&b, mData + 8, 8);
+        std::memcpy(&ra, rhs.mData, 8);
+        std::memcpy(&rb, rhs.mData + 8, 8);
+        return ((a ^ ra) | (b ^ rb)) == 0;
+    }
+    inline bool operator!=(const LLUUID &rhs) const noexcept
+    {
+        return !(*this == rhs);
+    }
+    inline bool operator<(const LLUUID &rhs) const noexcept
+    {
+        U64 a, b, ra, rb;
+        std::memcpy(&a, mData, 8);
+        std::memcpy(&ra, rhs.mData, 8);
+#ifdef _MSC_VER
+        const U64 ba = _byteswap_uint64(a);
+        const U64 bra = _byteswap_uint64(ra);
+        if (ba != bra)
+        {
+            return ba < bra;
+        }
+        std::memcpy(&b, mData + 8, 8);
+        std::memcpy(&rb, rhs.mData + 8, 8);
+        return _byteswap_uint64(b) < _byteswap_uint64(rb);
+#else
+        const U64 ba = __builtin_bswap64(a);
+        const U64 bra = __builtin_bswap64(ra);
+        if (ba != bra)
+        {
+            return ba < bra;
+        }
+        std::memcpy(&b, mData + 8, 8);
+        std::memcpy(&rb, rhs.mData + 8, 8);
+        return __builtin_bswap64(b) < __builtin_bswap64(rb);
+#endif
+    }
+    inline bool operator>(const LLUUID &rhs) const noexcept
+    {
+        return rhs < *this;
+    }
 
     // xor functions. Useful since any two random uuids xored together
     // will yield a determinate third random unique id that can be

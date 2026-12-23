@@ -25,6 +25,7 @@
 #ifndef LLSINGLETON_H
 #define LLSINGLETON_H
 
+#include <atomic>
 #include <initializer_list>
 #include <list>
 #include <typeinfo>
@@ -173,6 +174,7 @@ public:
      * continue calling the rest of the deleteSingleton() methods.
      */
     static void deleteAll();
+    inline static std::atomic<U32> sInitializingCount{ 0 };
 };
 
 // Most of the time, we want LLSingleton_manage_master() to forward its
@@ -308,6 +310,7 @@ private:
         DERIVED_TYPE*   mInstance{nullptr};
     };
     typedef llthread::LockStatic<SingletonData> LockStatic;
+    inline static std::atomic<DERIVED_TYPE*> sFastInstance{ nullptr };
 
     // Allow LLParamSingleton subclass -- but NOT DERIVED_TYPE itself -- to
     // access our private members.
@@ -358,6 +361,7 @@ private:
 
             // pop this off stack of initializing singletons
             pop_initializing(lk->mInstance);
+            sFastInstance.store(lk->mInstance, std::memory_order_release);
         }
         catch (const std::exception& err)
         {
@@ -425,6 +429,7 @@ protected:
         // cleanup to deleteSingleton(), we hit crashes due to dangling
         // pointers in the MasterList.
         LockStatic lk; LL_PROFILE_MUTEX_LOCK(lk->mMutex);
+        sFastInstance.store(nullptr, std::memory_order_release);
         lk->mInstance  = nullptr;
         lk->mInitState = DELETED;
 
@@ -453,6 +458,7 @@ public:
         // Our destructor also instantiates LockStatic, requiring a recursive
         // mutex.
         LockStatic lk; LL_PROFILE_MUTEX_LOCK(lk->mMutex);
+        sFastInstance.store(nullptr, std::memory_order_release);
         // of course, only cleanup and delete if there's something there
         if (lk->mInstance)
         {
@@ -464,6 +470,13 @@ public:
 
     static DERIVED_TYPE* getInstance()
     {
+        // Lock-free steady-state fast path when already initialized and zero singletons
+        // are currently constructing/initializing (preserving 100% of capture_dependency).
+        DERIVED_TYPE* fast = sFastInstance.load(std::memory_order_acquire);
+        if (fast != nullptr && LLSingletonBase::sInitializingCount.load(std::memory_order_acquire) == 0)
+        {
+            return fast;
+        }
         //LL_PROFILE_ZONE_SCOPED_CATEGORY_THREAD; // TODO -- reenable this when we have a fix for using Tracy with coroutines
         // We know the viewer has LLSingleton dependency circularities. If you
         // feel strongly motivated to eliminate them, cheers and good luck.
@@ -598,6 +611,10 @@ public:
     // Use this to avoid accessing singletons before they can safely be constructed.
     static bool instanceExists()
     {
+        if (sFastInstance.load(std::memory_order_acquire) != nullptr)
+        {
+            return true;
+        }
         // defend any access to sData from racing threads
         LockStatic lk; LL_PROFILE_MUTEX_LOCK(lk->mMutex);
         return lk->mInitState == INITIALIZED;
@@ -710,6 +727,12 @@ public:
 
     static DERIVED_TYPE* getInstance()
     {
+        DERIVED_TYPE* fast = super::sFastInstance.load(std::memory_order_acquire);
+        if (fast != nullptr && LLSingletonBase::sInitializingCount.load(std::memory_order_acquire) == 0)
+        {
+            return fast;
+        }
+
         // In case racing threads call getInstance() at the same moment as
         // initParamSingleton(), serialize the calls.
         LockStatic lk; LL_PROFILE_MUTEX_LOCK(lk->mMutex);

@@ -520,16 +520,17 @@ LLThreadSafeRefCount::LLThreadSafeRefCount() :
 {
 }
 
-LLThreadSafeRefCount::LLThreadSafeRefCount(const LLThreadSafeRefCount& src)
+LLThreadSafeRefCount::LLThreadSafeRefCount(const LLThreadSafeRefCount& src) :
+    mRef(0)
 {
-    mRef = 0;
 }
 
 LLThreadSafeRefCount::~LLThreadSafeRefCount()
 {
-    if (mRef != 0)
+    const S32 cur = mRef.load(std::memory_order_relaxed);
+    if (cur != 0)
     {
-        LL_ERRS() << "deleting referenced object mRef = " << mRef << LL_ENDL;
+        LL_ERRS() << "deleting referenced object mRef = " << cur << LL_ENDL;
     }
 }
 

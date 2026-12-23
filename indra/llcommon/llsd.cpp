@@ -24,9 +24,11 @@
  * $/LicenseInfo$
  */
 
+#ifdef _DEBUG
 // Must turn on conditional declarations in header file so definitions end up
-// with proper linkage.
+// with proper linkage in debug builds.
 #define LLSD_DEBUG_INFO
+#endif
 #include "linden_common.h"
 #include "llsd.h"
 
@@ -69,6 +71,7 @@ namespace
 using namespace LLSDUnnamedNamespace;
 #endif
 
+#ifdef LLSD_DEBUG_INFO
 namespace llsd
 {
 
@@ -80,6 +83,10 @@ S32 sLLSDNetObjects = 0;
 
 #define ALLOC_LLSD_OBJECT           { llsd::sLLSDNetObjects++;  llsd::sLLSDAllocationCount++;   }
 #define FREE_LLSD_OBJECT            { llsd::sLLSDNetObjects--;                                  }
+#else
+#define ALLOC_LLSD_OBJECT           ((void)0)
+#define FREE_LLSD_OBJECT            ((void)0)
+#endif
 
 class LLSD::Impl
     /**< This class is the abstract base class of the implementation of LLSD
@@ -602,11 +609,13 @@ namespace
     {
         std::cout << "Map size: " << mData.size() << std::endl;
 
+#ifdef LLSD_DEBUG_INFO
         std::cout << "LLSD Net Objects: " << llsd::sLLSDNetObjects << std::endl;
         std::cout << "LLSD allocations: " << llsd::sLLSDAllocationCount << std::endl;
 
         std::cout << "LLSD::Impl Net Objects: " << sOutstandingCount << std::endl;
         std::cout << "LLSD::Impl allocations: " << sAllocationCount << std::endl;
+#endif
 
         Impl::dumpStats();
     }
@@ -810,8 +819,10 @@ namespace
 LLSD::Impl::Impl()
     : mUseCount(0)
 {
+#ifdef LLSD_DEBUG_INFO
     ++sAllocationCount;
     ++sOutstandingCount;
+#endif
 }
 
 LLSD::Impl::Impl(StaticAllocationMarker)
@@ -821,7 +832,9 @@ LLSD::Impl::Impl(StaticAllocationMarker)
 
 LLSD::Impl::~Impl()
 {
+#ifdef LLSD_DEBUG_INFO
     --sOutstandingCount;
+#endif
 }
 
 void LLSD::Impl::destruct(Impl*& var)
@@ -1293,11 +1306,13 @@ LLSD::Real string_to_real(std::string_view in_string)
     return ((EOF == c) ? v : 0.0);
 }
 
+#ifdef LLSD_DEBUG_INFO
 U32 allocationCount()                               { return LLSD::Impl::sAllocationCount; }
 U32 outstandingCount()                              { return LLSD::Impl::sOutstandingCount; }
 
 // Diagnostic dump of contents in an LLSD object
 void dumpStats(const LLSD& llsd)                    { LLSD::Impl::getImpl(llsd).dumpStats(); }
+#endif
 
 } // namespace llsd
 

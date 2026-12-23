@@ -99,14 +99,22 @@ std::string LLWatchdogEntry::getThreadName() const
 }
 
 // LLWatchdogTimeout
-// const std::string UNINIT_STRING = "uninitialized";
 const char *UNINIT_STRING = "uninitialized";
 
-LLWatchdogTimeout::LLWatchdogTimeout(const std::string& thread_name) :
-    LLWatchdogEntry(thread_name),
-    mTimeout(0.0f),
-    mPingState(UNINIT_STRING)
+U64 LLWatchdogTimeout::nowTickMs() noexcept
 {
+#ifdef LL_WINDOWS
+    return static_cast<U64>(::GetTickCount64());
+#else
+    return static_cast<U64>(LLTimer::getTotalTime() / 1000ULL);
+#endif
+}
+
+LLWatchdogTimeout::LLWatchdogTimeout(const std::string& thread_name) :
+    LLWatchdogEntry(thread_name)
+{
+    memset(mPingStateBuf, 0, sizeof(mPingStateBuf));
+    strncpy(mPingStateBuf[0], UNINIT_STRING, sizeof(mPingStateBuf[0]) - 1);
 }
 
 LLWatchdogTimeout::~LLWatchdogTimeout()
@@ -115,32 +123,38 @@ LLWatchdogTimeout::~LLWatchdogTimeout()
 
 bool LLWatchdogTimeout::isAlive() const
 {
-    return (mTimer.getStarted() && !mTimer.hasExpired());
+    return mStarted.load(std::memory_order_acquire) && !hasExpired();
 }
 
 bool LLWatchdogTimeout::hasExpired() const
 {
-    return mTimer.hasExpired();
+    if (!mStarted.load(std::memory_order_acquire))
+    {
+        return false;
+    }
+    return nowTickMs() > mExpiryTickMs.load(std::memory_order_relaxed);
 }
 
 bool LLWatchdogTimeout::started() const
 {
-    return mTimer.getStarted();
+    return mStarted.load(std::memory_order_acquire);
 }
 
 void LLWatchdogTimeout::reset()
 {
-    mTimer.setTimerExpirySec(mTimeout);
+    const U64 timeout_ms = mTimeoutMs.load(std::memory_order_relaxed);
+    mExpiryTickMs.store(nowTickMs() + timeout_ms, std::memory_order_relaxed);
 }
 
 void LLWatchdogTimeout::setTimeout(F32 d)
 {
-    mTimeout = d;
+    const U64 ms = (d > 0.f) ? static_cast<U64>(d * 1000.f) : 0ULL;
+    mTimeoutMs.store(ms, std::memory_order_relaxed);
 }
 
 void LLWatchdogTimeout::start(std::string_view state)
 {
-    if (mTimeout == 0)
+    if (mTimeoutMs.load(std::memory_order_relaxed) == 0)
     {
         LL_WARNS() << "Cant' start watchdog entry - no timeout set" << LL_ENDL;
         return;
@@ -149,24 +163,33 @@ void LLWatchdogTimeout::start(std::string_view state)
     // After LLWatchdogEntry::start() is called
     // LLWatchdogTimeout::isAlive() will be called asynchronously.
     ping(state);
-    mTimer.start();
-    mTimer.setTimerExpirySec(mTimeout); // timer expiration set to 0 by start()
+    mStarted.store(true, std::memory_order_release);
     LLWatchdogEntry::start();
 }
 
 void LLWatchdogTimeout::stop()
 {
     LLWatchdogEntry::stop();
-    mTimer.stop();
+    mStarted.store(false, std::memory_order_release);
 }
 
 void LLWatchdogTimeout::ping(std::string_view state)
 {
     if (!state.empty())
     {
-        mPingState = state;
+        const U32 next_slot = (mActiveSlot.load(std::memory_order_relaxed) + 1u) & 3u;
+        const size_t copy_len = llmin<size_t>(state.size(), sizeof(mPingStateBuf[0]) - 1);
+        memcpy(mPingStateBuf[next_slot], state.data(), copy_len);
+        mPingStateBuf[next_slot][copy_len] = '\0';
+        mActiveSlot.store(next_slot, std::memory_order_release);
     }
     reset();
+}
+
+std::string LLWatchdogTimeout::getLastState() const
+{
+    const U32 slot = mActiveSlot.load(std::memory_order_acquire) & 3u;
+    return std::string(mPingStateBuf[slot]);
 }
 
 // LLWatchdog

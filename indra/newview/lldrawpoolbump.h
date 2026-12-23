@@ -135,6 +135,7 @@ public:
     void        destroyGL();
     void        restoreGL();
     void        updateImages();
+    void        flushPendingUpdates();
 
 
     LLViewerTexture*    getBrightnessDarknessImage(LLViewerFetchedTexture* src_image, U8 bump_code);
@@ -149,9 +150,15 @@ private:
     static void onSourceUpdated( LLViewerTexture *src_vi, EBumpEffect bump );
 
 private:
+    struct PendingBumpUpdate
+    {
+        LLPointer<LLViewerFetchedTexture> mSrc;
+        EBumpEffect mBumpCode;
+    };
     typedef std::unordered_map<LLUUID, LLPointer<LLViewerTexture> > bump_image_map_t;
     bump_image_map_t mBrightnessEntries;
     bump_image_map_t mDarknessEntries;
+    std::vector<PendingBumpUpdate> mPendingUpdates;
     static LLRenderTarget sRenderTarget;
 };
 

@@ -34,6 +34,8 @@
 #include "stdtypes.h"
 #include "SDL3/SDL_events.h"
 
+struct SDL_Gamepad;
+
 // For reference, here are the RAW indices of the various input channels
 // of a standard XBox controller.  Button (N) is numbered in parentheses,
 // whereas axisN has N+ and N- labels.
@@ -420,14 +422,17 @@ public:
         const int mJoystickID { -1 };
         const std::string mGUID;
         const std::string mName;
+        SDL_Gamepad* mGamepad { nullptr };
         Options mOptions;
         State mState;
 
     public:
-        Device(int joystickID, const std::string& guid, const std::string& name);
+        Device(int joystickID, const std::string& guid, const std::string& name, SDL_Gamepad* gamepad = nullptr);
         int getJoystickID() const { return mJoystickID; }
         std::string getGUID() const { return mGUID; }
         std::string getName() const { return mName; }
+        SDL_Gamepad* getGamepad() const { return mGamepad; }
+        void closeGamepad();
         const Options& getOptions() const { return mOptions; }
         const State& getState() const { return mState; }
 
@@ -590,11 +595,22 @@ public:
         U32 mMouseButtonBits { 0 }; // press-n-holds
         U32 mControlFlags { 0 };    // translation into AGENT_CONRTOL bits
         bool mIsRunning { false };
+        bool mShiftModifierHeld { false }; // true while "Shift modifier" (e.g. LB in Captive mode) is held
+
+        // Continuous signed magnitudes ([-1, 1]) for fine analog movement tiers.
+        F32 mAdvanceAmplitude { 0.f };
+        F32 mStrafeAmplitude { 0.f };
+        F32 mUpAmplitude { 0.f };
 
         // Signed magnitudes ([-1, 1]) of the inputs that set YAW/PITCH bits
         // in mControlFlags'. Used to modulate turn speeds.
         F32 mYawAmplitude { 0.f };
         F32 mPitchAmplitude { 0.f };
+
+        // Independent 3rd-person camera orbit magnitudes ([-1, 1]), e.g. Right Stick
+        // in Seated/Vehicle (Captive) mode so camera look does not steer the vehicle.
+        F32 mCameraOrbitYaw { 0.f };
+        F32 mCameraOrbitPitch { 0.f };
 
         // Signed magnitudes ([-1, 1]) of "Mouse left/right"/"Mouse up/down"
         // (CONTROL_MODE_CURSOR only) -- drive the on-screen cursor rather than an
@@ -708,14 +724,23 @@ public:
     static bool isFlycamRollAllowed();
     static void setFlycamRollAllowed(bool allowed);
 
-    // Per-mode speed multiplier (the "Slow".."Fast" preferences slider), only
-    // meaningful for:
-    //   FlyCam:    camera move/turn speed (see LLFlycam::mSpeedFactor)
-    //   Mouselook: turn/look speed (see LLAgent::applyExternalActions())
-    //   Avatar:    turn speed (see LLAgent::applyExternalActions())
+    // Per-mode speed multiplier (the "Slow".."Fast" preferences slider), meaningful
+    // across FlyCam, Mouselook, Avatar, Captive (3rd-person camera orbit), and Cursor.
     // Range [0.5, 2.0]; defaults to 1.0 when absent.
     static F32 getSpeedFactor(const std::string& mode);
     static void setSpeedFactor(const std::string& mode, F32 speed_factor);
+
+    // Global analog precision response curve exponent (gamma in [1.0, 2.5], default 1.6).
+    // 1.0 = strictly linear; >1.0 expands fine micro-input precision near stick center
+    // while keeping 100% speed at full deflection.
+    static F32 getResponseCurve();
+    static void setResponseCurve(F32 gamma);
+    static F32 applyResponseCurve(F32 normalized, F32 gamma);
+
+    // Global SDL3 gamepad rumble intensity ([0.0, 1.0], default 0.5; 0.0 = Off).
+    static F32 getRumbleStrength();
+    static void setRumbleStrength(F32 strength);
+    static void triggerRumblePulse(F32 low_freq, F32 high_freq, U32 duration_ms);
 
     // FlyCam-only flag: whether a centered crosshair is drawn over the 3D view
     // while flycam is engaged (see LLViewerWindow::draw() /

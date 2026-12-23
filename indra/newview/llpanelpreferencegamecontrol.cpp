@@ -117,6 +117,7 @@ namespace
             { "BUTTON_START",  { 0x21F8 } },  // PF_GAMEPAD_START  (menu right)
             // Misc / paddles / touchpad
             { "BUTTON_15",       { 0x2212 } },  // PF_GAMEPAD_M1 (Misc1)
+            { "BUTTON_MISC1",    { 0x2212 } },  // PF_GAMEPAD_M1 (Misc1)
             { "BUTTON_PADDLE1",  { 0x2277 } },  // PF_GAMEPAD_R4
             { "BUTTON_PADDLE2",  { 0x2276 } },  // PF_GAMEPAD_L4
             { "BUTTON_PADDLE3",  { 0x2279 } },  // PF_GAMEPAD_R5
@@ -754,12 +755,26 @@ bool LLPanelPreferenceGameControl::postBuild()
             populateActionMappings();
         });
 
-    // Shared by FlyCam, Mouselook, and Avatar: applies to whichever mode is being edited.
+    // Shared across all modes: applies to whichever mode is being edited.
     mSliderSpeedFactor = getChild<LLSliderCtrl>("speed_factor");
     mSliderSpeedFactor->setCommitCallback([this](LLUICtrl*, const LLSD&)
         { LLGameControl::setSpeedFactor(currentEditMode(), (F32)mSliderSpeedFactor->getValue().asReal()); });
     mSpeedSlowLabel = getChild<LLTextBox>("speed_slow_label");
     mSpeedFastLabel = getChild<LLTextBox>("speed_fast_label");
+
+    mSliderResponseCurve = getChild<LLSliderCtrl>("response_curve");
+    mSliderResponseCurve->setCommitCallback([this](LLUICtrl*, const LLSD&)
+        { LLGameControl::setResponseCurve((F32)mSliderResponseCurve->getValue().asReal()); });
+
+    mSliderRumbleStrength = getChild<LLSliderCtrl>("rumble_strength");
+    mSliderRumbleStrength->setCommitCallback([this](LLUICtrl*, const LLSD&)
+        {
+            LLGameControl::setRumbleStrength((F32)mSliderRumbleStrength->getValue().asReal());
+        });
+    mSliderRumbleStrength->setSliderMouseUpCallback([](LLUICtrl*, const LLSD&)
+        {
+            LLGameControl::triggerRumblePulse(0.35f, 0.55f, 60);
+        });
 
     mCheckFlycamCrosshair = getChild<LLCheckBoxCtrl>("flycam_crosshair");
     mCheckFlycamCrosshair->setCommitCallback([this](LLUICtrl*, const LLSD&)
@@ -841,6 +856,7 @@ bool LLPanelPreferenceGameControl::postBuild()
     mMouselookBinaryActionSelector = getChild<LLComboBox>("mouselook_binary_action_selector");
     mFlycamAnalogActionSelector = getChild<LLComboBox>("flycam_analog_action_selector");
     mFlycamBinaryActionSelector = getChild<LLComboBox>("flycam_binary_action_selector");
+    mCaptiveAnalogActionSelector = getChild<LLComboBox>("sit_analog_action_selector");
     mCaptiveBinaryActionSelector = getChild<LLComboBox>("sit_binary_action_selector");
     mCursorAnalogActionSelector = getChild<LLComboBox>("cursor_analog_action_selector");
     mCursorBinaryActionSelector = getChild<LLComboBox>("cursor_binary_action_selector");
@@ -919,8 +935,16 @@ bool LLPanelPreferenceGameControl::postBuild()
 // Loads current LLGameControl state into UI controls and refreshes all tables.
 void LLPanelPreferenceGameControl::onOpen(const LLSD& key)
 {
-    // Sync checkbox with current LLGameControl state
+    // Sync controls with current LLGameControl state
     mCheckGameControlToServer->setValue(LLGameControl::sendToServer());
+    if (mSliderResponseCurve)
+    {
+        mSliderResponseCurve->setValue(LLGameControl::getResponseCurve());
+    }
+    if (mSliderRumbleStrength)
+    {
+        mSliderRumbleStrength->setValue(LLGameControl::getRumbleStrength());
+    }
 
     clearSelectionState();
 
@@ -1154,16 +1178,12 @@ LLComboBox* LLPanelPreferenceGameControl::actionSelectorForMode(bool axis, const
     bool flycam = (mode == "FlyCam");
     bool mouselook = (mode == "Mouselook");
     bool cursor = (mode == "Cursor");
-    // Avatar and Captive share the same axis actions (see llgamecontrol.cpp);
-    // Mouselook and Cursor each have their own axis-action selector too, since
-    // Cursor swaps in "Mouse left/right"/"Mouse up/down" for Strafe/Advance.
-    // Each mode has its own button-action selector so their button sets can
-    // diverge (e.g. Captive swaps in "Stand" for "Jump", Cursor adds "Mouse
-    // click left/right").
+    bool captive = (mode == "Captive");
     if (axis)
         return flycam ? mFlycamAnalogActionSelector
             : mouselook ? mMouselookAnalogActionSelector
             : cursor ? mCursorAnalogActionSelector
+            : captive ? mCaptiveAnalogActionSelector
             : mAnalogActionSelector;
     if (mouselook)
         return mMouselookBinaryActionSelector;
@@ -1171,7 +1191,7 @@ LLComboBox* LLPanelPreferenceGameControl::actionSelectorForMode(bool axis, const
         return mFlycamBinaryActionSelector;
     if (cursor)
         return mCursorBinaryActionSelector;
-    return (mode == "Captive") ? mCaptiveBinaryActionSelector : mBinaryActionSelector;
+    return captive ? mCaptiveBinaryActionSelector : mBinaryActionSelector;
 }
 
 // Rebuilds the two Actions tables for the current mode: axis actions in the top
@@ -1302,16 +1322,25 @@ void LLPanelPreferenceGameControl::updateActionModeEnabledUI()
     mActionMappingsButtons->setEnabled(enabled);
     mRestoreActionsDefaults->setEnabled(enabled);
 
-    // Roll, the crosshair, and cursor hiding are only meaningful for FlyCam, and the speed
-    // slider for FlyCam, Mouselook, and Avatar: hide them for every other mode.
+    // Roll, the crosshair, and cursor hiding are only meaningful for FlyCam;
+    // SpeedFactor applies to all modes (FlyCam, Mouselook, Avatar, Captive camera orbit, and Cursor).
     bool is_flycam = (mode == "FlyCam");
-    bool has_speed_factor = is_flycam || (mode == "Mouselook") || (mode == "Avatar");
+    bool has_speed_factor = is_flycam || (mode == "Mouselook") || (mode == "Avatar")
+        || (mode == "Captive") || (mode == "Cursor");
     mCheckFlycamAllowRoll->setVisible(is_flycam);
     mCheckFlycamCrosshair->setVisible(is_flycam);
     mCheckFlycamHideCursor->setVisible(is_flycam);
     mSliderSpeedFactor->setVisible(has_speed_factor);
     mSpeedSlowLabel->setVisible(has_speed_factor);
     mSpeedFastLabel->setVisible(has_speed_factor);
+    if (mSliderResponseCurve)
+    {
+        mSliderResponseCurve->setValue(LLGameControl::getResponseCurve());
+    }
+    if (mSliderRumbleStrength)
+    {
+        mSliderRumbleStrength->setValue(LLGameControl::getRumbleStrength());
+    }
     if (is_flycam)
     {
         mCheckFlycamAllowRoll->set(LLGameControl::isFlycamRollAllowed());
@@ -2045,10 +2074,12 @@ void LLPanelPreferenceGameControl::onResetActionsToDefaults()
         LLGameControl::setFlycamCrosshairEnabled(false);
         LLGameControl::setFlycamHideCursorEnabled(true);
     }
-    if (mode == "FlyCam" || mode == "Mouselook" || mode == "Avatar")
+    if (mode == "FlyCam" || mode == "Mouselook" || mode == "Avatar" || mode == "Captive" || mode == "Cursor")
     {
         LLGameControl::setSpeedFactor(mode, 1.0f);
     }
+    LLGameControl::setResponseCurve(1.60f);
+    LLGameControl::setRumbleStrength(0.50f);
     populateActionMappings();
     updateActionModeEnabledUI(); // syncs mCheckFlycamAllowRoll with the reset value above
 

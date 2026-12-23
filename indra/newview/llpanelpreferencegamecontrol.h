@@ -180,7 +180,9 @@ private:
     LLComboBox* mActionMode { nullptr };            // selects which mode's mappings are edited
     LLCheckBoxCtrl* mCheckActionModeEnabled { nullptr };  // enables/disables the selected mode
     LLCheckBoxCtrl* mCheckFlycamAllowRoll { nullptr };  // FlyCam-only: allows Roll input; hidden for other modes
-    LLSliderCtrl* mSliderSpeedFactor { nullptr };  // FlyCam/Mouselook/Avatar-only: "Slow".."Fast" speed multiplier; hidden for other modes
+    LLSliderCtrl* mSliderSpeedFactor { nullptr };  // Per-mode "Slow".."Fast" speed multiplier
+    LLSliderCtrl* mSliderResponseCurve { nullptr }; // Global precision response curve (1.0..2.5)
+    LLSliderCtrl* mSliderRumbleStrength { nullptr }; // Global SDL3 rumble strength (0.0..1.0)
     LLTextBox* mSpeedSlowLabel { nullptr };        // "Slow"/"Fast" labels shown/hidden with mSliderSpeedFactor
     LLTextBox* mSpeedFastLabel { nullptr };
     LLCheckBoxCtrl* mCheckFlycamCrosshair { nullptr };  // FlyCam-only: draws a centered crosshair while flying; hidden for other modes
@@ -259,7 +261,8 @@ private:
     LLComboBox* mMouselookBinaryActionSelector { nullptr }; // Mouselook button actions
     LLComboBox* mFlycamAnalogActionSelector { nullptr };  // FlyCam axis actions
     LLComboBox* mFlycamBinaryActionSelector { nullptr };  // FlyCam button actions
-    LLComboBox* mCaptiveBinaryActionSelector { nullptr }; // Captive (sitting) button actions
+    LLComboBox* mCaptiveAnalogActionSelector { nullptr }; // Captive (sitting/vehicle) axis actions
+    LLComboBox* mCaptiveBinaryActionSelector { nullptr }; // Captive (sitting/vehicle) button actions
     LLComboBox* mCursorAnalogActionSelector { nullptr };   // Cursor-mode axis actions
     LLComboBox* mCursorBinaryActionSelector { nullptr };   // Cursor-mode button actions
 

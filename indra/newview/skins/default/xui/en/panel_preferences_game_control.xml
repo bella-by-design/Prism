@@ -143,6 +143,54 @@
                 tool_tip="Restores the default action mappings for the current mode."/>
             <text
                 type="string"
+                name="curve_label"
+                layout="topleft"
+                follows="top|left"
+                top="31"
+                left="6"
+                height="16"
+                width="44">Curve:</text>
+            <slider
+                name="response_curve"
+                layout="topleft"
+                follows="top|left"
+                top="30"
+                left="52"
+                height="16"
+                width="154"
+                min_val="1.0"
+                max_val="2.5"
+                initial_value="1.6"
+                increment="0.05"
+                decimal_digits="2"
+                show_text="true"
+                tool_tip="Analog stick precision response curve (1.00 = Linear, 1.60 = Balanced Precision, 2.50 = Maximum Fine Micro-Control)."/>
+            <text
+                type="string"
+                name="rumble_label"
+                layout="topleft"
+                follows="top|left"
+                top="49"
+                left="6"
+                height="16"
+                width="44">Rumble:</text>
+            <slider
+                name="rumble_strength"
+                layout="topleft"
+                follows="top|left"
+                top="48"
+                left="52"
+                height="16"
+                width="154"
+                min_val="0.0"
+                max_val="1.0"
+                initial_value="0.5"
+                increment="0.05"
+                decimal_digits="2"
+                show_text="true"
+                tool_tip="Controller rumble feedback strength (0.00 = Off, 0.50 = Subtle, 1.00 = Full)."/>
+            <text
+                type="string"
                 name="current_mode_indicator"
                 layout="topleft"
                 follows="top|left|right"
@@ -533,6 +581,14 @@
             name="axis_righty"
             value="AXIS_RIGHTY"/>
         <combo_box.item
+            label="L Trigger ↘"
+            name="axis_left_trigger"
+            value="AXIS_LEFT_TRIGGER"/>
+        <combo_box.item
+            label="R Trigger ↙"
+            name="axis_right_trigger"
+            value="AXIS_RIGHT_TRIGGER"/>
+        <combo_box.item
             label="Triggers ↘↙"
             name="axis_triggers"
             value="AXIS_TRIGGERS"/>
@@ -631,6 +687,14 @@
             name="Scroll"
             value="Scroll +/-"/>
         <combo_box.item
+            label="Camera orbit ↔"
+            name="Camera orbit left/right"
+            value="Camera orbit left/right"/>
+        <combo_box.item
+            label="Camera orbit ↕"
+            name="Camera orbit up/down"
+            value="Camera orbit up/down"/>
+        <combo_box.item
             label="None"
             name="None"
             value="None"/>
@@ -702,7 +766,7 @@
         <combo_box.item
             label="Misc1"
             name="BUTTON_15"
-            value="BUTTON_15"/>
+            value="BUTTON_MISC1"/>
         <combo_box.item
             label="Paddle 1"
             name="BUTTON_16"
@@ -893,6 +957,10 @@
             name="Scroll -"
             value="Scroll -"/>
         <combo_box.item
+            label="Drift / Shift"
+            name="Shift modifier"
+            value="Shift modifier"/>
+        <combo_box.item
             label="None"
             name="None"
             value="None"/>
@@ -1023,19 +1091,70 @@
             value="None"/>
     </combo_box>
     <combo_box
+        name="sit_analog_action_selector"
+        width="380"
+        height="18">
+        <combo_box.item
+            label="Gas / Brake ↕"
+            name="Advance forward/back"
+            value="Advance forward/back"/>
+        <combo_box.item
+            label="Steer / Turn ↔"
+            name="Turn left/right"
+            value="Turn left/right"/>
+        <combo_box.item
+            label="Camera orbit ↔"
+            name="Camera orbit left/right"
+            value="Camera orbit left/right"/>
+        <combo_box.item
+            label="Camera orbit ↕"
+            name="Camera orbit up/down"
+            value="Camera orbit up/down"/>
+        <combo_box.item
+            label="Strafe ↔"
+            name="Strafe left/right"
+            value="Strafe left/right"/>
+        <combo_box.item
+            label="Look ↕"
+            name="Look up/down"
+            value="Look up/down"/>
+        <combo_box.item
+            label="Fly ↕"
+            name="Fly up/down"
+            value="Fly up/down"/>
+        <combo_box.item
+            label="Zoom -/+"
+            name="Zoom +/-"
+            value="Zoom +/-"/>
+        <combo_box.item
+            label="Scroll -/+"
+            name="Scroll +/-"
+            value="Scroll +/-"/>
+        <combo_box.item
+            label="None"
+            name="None"
+            value="None"/>
+    </combo_box>
+    <combo_box
         name="sit_binary_action_selector"
         width="380"
         height="18">
         <combo_box.item
+            label="Shift Up / Fly ↑"
+            name="Fly up"
+            value="Fly up"/>
+        <combo_box.item
+            label="Shift Down / Fly ↓"
+            name="Fly down"
+            value="Fly down"/>
+        <combo_box.item
+            label="Drift / Shift"
+            name="Shift modifier"
+            value="Shift modifier"/>
+        <combo_box.item
             label="Stand"
             name="Toggle Sit"
             value="Toggle sit"/>
-        <!-- TODO: implement Interact feature
-        <combo_box.item
-            label="Interact"
-            name="Interact"
-            value="Interact"/>
-        -->
         <combo_box.item
             label="Toggle speak"
             name="Toggle speak"
@@ -1053,6 +1172,38 @@
             name="Toggle mouse cursor"
             value="Toggle mouse cursor"/>
         <combo_box.item
+            label="Mouse left"
+            name="Mouse click left"
+            value="Mouse click left"/>
+        <combo_box.item
+            label="Mouse right"
+            name="Mouse click right"
+            value="Mouse click right"/>
+        <combo_box.item
+            label="Advance ↑"
+            name="Advance forward"
+            value="Advance forward"/>
+        <combo_box.item
+            label="Retreat ↓"
+            name="Advance back"
+            value="Advance back"/>
+        <combo_box.item
+            label="Strafe ←"
+            name="Strafe left"
+            value="Strafe left"/>
+        <combo_box.item
+            label="Strafe →"
+            name="Strafe right"
+            value="Strafe right"/>
+        <combo_box.item
+            label="Turn ←"
+            name="Turn left"
+            value="Turn left"/>
+        <combo_box.item
+            label="Turn →"
+            name="Turn right"
+            value="Turn right"/>
+        <combo_box.item
             label="Zoom +"
             name="Zoom +"
             value="Zoom +"/>
@@ -1060,6 +1211,10 @@
             label="Zoom -"
             name="Zoom -"
             value="Zoom -"/>
+        <combo_box.item
+            label="ESC"
+            name="ESC"
+            value="ESC"/>
         <combo_box.item
             label="None"
             name="None"

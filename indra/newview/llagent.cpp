@@ -922,6 +922,40 @@ void LLAgent::moveUp(S32 direction)
 }
 
 //-----------------------------------------------------------------------------
+// moveUpNudge()
+//-----------------------------------------------------------------------------
+void LLAgent::moveUpNudge(S32 direction)
+{
+// [RLVa:KB] - Checked: RLVa-2.2 (@jump)
+    if ( (!RlvActions::canJump()) && (direction > 0) && (!getFlying()) )
+    {
+        return;
+    }
+// [/RLVa:KB]
+
+    mMoveTimer.reset();
+    LLFirstUse::notMoving(false);
+    ageChat();
+
+    gAgentCamera.setUpKey(LLAgentCamera::directionToKey(direction));
+
+    if (direction > 0)
+    {
+        setControlFlags(AGENT_CONTROL_NUDGE_UP_POS);
+        mCrouch = false;
+    }
+    else if (direction < 0)
+    {
+        setControlFlags(AGENT_CONTROL_NUDGE_UP_NEG);
+    }
+
+    if (!mCrouch && !isSitting())
+    {
+        gAgentCamera.resetView(true, false, true);
+    }
+}
+
+//-----------------------------------------------------------------------------
 // moveYaw()
 //-----------------------------------------------------------------------------
 void LLAgent::moveYaw(F32 mag, bool reset_view)
@@ -6194,11 +6228,13 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
     if (misc_actions & LLGameControl::AVATAR_ACTION_TOGGLE_FLY)
     {
         setFlying(!getFlying());
+        LLGameControl::triggerRumblePulse(0.20f, 0.35f, 35);
     }
 
     if (misc_actions & LLGameControl::AVATAR_ACTION_TOGGLE_FLYCAM)
     {
         toggleFlycam();
+        LLGameControl::triggerRumblePulse(0.25f, 0.45f, 40);
     }
 
     if (misc_actions & LLGameControl::AVATAR_ACTION_TOGGLE_SIT)
@@ -6215,6 +6251,7 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
         {
             sitDown();
         }
+        LLGameControl::triggerRumblePulse(0.30f, 0.40f, 45);
     }
 
     if (misc_actions & LLGameControl::AVATAR_ACTION_TOGGLE_SPEAK)
@@ -6233,11 +6270,13 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
         {
             gAgentCamera.changeCameraToDefault();
         }
+        LLGameControl::triggerRumblePulse(0.20f, 0.40f, 35);
     }
 
     if (misc_actions & LLGameControl::AVATAR_ACTION_TOGGLE_MOUSE_CURSOR)
     {
         toggleMouseCursorMode();
+        LLGameControl::triggerRumblePulse(0.15f, 0.35f, 30);
     }
 
     if (misc_actions & LLGameControl::AVATAR_ACTION_ESCAPE)
@@ -6246,96 +6285,125 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
     }
 
     // CONTROL_MODE_CURSOR: drive the actual on-screen cursor from
-    // actions.mMouseCursorDX/DY (the analog deflection of whatever's bound to "Mouse
-    // left/right"/"Mouse up/down") BEFORE the click dispatch below, so a synthesized
-    // click lands wherever the stick just moved the cursor to, in the same frame.
+    // actions.mMouseCursorDX/DY (curved analog deflection) with sub-pixel
+    // accumulation so fine micro-tilts (< 1 px/frame at high FPS) glide smoothly
+    // instead of truncating to zero.
     if (LLGameControl::getAgentControlMode() == LLGameControl::CONTROL_MODE_CURSOR)
     {
-        constexpr F32 MOUSE_CURSOR_PIXELS_PER_SEC = 1200.f;
+        constexpr F32 MOUSE_CURSOR_PIXELS_PER_SEC = 1500.f;
+        const F32 cursor_speed_factor = LLGameControl::getSpeedFactor(
+            LLGameControl::getModeName(LLGameControl::CONTROL_MODE_CURSOR));
         U64 mouse_cursor_now = LLFrameTimer::getTotalTime();
         F32 mouse_cursor_dt = (mLastMouseCursorUpdate == 0)
-            ? 0.f : F32(mouse_cursor_now - mLastMouseCursorUpdate) / (F32)(USEC_PER_SEC);
+            ? 0.f : llmin(F32(mouse_cursor_now - mLastMouseCursorUpdate) / (F32)(USEC_PER_SEC), 0.1f);
         mLastMouseCursorUpdate = mouse_cursor_now;
 
         if (actions.mMouseCursorDX != 0.f || actions.mMouseCursorDY != 0.f)
         {
-            LLCoordGL cursor_pos = gViewerWindow->getCurrentMouse();
-            S32 new_x = cursor_pos.mX + ll_round(actions.mMouseCursorDX * MOUSE_CURSOR_PIXELS_PER_SEC * mouse_cursor_dt);
-            // LLCoordGL's Y increases upward, but mMouseCursorDY is in screen-frame
-            // (Y increases downward, same as CURSOR_DY/CURSOR_PY on the wire), so it
-            // subtracts here rather than adds.
-            S32 new_y = cursor_pos.mY - ll_round(actions.mMouseCursorDY * MOUSE_CURSOR_PIXELS_PER_SEC * mouse_cursor_dt);
-            gViewerWindow->moveCursorTo(new_x, new_y);
+            mMouseCursorSubPixelX += actions.mMouseCursorDX * MOUSE_CURSOR_PIXELS_PER_SEC * cursor_speed_factor * mouse_cursor_dt;
+            mMouseCursorSubPixelY -= actions.mMouseCursorDY * MOUSE_CURSOR_PIXELS_PER_SEC * cursor_speed_factor * mouse_cursor_dt;
+
+            const S32 step_x = (S32)std::trunc(mMouseCursorSubPixelX);
+            const S32 step_y = (S32)std::trunc(mMouseCursorSubPixelY);
+            if (step_x != 0 || step_y != 0)
+            {
+                mMouseCursorSubPixelX -= (F32)step_x;
+                mMouseCursorSubPixelY -= (F32)step_y;
+                LLCoordGL cursor_pos = gViewerWindow->getCurrentMouse();
+                gViewerWindow->moveCursorTo(cursor_pos.mX + step_x, cursor_pos.mY + step_y);
+            }
+        }
+        else
+        {
+            mMouseCursorSubPixelX = 0.f;
+            mMouseCursorSubPixelY = 0.f;
         }
     }
     else
     {
         mLastMouseCursorUpdate = 0;
+        mMouseCursorSubPixelX = 0.f;
+        mMouseCursorSubPixelY = 0.f;
     }
 
     // Simulated mouse buttons (see llgamecontrol.h's AvatarMouseButton) are
     // level-triggered: actions.mMouseButtonBits reflects which buttons are
     // currently held, so the press/release edges are found here by diffing
-    // against last frame's value. Each edge is dispatched through
-    // LLViewerWindow exactly like a real mouse click, at the current cursor
-    // position, so it drives hover/pick/pie-menu/tool-manager the same way a
-    // hardware click would (e.g. touching/grabbing objects, walk-to-clicked,
-    // pie menu on right click).
+    // against last frame's value.
     U32 mouse_pressed_edges  = actions.mMouseButtonBits & ~mPrevMouseButtonBits;
     U32 mouse_released_edges = ~actions.mMouseButtonBits & mPrevMouseButtonBits;
     mPrevMouseButtonBits = actions.mMouseButtonBits;
 
     if (mouse_pressed_edges || mouse_released_edges)
     {
-        // getCurrentMouse() is in scaled UI coords, but the click handlers
-        // expect raw window coords (as LLWindow delivers for a hardware click)
-        // and divide by the display scale themselves, so convert back first.
         const LLVector2& display_scale = gViewerWindow->getDisplayScale();
         LLCoordGL cursor_pos = gViewerWindow->getCurrentMouse();
         LLCoordGL raw_pos(ll_round((F32)cursor_pos.mX * display_scale.mV[VX]),
                           ll_round((F32)cursor_pos.mY * display_scale.mV[VY]));
+        const MASK click_mask = actions.mShiftModifierHeld ? MASK_SHIFT : MASK_NONE;
 
         if (mouse_pressed_edges & LLGameControl::AVATAR_MOUSE_BUTTON_LEFT)
         {
-            gViewerWindow->handleMouseDown(gViewerWindow->getWindow(), raw_pos, MASK_NONE);
+            gViewerWindow->handleMouseDown(gViewerWindow->getWindow(), raw_pos, click_mask);
         }
         if (mouse_released_edges & LLGameControl::AVATAR_MOUSE_BUTTON_LEFT)
         {
-            gViewerWindow->handleMouseUp(gViewerWindow->getWindow(), raw_pos, MASK_NONE);
+            gViewerWindow->handleMouseUp(gViewerWindow->getWindow(), raw_pos, click_mask);
         }
         if (mouse_pressed_edges & LLGameControl::AVATAR_MOUSE_BUTTON_RIGHT)
         {
-            gViewerWindow->handleRightMouseDown(gViewerWindow->getWindow(), raw_pos, MASK_NONE);
+            gViewerWindow->handleRightMouseDown(gViewerWindow->getWindow(), raw_pos, click_mask);
         }
         if (mouse_released_edges & LLGameControl::AVATAR_MOUSE_BUTTON_RIGHT)
         {
-            gViewerWindow->handleRightMouseUp(gViewerWindow->getWindow(), raw_pos, MASK_NONE);
+            gViewerWindow->handleRightMouseUp(gViewerWindow->getWindow(), raw_pos, click_mask);
         }
     }
 
-    // actions.mIsRunning is derived purely from how hard the controller's own
-    // movement axes are pushed (see computeAgentActions()'s analog hysteresis).
-    // Only let it drive the agent's running state while the controller is
-    // actually supplying movement this frame -- otherwise an idle-but-connected
-    // controller would fight the keyboard (e.g. clobbering double-tap-to-run)
-    // every frame even though the player is moving with the keyboard instead.
+    // Never engage Fine Nudge or TempRun overrides when seated or when an LSL script
+    // has grabbed movement controls (llTakeControls), so vehicles and combat HUDs
+    // always receive standard CONTROL_FWD/BACK/LEFT/RIGHT/UP/DOWN bits from 1% deflection.
+    const bool raw_script_controls = isSitting() || anyControlGrabbed();
+
+    constexpr F32 NUDGE_RELEASE_TO_WALK = 0.28f;
+    constexpr F32 WALK_ENTER_NUDGE      = 0.23f;
+    const F32 ground_mag = std::hypot(actions.mAdvanceAmplitude, actions.mStrafeAmplitude);
+    if (ground_mag <= 0.0001f || raw_script_controls)
+    {
+        mAnalogNudgeGround = false;
+    }
+    else if (ground_mag < WALK_ENTER_NUDGE)
+    {
+        mAnalogNudgeGround = true;
+    }
+    else if (ground_mag >= NUDGE_RELEASE_TO_WALK)
+    {
+        mAnalogNudgeGround = false;
+    }
+
+    const F32 up_mag = std::fabs(actions.mUpAmplitude);
+    if (up_mag <= 0.0001f || raw_script_controls || !getFlying())
+    {
+        mAnalogNudgeVertical = false;
+    }
+    else if (up_mag < WALK_ENTER_NUDGE)
+    {
+        mAnalogNudgeVertical = true;
+    }
+    else if (up_mag >= NUDGE_RELEASE_TO_WALK)
+    {
+        mAnalogNudgeVertical = false;
+    }
+
     constexpr U32 CONTROLLER_MOVEMENT_FLAGS = AGENT_CONTROL_AT_POS | AGENT_CONTROL_AT_NEG
                                              | AGENT_CONTROL_LEFT_POS | AGENT_CONTROL_LEFT_NEG;
-    if ((actions.mControlFlags & CONTROLLER_MOVEMENT_FLAGS)
-        && actions.mIsRunning != getRunning())
+    const bool want_running = !mAnalogNudgeGround && actions.mIsRunning;
+    if (!isSitting()
+        && (actions.mControlFlags & CONTROLLER_MOVEMENT_FLAGS)
+        && want_running != getRunning())
     {
-//        if (actions.mIsRunning)
-//        {
-//            setRunning();
-//        }
-//        else
-//        {
-//            clearRunning();
-//        }
-//        sendWalkRun(actions.mIsRunning);
 // [RLVa:KB] - Checked: 2011-05-11 (RLVa-1.3.0i) | Added: RLVa-1.3.0i
-        // setTempRun() and clearTempRun() call sendWalkRun() internally, so we don't need to call it again here
-        if (actions.mIsRunning)
+        if (want_running)
         {
             setTempRun();
         }
@@ -6349,9 +6417,6 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
 
     mExternalActionFlags = actions.mControlFlags;
 
-    // measure delta time and frame
-    // Note: it is possible for the deltas to be very large
-    // and it is the duty of the code that uses them to clamp as necessary
     U64 now = LLFrameTimer::getTotalTime();
     g_deltaTime = F32(now - g_lastUpdateTime) / (F32)(USEC_PER_SEC);
     g_lastUpdateTime = now;
@@ -6362,15 +6427,34 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
 
     if (isUsingFlycam())
     {
-        // Flycam will be updated later by exernal context
+        // Flycam will be updated later by external context
         return;
     }
+
+    const bool reset_cam_on_move = !isSitting();
 
     S32 direction = (S32)(mExternalActionFlags & AGENT_CONTROL_AT_POS)
         - (S32)((mExternalActionFlags & AGENT_CONTROL_AT_NEG) >> 1);
     if (direction != 0)
     {
-        moveAt(direction);
+        if (!raw_script_controls && mAnalogNudgeGround)
+        {
+            moveAtNudge(direction);
+        }
+        else
+        {
+            moveAt(direction, reset_cam_on_move);
+        }
+    }
+
+    // Tactile micro-tick on rising-edge gear shifts (A = Shift Up / E, B = Shift Down / C)
+    // when seated in a scripted vehicle that has grabbed UP/DOWN controls.
+    const U32 gear_bits = mExternalActionFlags & (AGENT_CONTROL_UP_POS | AGENT_CONTROL_UP_NEG);
+    const U32 gear_rising = gear_bits & ~mPrevGearControlBits;
+    mPrevGearControlBits = gear_bits;
+    if (gear_rising && isSitting() && (upGrabbed() || downGrabbed()))
+    {
+        LLGameControl::triggerRumblePulse(0.25f, 0.50f, 35);
     }
 
     static U32 last_non_fly_frame = 0;
@@ -6379,33 +6463,54 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
         - (S32)((mExternalActionFlags & AGENT_CONTROL_UP_NEG) >> 1);
     if (direction != 0)
     {
-        // HACK: this auto-fly logic based on original code still extant in llviewerinput.cpp::agent_jump()
-        // but has been cleaned up.
-        // TODO?: DRY this logic
-        if (direction > 0)
+        if (isSitting())
         {
-            if (!getFlying()
-                && !upGrabbed()
-                && gSavedSettings.getBOOL("AutomaticFly"))
+            // While seated (e.g. shifting gears with A/B in a car), send UP/DOWN control flags
+            // directly without calling gAgentCamera.resetView(), preserving Right-Stick camera orbit.
+            mMoveTimer.reset();
+            ageChat();
+            if (direction > 0)
             {
-                constexpr F32 FLY_TIME = 0.5f;
-                constexpr U32 FLY_FRAMES = 4;
-                F32 delta_time = (F32)(now - last_non_fly_time) / (F32)(USEC_PER_SEC);
-                U32 delta_frames = frame_count - last_non_fly_frame;
-                if( delta_time > FLY_TIME
-                    && delta_frames > FLY_FRAMES)
-                {
-                    setFlying(TRUE);
-                }
+                setControlFlags(AGENT_CONTROL_UP_POS | AGENT_CONTROL_FAST_UP);
+            }
+            else
+            {
+                setControlFlags(AGENT_CONTROL_UP_NEG | AGENT_CONTROL_FAST_UP);
             }
         }
         else
         {
-            last_non_fly_frame = frame_count;
-            last_non_fly_time = now;
-        }
+            if (direction > 0)
+            {
+                if (!getFlying()
+                    && !upGrabbed()
+                    && gSavedSettings.getBOOL("AutomaticFly"))
+                {
+                    constexpr F32 FLY_TIME = 0.5f;
+                    constexpr U32 FLY_FRAMES = 4;
+                    F32 delta_time = (F32)(now - last_non_fly_time) / (F32)(USEC_PER_SEC);
+                    U32 delta_frames = frame_count - last_non_fly_frame;
+                    if (delta_time > FLY_TIME && delta_frames > FLY_FRAMES)
+                    {
+                        setFlying(TRUE);
+                    }
+                }
+            }
+            else
+            {
+                last_non_fly_frame = frame_count;
+                last_non_fly_time = now;
+            }
 
-        moveUp(direction);
+            if (!raw_script_controls && mAnalogNudgeVertical)
+            {
+                moveUpNudge(direction);
+            }
+            else
+            {
+                moveUp(direction);
+            }
+        }
     }
     else if (!getFlying())
     {
@@ -6417,40 +6522,112 @@ void LLAgent::applyExternalActions(const LLGameControl::AgentActions& actions)
         - (S32)((mExternalActionFlags & AGENT_CONTROL_LEFT_NEG) >> 1);
     if (direction != 0)
     {
-        moveLeft(direction);
+        if (isSitting())
+        {
+            // While seated (e.g. LB Shift-drifting with Left Stick), assert CONTROL_LEFT/RIGHT
+            // directly without snapping the orbited 3rd-person camera back to center.
+            mMoveTimer.reset();
+            ageChat();
+            if (direction > 0)
+            {
+                setControlFlags(AGENT_CONTROL_LEFT_POS | AGENT_CONTROL_FAST_LEFT);
+            }
+            else
+            {
+                setControlFlags(AGENT_CONTROL_LEFT_NEG | AGENT_CONTROL_FAST_LEFT);
+            }
+        }
+        else if (!raw_script_controls && mAnalogNudgeGround)
+        {
+            moveLeftNudge(direction);
+        }
+        else
+        {
+            moveLeft(direction);
+        }
     }
 
-    direction = (S32)(mExternalActionFlags & AGENT_CONTROL_YAW_POS)
-        - (S32)((mExternalActionFlags & AGENT_CONTROL_YAW_NEG) >> 1);
-    // The "Slow".."Fast" preferences slider scales Mouselook's turn/look speed
-    // and Avatar's turn speed.
+    LLGameControl::AgentControlMode control_mode = LLGameControl::getAgentControlMode();
+    const F32 mode_speed_factor = LLGameControl::getSpeedFactor(LLGameControl::getModeName(control_mode));
     F32 turn_speed_factor = 1.0f;
     F32 look_speed_factor = 1.0f;
-    LLGameControl::AgentControlMode control_mode = LLGameControl::getAgentControlMode();
     if (control_mode == LLGameControl::CONTROL_MODE_MOUSELOOK)
     {
-        turn_speed_factor = LLGameControl::getSpeedFactor(LLGameControl::getModeName(control_mode));
-        look_speed_factor = turn_speed_factor;
+        turn_speed_factor = mode_speed_factor;
+        look_speed_factor = mode_speed_factor;
     }
-    else if (control_mode == LLGameControl::CONTROL_MODE_AVATAR)
+    else if (control_mode == LLGameControl::CONTROL_MODE_AVATAR
+             || control_mode == LLGameControl::CONTROL_MODE_CURSOR)
     {
-        turn_speed_factor = LLGameControl::getSpeedFactor(LLGameControl::getModeName(control_mode));
+        turn_speed_factor = mode_speed_factor;
     }
 
-    if (direction != 0)
+    // Continuous zero-threshold analog Yaw & Pitch (curved in computeAgentActions).
+    if (std::fabs(actions.mYawAmplitude) > 0.0001f)
     {
-        F32 sign = (direction < 0 ? -1.0f : 1.0f);
-        // actions.mYawAmplitude is the analog stick deflection ([-1, 1]) that
-        // set this flag; use its magnitude to modulate turn speed instead of
-        // always snapping to full rate
-        moveYaw(sign * fabs(actions.mYawAmplitude) * turn_speed_factor);
+        moveYaw(actions.mYawAmplitude * turn_speed_factor, reset_cam_on_move);
+    }
+    else
+    {
+        S32 yaw_dir = (S32)(mExternalActionFlags & AGENT_CONTROL_YAW_POS)
+            - (S32)((mExternalActionFlags & AGENT_CONTROL_YAW_NEG) >> 1);
+        if (yaw_dir != 0)
+        {
+            moveYaw((yaw_dir < 0 ? -1.f : 1.f) * turn_speed_factor, reset_cam_on_move);
+        }
     }
 
+    if (std::fabs(actions.mPitchAmplitude) > 0.0001f)
+    {
+        movePitch(actions.mPitchAmplitude * look_speed_factor);
+    }
+    else
     {
         F32 pitch_sign = ((mExternalActionFlags & AGENT_CONTROL_PITCH_POS) > 0 ? 1.0f : 0.0f)
             - ((mExternalActionFlags & AGENT_CONTROL_PITCH_NEG) > 0 ? 1.0f : 0.0f);
-        // Same analog modulation as yaw above, via actions.mPitchAmplitude.
-        movePitch(pitch_sign * fabs(actions.mPitchAmplitude) * look_speed_factor);
+        if (pitch_sign != 0.f)
+        {
+            movePitch(pitch_sign * look_speed_factor);
+        }
+    }
+
+    // Independent 3rd-person camera orbit (e.g. Right Stick while driving a vehicle):
+    // orbits the camera freely around the vehicle without sending CONTROL_ROT_LEFT/RIGHT
+    // to the vehicle script, and automatically drives cockpit look when in Mouselook.
+    if (std::fabs(actions.mCameraOrbitYaw) > 0.0001f || std::fabs(actions.mCameraOrbitPitch) > 0.0001f)
+    {
+        if (gAgentCamera.cameraMouselook())
+        {
+            if (std::fabs(actions.mCameraOrbitYaw) > 0.0001f)
+            {
+                moveYaw(actions.mCameraOrbitYaw * mode_speed_factor, false);
+            }
+            if (std::fabs(actions.mCameraOrbitPitch) > 0.0001f)
+            {
+                movePitch(actions.mCameraOrbitPitch * mode_speed_factor);
+            }
+        }
+        else
+        {
+            gAgentCamera.unlockView();
+            if (actions.mCameraOrbitYaw > 0.0001f)
+            {
+                gAgentCamera.setOrbitRightKey(actions.mCameraOrbitYaw * mode_speed_factor);
+            }
+            else if (actions.mCameraOrbitYaw < -0.0001f)
+            {
+                gAgentCamera.setOrbitLeftKey(-actions.mCameraOrbitYaw * mode_speed_factor);
+            }
+
+            if (actions.mCameraOrbitPitch > 0.0001f)
+            {
+                gAgentCamera.setOrbitUpKey(actions.mCameraOrbitPitch * mode_speed_factor);
+            }
+            else if (actions.mCameraOrbitPitch < -0.0001f)
+            {
+                gAgentCamera.setOrbitDownKey(-actions.mCameraOrbitPitch * mode_speed_factor);
+            }
+        }
     }
 
     // actions.mZoomAmplitude ([-1, 1], from "Zoom +/-"/"Zoom +"/"Zoom -") drives the

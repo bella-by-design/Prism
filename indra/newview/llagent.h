@@ -658,7 +658,10 @@ private:
     // applyExternalActions() to find the press/release edges of the
     // level-triggered simulated mouse buttons.
     U32 mPrevMouseButtonBits { 0 };
+    U32 mPrevGearControlBits { 0 };
     bool mToggleRun { true };
+    bool mAnalogNudgeGround { false };
+    bool mAnalogNudgeVertical { false };
 
     // CONTROL_MODE_CURSOR: toggled by AVATAR_ACTION_TOGGLE_MOUSE_CURSOR, same pattern
     // as LLAgentCamera's flycam toggle. mLastMouseCursorUpdate is the previous frame's
@@ -666,6 +669,8 @@ private:
     // whenever the mode isn't active so re-entering doesn't jump the cursor.
     bool mUsingMouseCursor { false };
     U64 mLastMouseCursorUpdate { 0 };
+    F32 mMouseCursorSubPixelX { 0.f };
+    F32 mMouseCursorSubPixelY { 0.f };
 
     //--------------------------------------------------------------------
     // Animations
@@ -719,6 +724,7 @@ public:
     void            moveLeft(S32 direction);
     void            moveLeftNudge(S32 direction);
     void            moveUp(S32 direction);
+    void            moveUpNudge(S32 direction);
     void            moveYaw(F32 mag, bool reset_view = true);
     void            movePitch(F32 mag);
 

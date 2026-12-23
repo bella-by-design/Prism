@@ -804,6 +804,14 @@ namespace
     U32 sQboLastBarrierFrame = 0xFFFFFFFFu;
     bool sQboFailed = false;
 
+    struct PendingQboCopy
+    {
+        GLuint queryId;
+        U32    slot;
+    };
+    std::vector<PendingQboCopy> sPendingQboCopies;
+    bool sBatchingQboCopies = false;
+
     bool ensureQueryBuffer()
     {
         if (sQboMapped != nullptr)
@@ -872,6 +880,34 @@ void LLOcclusionCullingGroup::cleanupQueryBuffer()
     sQboCursor = 0;
     sQboLastBarrierFrame = 0xFFFFFFFFu;
     sQboFailed = false;
+    sPendingQboCopies.clear();
+    sBatchingQboCopies = false;
+}
+
+void LLOcclusionCullingGroup::beginQueryBufferBatch()
+{
+    sPendingQboCopies.clear();
+    sBatchingQboCopies = true;
+}
+
+void LLOcclusionCullingGroup::flushQueryBufferBatch()
+{
+    sBatchingQboCopies = false;
+    if (sPendingQboCopies.empty() || !sQboBuffer || !glGetQueryBufferObjectuiv)
+    {
+        sPendingQboCopies.clear();
+        return;
+    }
+
+    for (const PendingQboCopy& copy : sPendingQboCopies)
+    {
+        glGetQueryBufferObjectuiv(
+            copy.queryId,
+            sQboBuffer,
+            GL_QUERY_RESULT,
+            static_cast<GLintptr>(copy.slot * sizeof(U32)));
+    }
+    sPendingQboCopies.clear();
 }
 
 #define QUERY_POOL_SIZE 1024
@@ -1440,11 +1476,19 @@ void LLOcclusionCullingGroup::doOcclusion(LLCamera* camera, const LLVector4a* sh
                             {
                                 const U32 slot = sQboCursor++ & (kQboSlotCount - 1u);
                                 sQboMapped[slot] = 0xFFFFFFFFu;
-                                glGetQueryBufferObjectuiv(
-                                    mOcclusionQuery[LLViewerCamera::sCurCameraID],
-                                    sQboBuffer,
-                                    GL_QUERY_RESULT,
-                                    static_cast<GLintptr>(slot * sizeof(U32)));
+                                const GLuint qid = mOcclusionQuery[LLViewerCamera::sCurCameraID];
+                                if (sBatchingQboCopies)
+                                {
+                                    sPendingQboCopies.push_back({ qid, slot });
+                                }
+                                else
+                                {
+                                    glGetQueryBufferObjectuiv(
+                                        qid,
+                                        sQboBuffer,
+                                        GL_QUERY_RESULT,
+                                        static_cast<GLintptr>(slot * sizeof(U32)));
+                                }
                                 mOcclusionQboSlot[LLViewerCamera::sCurCameraID] = slot;
                             }
                             else

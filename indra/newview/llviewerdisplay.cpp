@@ -1248,10 +1248,46 @@ namespace
     }
 }
 
+namespace
+{
+#if !LL_PROFILER_ENABLE_TRACY_OPENGL
+    bool push_gl_debug_label(const char* name)
+    {
+        // Debug groups are per-context; only label the main render context.
+        if (!on_main_thread())
+        {
+            return false;
+        }
+        glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, name);
+        return true;
+    }
+
+    void pop_gl_debug_label()
+    {
+        glPopDebugGroup();
+    }
+#endif
+
+    void update_gl_debug_labels()
+    {
+#if !LL_PROFILER_ENABLE_TRACY_OPENGL
+        static LLCachedControl<bool> debug_groups(gSavedSettings, "PrismGLDebugGroups", false);
+        const bool available = glPushDebugGroup != nullptr && glPopDebugGroup != nullptr;
+        if (available && LLProfiler::gpuLabelPop.load(std::memory_order_relaxed) == nullptr)
+        {
+            LLProfiler::gpuLabelPop.store(&pop_gl_debug_label, std::memory_order_relaxed);
+        }
+        LLProfiler::gpuLabelPush.store((available && debug_groups()) ? &push_gl_debug_label : nullptr,
+                                       std::memory_order_relaxed);
+#endif
+    }
+}
+
 // Paint the display!
 void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 {
     LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Render");
+    update_gl_debug_labels();
     LL_PROFILE_GPU_ZONE("Render");
 
     LLPerfStats::RecordSceneTime T (LLPerfStats::StatType_t::RENDER_DISPLAY); // render time capture - This is the main stat for overall rendering.

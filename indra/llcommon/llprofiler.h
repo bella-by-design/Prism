@@ -250,8 +250,42 @@ namespace LLProfiler
 #define LL_PROFILER_GPU_CONTEXT_NS(name, size)           TracyGpuContext;TracyGpuContextName(name,size);
 #define LL_PROFILER_GPU_CONTEXT_NAMED     TracyGpuContextName
 #else
-#define LL_PROFILE_GPU_ZONE(name)           (void)name;
-#define LL_PROFILE_GPU_ZONEC(name,color)    (void)name;(void)color;
+#include <atomic>
+namespace LLProfiler
+{
+    // Optional GL debug-group hooks (glPushDebugGroup / glPopDebugGroup) that label render passes for
+    // external GPU timeline tools. gpuLabelPush is null while disabled (one relaxed load per zone).
+    // gpuLabelPop is never cleared once installed so scopes opened before a disable still pop cleanly.
+    using GpuLabelPushFn = bool (*)(const char* name);
+    using GpuLabelPopFn  = void (*)();
+    inline std::atomic<GpuLabelPushFn> gpuLabelPush{ nullptr };
+    inline std::atomic<GpuLabelPopFn>  gpuLabelPop{ nullptr };
+
+    class GpuLabelScope
+    {
+    public:
+        explicit GpuLabelScope(const char* name)
+        {
+            GpuLabelPushFn push = gpuLabelPush.load(std::memory_order_relaxed);
+            mPushed = push != nullptr && push(name);
+        }
+        ~GpuLabelScope()
+        {
+            if (mPushed)
+            {
+                gpuLabelPop.load(std::memory_order_relaxed)();
+            }
+        }
+        GpuLabelScope(const GpuLabelScope&) = delete;
+        GpuLabelScope& operator=(const GpuLabelScope&) = delete;
+    private:
+        bool mPushed = false;
+    };
+}
+#define LL_GPU_LABEL_CAT_IMPL(a, b) a##b
+#define LL_GPU_LABEL_CAT(a, b)      LL_GPU_LABEL_CAT_IMPL(a, b)
+#define LL_PROFILE_GPU_ZONE(name)           LLProfiler::GpuLabelScope LL_GPU_LABEL_CAT(ll_gpu_label_scope_, __LINE__)(name);
+#define LL_PROFILE_GPU_ZONEC(name,color)    LLProfiler::GpuLabelScope LL_GPU_LABEL_CAT(ll_gpu_label_scope_, __LINE__)(name); (void)color;
 #define LL_PROFILER_GPU_COLLECT
 #define LL_PROFILER_GPU_CONTEXT
 #define LL_PROFILER_GPU_CONTEXT_NAMED(name) (void)name;

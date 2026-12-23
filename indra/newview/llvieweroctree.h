@@ -317,6 +317,17 @@ public:
     static U32 getNewOcclusionQueryObjectName();
     static void releaseOcclusionQueryObjectName(U32 name);
     static void cleanupQueryBuffer();
+    static void beginQueryBufferBatch();
+    static void flushQueryBufferBatch();
+
+    class ScopedQueryBufferBatch
+    {
+    public:
+        ScopedQueryBufferBatch()  { LLOcclusionCullingGroup::beginQueryBufferBatch(); }
+        ~ScopedQueryBufferBatch() { LLOcclusionCullingGroup::flushQueryBufferBatch(); }
+        ScopedQueryBufferBatch(const ScopedQueryBufferBatch&) = delete;
+        ScopedQueryBufferBatch& operator=(const ScopedQueryBufferBatch&) = delete;
+    };
 
 protected:
     void releaseOcclusionQueryObjectNames();

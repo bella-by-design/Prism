@@ -2886,6 +2886,8 @@ void LLPipeline::doOcclusion(LLCamera& camera)
 
     if (do_group_occ)
     {
+        LLOcclusionCullingGroup::ScopedQueryBufferBatch qbo_batch;
+
         for (LLCullResult::sg_iterator iter = sCull->beginOcclusionGroups(); iter != sCull->endOcclusionGroups(); ++iter)
         {
             LLSpatialGroup* group = *iter;
@@ -4905,6 +4907,39 @@ void LLPipeline::renderHighlights()
 //debug use
 U32 LLPipeline::sCurRenderPoolType = 0 ;
 
+namespace
+{
+    // Static labels for GL debug groups (PrismGLDebugGroups) so GPU timelines show per-pool ranges.
+    const char* deferred_pool_label(U32 type)
+    {
+        switch (type)
+        {
+        case LLDrawPool::POOL_SKY:                   return "pool sky";
+        case LLDrawPool::POOL_WATEREXCLUSION:        return "pool water exclusion";
+        case LLDrawPool::POOL_WL_SKY:                return "pool wl sky";
+        case LLDrawPool::POOL_SIMPLE:                return "pool simple";
+        case LLDrawPool::POOL_FULLBRIGHT:            return "pool fullbright";
+        case LLDrawPool::POOL_BUMP:                  return "pool bump";
+        case LLDrawPool::POOL_MATERIALS:             return "pool materials";
+        case LLDrawPool::POOL_GLTF_PBR:              return "pool gltf pbr";
+        case LLDrawPool::POOL_TERRAIN:               return "pool terrain";
+        case LLDrawPool::POOL_GRASS:                 return "pool grass";
+        case LLDrawPool::POOL_GLTF_PBR_ALPHA_MASK:   return "pool gltf pbr alpha mask";
+        case LLDrawPool::POOL_TREE:                  return "pool tree";
+        case LLDrawPool::POOL_ALPHA_MASK:            return "pool alpha mask";
+        case LLDrawPool::POOL_FULLBRIGHT_ALPHA_MASK: return "pool fullbright alpha mask";
+        case LLDrawPool::POOL_AVATAR:                return "pool avatar";
+        case LLDrawPool::POOL_CONTROL_AV:            return "pool animesh";
+        case LLDrawPool::POOL_GLOW:                  return "pool glow";
+        case LLDrawPool::POOL_ALPHA_PRE_WATER:       return "pool alpha pre water";
+        case LLDrawPool::POOL_VOIDWATER:             return "pool void water";
+        case LLDrawPool::POOL_WATER:                 return "pool water";
+        case LLDrawPool::POOL_ALPHA_POST_WATER:      return "pool alpha post water";
+        default:                                     return "pool other";
+        }
+    }
+}
+
 void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
 {
     LLAppViewer::instance()->pingMainloopTimeout("Pipeline:RenderGeomDeferred");
@@ -4993,6 +5028,7 @@ void LLPipeline::renderGeomDeferred(LLCamera& camera, bool do_occlusion)
                 if (hasRenderType(poolp->getType()) && poolp->getNumDeferredPasses() > 0)
                 {
                     LL_PROFILE_ZONE_NAMED_CATEGORY_DRAWPOOL("deferred pool render");
+                    LL_PROFILE_GPU_ZONE(deferred_pool_label(cur_type));
 
                     gGLLastMatrix = nullptr;
                     gGL.loadMatrix(gGLModelView);
@@ -5251,6 +5287,7 @@ void LLPipeline::renderGeomShadow(LLCamera& camera)
         pool_set_t::iterator iter2 = iter1;
         if (hasRenderType(poolp->getType()) && poolp->getNumShadowPasses() > 0)
         {
+            LL_PROFILE_GPU_ZONE(deferred_pool_label(cur_type));
             poolp->prerender() ;
 
             gGLLastMatrix = nullptr;

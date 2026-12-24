@@ -2,6 +2,21 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.1.2] - 2026-12-24
+
+### Added
+- **SDL3 Gamepad & Controller Overhaul** (`indra/llwindow/llgamecontrol.*`, `indra/newview/llagent.*`, `llpanelpreferencegamecontrol.*`): Full 32-char SDL3 controller GUID handling and hotplug lifecycle management, 2D elliptical-radial deadzone rescaling, configurable precision response curves (`1.00–2.50`), SDL3 tactile rumble preview, 3-tier analog movement (Fine Nudge / Walk / Run with automatic vehicle-safe bypass), and updated seated/vehicle driving defaults (`RT`/`LT` throttle/brake, `Left Stick` steer, `LB` drift modifier, `B`/`A` shift up/down, `Right Stick` independent camera orbit).
+- **Persistent BC7/BC1 Disk Cache & Runtime A/B Debug Settings** (`llbc7compressor.*`, `llimagegl.*`, `settings.xml`): Added `<cache>/bcn_cache/` with 8-slot async `GL_PIXEL_PACK_BUFFER` + `glClientWaitSync` readback, SSSE3 RGB24-to-RGBA32 expansion, SSE2 mipchain generation, immutable `glTexStorage2D` texture storage, and runtime Debug Settings (`PrismFastDepthCopy`, `PrismStaticPBRMDI`, `PrismSkipImpostorPreSkin`, `PrismUIScissorCull`, `PrismEarlyZSky`, `PrismBCNCacheEnabled`, `PrismBCNCacheMaxSizeMB`, `PrismFarCascadeShadowPrune`, `PrismGLDebugGroups`).
+
+### Performance
+- **Hardware Early-Z on Opaque Materials (`Material Shader 12` 5x Faster, +36.9% Live Ultra FPS)**: Moved planar mirror clipping on opaque non-masked material passes (`materialV.glsl` / `materialF.glsl`, `lldrawpoolmaterials.*`) to vertex-stage `gl_ClipDistance[0]` and enabled `layout(early_fragment_tests) in;` so occluded fragments behind `RenderMegaDepthPrePass` are rejected before fragment execution (`sShaderCacheSalt` bumped to `bella-firestorm-r34`).
+- **Fused Single-Pass Reflection Probe Sampling & Bounded Depth Buckets (`softenLightF` -38.1%)**: Merged `sampleProbeAmbient` and `sampleProbes` into `sampleProbesFused` (`reflectionProbeF.glsl`) so UBO metadata and parallax/weights evaluate once per probe, lowered `REF_SAMPLE_COUNT` from `32` to `8`, bounded depth-bucket scans with `refBucket.y` (`llreflectionmapmanager.cpp`), early-outed HDRI/WL sky pixels in `softenLightF.glsl`, and skipped inactive/out-of-frustum spotlight `sampler2DShadow` fetches while reusing depth in `sunLightSSAOF.glsl` / `shadowUtil.glsl`.
+- **Batched `GL_QUERY_BUFFER` Occlusion Readbacks & Early-Z Sky Pass**: Issued all occlusion cubes in `LLPipeline::doOcclusion()` back-to-back before flushing `glGetQueryBufferObjectuiv` in one batch (-44.8% GPU idle time in Nsight Systems), deferred `POOL_WL_SKY` to the end of `renderGeomDeferred` at `glDepthRange(1.0, 1.0)` + `GL_EQUAL` without clearing prepass depth, and pruned sub-texel geometry strictly in far Sun Shadow Cascades 2 & 3.
+- **Event-Driven HTTP Transport, CCD CPU Sets & 6-Wave Engine Modernization**: Replaced the 1,000 Hz `HttpService::threadRun` spin with `curl_multi_fdset` + `select()` + loopback UDP wakeup socket (25x lower HTTP/libcurl CPU time), added Windows `GetSystemCpuSetInformation` / `SetThreadSelectedCpuSets` CCD topology partitioning, OpenGL 4.5 `glCopyImageSubData` depth copies, static PBR MultiDrawIndirect, work-stealing `PostSortPool`, Core Profile `GL_RG8` sub-rect font atlas uploads, scissor-aware UI culling, throttled stationary `LLToolPie::handleHover` raycasts, SSE-vectorized `LLJoint::updateWorldMatrix` / `LLMatrix4`, pooled `LLViewerPart` slabs and `LLCoros` fiber stacks, single-syscall `.slc` `LLVOCache` reads, and a reusable 64 KB UDP payload arena.
+
+### Fixed
+- **Thread-Safety & Render State Fixes**: Fixed `LLMeshRepository::notifyLoadedMeshes` `mSkinMap` wipe and refcount leak, `LLTextureCache` `mFastCachePadBuffer` race, deferred `LLBumpImageList` mid-GBuffer FBO-0 hijack, and `LLWatchdogTimeout::ping` lock contention.
+
 ## [1.1.1] - 2026-12-22
 
 ### Added

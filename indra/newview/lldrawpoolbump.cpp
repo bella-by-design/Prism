@@ -359,6 +359,12 @@ void LLDrawPoolBump::renderFullbrightShiny()
 
     {
         LLGLEnable blend_enable(GL_BLEND);
+        struct ScopedClipDistance0
+        {
+            bool active;
+            explicit ScopedClipDistance0(bool en) : active(en) { if (active) glEnable(GL_CLIP_DISTANCE0); }
+            ~ScopedClipDistance0() { if (active) glDisable(GL_CLIP_DISTANCE0); }
+        } mirror_clip(!LLPipeline::sRenderingHUDs && gPipeline.mHeroProbeManager.isMirrorPass());
 
         if (mShaderLevel > 1)
         {

@@ -25,6 +25,10 @@
 
 /*[EXTRA_CODE_HERE]*/
 
+#if (__VERSION__ >= 420) && !defined(IS_HUD)
+layout(early_fragment_tests) in;
+#endif
+
 out vec4 frag_color;
 
 #ifndef HAS_DIFFUSE_LOOKUP
@@ -57,7 +61,9 @@ void mirrorClip(vec3 pos);
 
 void main()
 {
+#ifdef IS_HUD
     mirrorClip(vary_position);
+#endif
 #ifdef HAS_DIFFUSE_LOOKUP
     vec4 color = diffuseLookup(vary_texcoord0.xy);
 #else

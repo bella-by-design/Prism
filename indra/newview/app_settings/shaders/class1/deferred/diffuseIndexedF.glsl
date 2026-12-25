@@ -25,6 +25,10 @@
 
 /*[EXTRA_CODE_HERE]*/
 
+#if (__VERSION__ >= 420)
+layout(early_fragment_tests) in;
+#endif
+
 out vec4 frag_data[4];
 
 in vec3 vary_normal;
@@ -43,7 +47,6 @@ vec3 linear_to_srgb(vec3 c);
 
 void main()
 {
-    mirrorClip(vary_position);
 #if defined(HAS_RIGGED_BINDLESS)
     uvec2 dh = draw_data[vary_draw_id].diffuseHandle;
     vec3 col = vertex_color.rgb * (((dh.x | dh.y) != 0u) ? sampleBindless2D(dh, vary_texcoord0.xy).rgb : diffuseLookup(vary_texcoord0.xy).rgb);

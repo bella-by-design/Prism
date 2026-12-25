@@ -29,6 +29,10 @@ uniform mat4 texture_matrix1;
 uniform mat4 modelview_matrix;
 uniform mat4 modelview_projection_matrix;
 invariant gl_Position;
+#ifndef IS_HUD
+uniform vec4 clipPlane;
+uniform float mirror_flag;
+#endif
 
 
 void calcAtmospherics(vec3 inPositionEye);
@@ -79,4 +83,7 @@ void main()
     calcAtmospherics(pos.xyz);
 
     vertex_color = diffuse_color;
+#ifndef IS_HUD
+    gl_ClipDistance[0] = (mirror_flag > 0.0) ? (dot(vary_position, clipPlane.xyz) + clipPlane.w) : 1.0;
+#endif
 }

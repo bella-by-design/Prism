@@ -120,6 +120,12 @@ void LLDrawPoolSimple::renderDeferred(S32 pass)
     }
 
     LLGLDisable blend(GL_BLEND);
+    struct ScopedClipDistance0
+    {
+        bool active;
+        explicit ScopedClipDistance0(bool en) : active(en) { if (active) glEnable(GL_CLIP_DISTANCE0); }
+        ~ScopedClipDistance0() { if (active) glDisable(GL_CLIP_DISTANCE0); }
+    } mirror_clip(gPipeline.mHeroProbeManager.isMirrorPass());
 
     //render static
     if (has_static)
@@ -217,6 +223,12 @@ void LLDrawPoolFullbright::renderPostDeferred(S32 pass)
     }
 
     gGL.setSceneBlendType(LLRender::BT_ALPHA);
+    struct ScopedClipDistance0
+    {
+        bool active;
+        explicit ScopedClipDistance0(bool en) : active(en) { if (active) glEnable(GL_CLIP_DISTANCE0); }
+        ~ScopedClipDistance0() { if (active) glDisable(GL_CLIP_DISTANCE0); }
+    } mirror_clip(!LLPipeline::sRenderingHUDs && gPipeline.mHeroProbeManager.isMirrorPass());
 
     // render static
     if (has_static)

@@ -29,6 +29,9 @@
 #ifndef IS_HUD
 
 // deferred opaque implementation
+#if (__VERSION__ >= 420) && !defined(HAS_ALPHA_MASK)
+layout(early_fragment_tests) in;
+#endif
 
 uniform sampler2D diffuseMap;  //always in sRGB space
 
@@ -67,17 +70,21 @@ uniform mat3 normal_matrix;
 
 void main()
 {
+#ifdef HAS_ALPHA_MASK
     mirrorClip(vary_position);
+#endif
 
     vec4 basecolor = texture(diffuseMap, base_color_texcoord.xy).rgba;
     basecolor.rgb = srgb_to_linear(basecolor.rgb);
 
     basecolor *= vertex_color;
 
+#ifdef HAS_ALPHA_MASK
     if (basecolor.a < minimum_alpha)
     {
         discard;
     }
+#endif
 
     vec3 col = basecolor.rgb;
 

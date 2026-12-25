@@ -30,6 +30,10 @@
 
 uniform mat4 modelview_matrix;
 invariant gl_Position;
+#ifndef HAS_ALPHA_MASK
+uniform vec4 clipPlane;
+uniform float mirror_flag;
+#endif
 
 #ifdef HAS_SKIN
 uniform mat4 projection_matrix;
@@ -104,6 +108,9 @@ void main()
     vary_normal = n;
 
     vertex_color = diffuse_color;
+#ifndef HAS_ALPHA_MASK
+    gl_ClipDistance[0] = (mirror_flag > 0.0) ? (dot(vary_position, clipPlane.xyz) + clipPlane.w) : 1.0;
+#endif
 }
 
 #else

@@ -240,6 +240,8 @@ LLGLSLShader            gPBRGlowProgram;
 LLGLSLShader            gPBRGlowSkinnedProgram;
 LLGLSLShader            gDeferredPBROpaqueProgram;
 LLGLSLShader            gDeferredSkinnedPBROpaqueProgram;
+LLGLSLShader            gDeferredPBRAlphaMaskProgram;
+LLGLSLShader            gDeferredSkinnedPBRAlphaMaskProgram;
 LLGLSLShader            gHUDPBRAlphaProgram;
 LLGLSLShader            gDeferredPBRAlphaProgram;
 LLGLSLShader            gDeferredSkinnedPBRAlphaProgram;
@@ -461,6 +463,7 @@ void LLViewerShaderMgr::finalizeShaderList()
     mShaderList.push_back(&gDeferredDiffuseProgram);
     mShaderList.push_back(&gDeferredBumpProgram);
     mShaderList.push_back(&gDeferredPBROpaqueProgram);
+    mShaderList.push_back(&gDeferredPBRAlphaMaskProgram);
 
     if (gSavedSettings.getBOOL("GLTFEnabled"))
     {
@@ -1260,8 +1263,10 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         gHUDPBROpaqueProgram.unload();
         gPBRGlowProgram.unload();
         gDeferredPBROpaqueProgram.unload();
+        gDeferredPBRAlphaMaskProgram.unload();
         gGLTFPBRMetallicRoughnessProgram.unload();
         gDeferredSkinnedPBROpaqueProgram.unload();
+        gDeferredSkinnedPBRAlphaMaskProgram.unload();
         gDeferredPBRAlphaProgram.unload();
         gDeferredSkinnedPBRAlphaProgram.unload();
         for (U32 paint_type = 0; paint_type < TERRAIN_PAINT_TYPE_COUNT; ++paint_type)
@@ -1462,6 +1467,29 @@ bool LLViewerShaderMgr::loadShadersDeferred()
         if (success)
         {
             success = gDeferredPBROpaqueProgram.createShader();
+        }
+        llassert(success);
+    }
+
+    if (success)
+    {
+        gDeferredPBRAlphaMaskProgram.mName = "Deferred PBR Alpha Mask Shader";
+        gDeferredPBRAlphaMaskProgram.mFeatures.hasSrgb = true;
+        gDeferredPBRAlphaMaskProgram.mFeatures.hasAlphaMask = true;
+
+        gDeferredPBRAlphaMaskProgram.mShaderFiles.clear();
+        gDeferredPBRAlphaMaskProgram.mShaderFiles.push_back(make_pair("deferred/pbropaqueV.glsl", GL_VERTEX_SHADER));
+        gDeferredPBRAlphaMaskProgram.mShaderFiles.push_back(make_pair("deferred/pbropaqueF.glsl", GL_FRAGMENT_SHADER));
+        gDeferredPBRAlphaMaskProgram.mShaderLevel = mShaderLevel[SHADER_DEFERRED];
+        gDeferredPBRAlphaMaskProgram.clearPermutations();
+        gDeferredPBRAlphaMaskProgram.addPermutation("HAS_ALPHA_MASK", "1");
+
+        add_common_permutations(&gDeferredPBRAlphaMaskProgram);
+
+        success = make_rigged_variant(gDeferredPBRAlphaMaskProgram, gDeferredSkinnedPBRAlphaMaskProgram);
+        if (success)
+        {
+            success = gDeferredPBRAlphaMaskProgram.createShader();
         }
         llassert(success);
     }

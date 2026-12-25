@@ -44,6 +44,11 @@ out vec4 vertex_color;
 out vec2 vary_texcoord0;
 invariant gl_Position;
 
+#if !defined(IS_HUD) && !defined(HAS_ALPHA_MASK) && !defined(IS_ALPHA)
+uniform vec4 clipPlane;
+uniform float mirror_flag;
+#endif
+
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
 uniform mat4 projection_matrix;
@@ -78,4 +83,7 @@ void main()
     calcAtmospherics(pos.xyz);
 
     vertex_color = diffuse_color;
+#if !defined(IS_HUD) && !defined(HAS_ALPHA_MASK) && !defined(IS_ALPHA)
+    gl_ClipDistance[0] = (mirror_flag > 0.0) ? (dot(vary_position, clipPlane.xyz) + clipPlane.w) : 1.0;
+#endif
 }

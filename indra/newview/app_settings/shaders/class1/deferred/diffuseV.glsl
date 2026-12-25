@@ -42,6 +42,8 @@ void passTextureIndex();
 
 uniform mat4 modelview_matrix;
 invariant gl_Position;
+uniform vec4 clipPlane;
+uniform float mirror_flag;
 
 #ifdef HAS_SKIN
 mat4 getObjectSkinnedTransform();
@@ -73,4 +75,5 @@ void main()
     passTextureIndex();
 
     vertex_color = diffuse_color;
+    gl_ClipDistance[0] = (mirror_flag > 0.0) ? (dot(vary_position, clipPlane.xyz) + clipPlane.w) : 1.0;
 }

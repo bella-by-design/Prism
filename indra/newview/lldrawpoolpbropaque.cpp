@@ -54,21 +54,36 @@ void LLDrawPoolGLTFPBR::renderDeferred(S32 pass)
 {
     llassert(!LLPipeline::sRenderingHUDs);
 
-    if (mRenderType == LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_ALPHA_MASK)
+    const bool is_alpha_mask = (mRenderType == LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_ALPHA_MASK);
+    LLGLSLShader& shader = is_alpha_mask ? gDeferredPBRAlphaMaskProgram : gDeferredPBROpaqueProgram;
+    struct ScopedClipDistance0
+    {
+        bool active;
+        explicit ScopedClipDistance0(bool en) : active(en) { if (active) glEnable(GL_CLIP_DISTANCE0); }
+        ~ScopedClipDistance0() { if (active) glDisable(GL_CLIP_DISTANCE0); }
+    } mirror_clip(!is_alpha_mask && gPipeline.mHeroProbeManager.isMirrorPass());
+
+    if (is_alpha_mask)
     {
         LL::GLTFSceneManager::instance().renderOpaque();
     }
 
-    gDeferredPBROpaqueProgram.bind();
-    pushGLTFBatches(mRenderType);
+    if (gPipeline.hasRenderBatches(mRenderType))
+    {
+        shader.bind();
+        pushGLTFBatches(mRenderType);
+    }
 
-    if (mRenderType == LLPipeline::RENDER_TYPE_PASS_GLTF_PBR_ALPHA_MASK)
+    if (is_alpha_mask)
     {
         LL::GLTFSceneManager::instance().render(true, true);
     }
 
-    gDeferredPBROpaqueProgram.bind(true);
-    pushRiggedGLTFBatches(mRenderType + 1);
+    if (gPipeline.hasRenderBatches(mRenderType + 1))
+    {
+        shader.bind(true);
+        pushRiggedGLTFBatches(mRenderType + 1);
+    }
 }
 
 S32 LLDrawPoolGLTFPBR::getNumPostDeferredPasses()

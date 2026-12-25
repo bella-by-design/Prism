@@ -122,25 +122,48 @@ void LLDrawPoolWater::beginPostDeferredPass(S32 pass)
     {
         // copy framebuffer contents so far to a texture to be used for
         // reflections and refractions
-        LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_ALWAYS);
+        static LLCachedControl<bool> prism_fast_depth_copy(gSavedSettings, "PrismFastDepthCopy", true);
 
         LLRenderTarget& src = gPipeline.mRT->screen;
         LLRenderTarget& depth_src = gPipeline.mRT->deferredScreen;
         LLRenderTarget& dst = gPipeline.mWaterDis;
 
-        dst.bindTarget();
-        gCopyDepthProgram.bind();
+        if (prism_fast_depth_copy()
+            && glCopyImageSubData != nullptr
+            && src.getTexture() != 0 && dst.getTexture() != 0
+            && depth_src.getDepth() != 0 && dst.getDepth() != 0
+            && src.getInternalFormat() == dst.getInternalFormat()
+            && src.getWidth() == dst.getWidth() && src.getHeight() == dst.getHeight()
+            && depth_src.getWidth() == dst.getWidth() && depth_src.getHeight() == dst.getHeight()
+            && src.getUsage() == dst.getUsage() && depth_src.getUsage() == dst.getUsage())
+        {
+            gGL.flush();
+            const GLenum target = LLTexUnit::getInternalType(src.getUsage());
+            glCopyImageSubData(src.getTexture(), target, 0, 0, 0, 0,
+                               dst.getTexture(), target, 0, 0, 0, 0,
+                               src.getWidth(), src.getHeight(), 1);
+            glCopyImageSubData(depth_src.getDepth(), target, 0, 0, 0, 0,
+                               dst.getDepth(), target, 0, 0, 0, 0,
+                               depth_src.getWidth(), depth_src.getHeight(), 1);
+        }
+        else
+        {
+            LLGLDepthTest depth(GL_TRUE, GL_TRUE, GL_ALWAYS);
 
-        S32 diff_map = gCopyDepthProgram.getTextureChannel(LLShaderMgr::DIFFUSE_MAP);
-        S32 depth_map = gCopyDepthProgram.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
+            dst.bindTarget();
+            gCopyDepthProgram.bind();
 
-        gGL.getTexUnit(diff_map)->bind(&src);
-        gGL.getTexUnit(depth_map)->bind(&depth_src, true);
+            S32 diff_map = gCopyDepthProgram.getTextureChannel(LLShaderMgr::DIFFUSE_MAP);
+            S32 depth_map = gCopyDepthProgram.getTextureChannel(LLShaderMgr::DEFERRED_DEPTH);
 
-        gPipeline.mScreenTriangleVB->setBuffer();
-        gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+            gGL.getTexUnit(diff_map)->bind(&src);
+            gGL.getTexUnit(depth_map)->bind(&depth_src, true);
 
-        dst.flush();
+            gPipeline.mScreenTriangleVB->setBuffer();
+            gPipeline.mScreenTriangleVB->drawArrays(LLRender::TRIANGLES, 0, 3);
+
+            dst.flush();
+        }
     }
 }
 

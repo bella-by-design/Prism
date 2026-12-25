@@ -25,6 +25,10 @@
 
 /*[EXTRA_CODE_HERE]*/
 
+#if (__VERSION__ >= 420) && !defined(IS_HUD) && !defined(HAS_ALPHA_MASK) && !defined(IS_ALPHA)
+layout(early_fragment_tests) in;
+#endif
+
 out vec4 frag_color;
 
 #if !defined(HAS_DIFFUSE_LOOKUP)
@@ -58,7 +62,9 @@ void mirrorClip(vec3 pos);
 
 void main()
 {
+#if defined(IS_HUD) || defined(HAS_ALPHA_MASK) || defined(IS_ALPHA)
     mirrorClip(vary_position);
+#endif
 #ifdef IS_ALPHA
     waterClip(vary_position.xyz);
 #endif

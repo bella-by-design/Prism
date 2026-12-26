@@ -50,6 +50,7 @@ uniform float spot_shadow_offset;
 uniform mat4 inv_proj;
 uniform vec2 screen_res;
 uniform int sun_up_factor;
+uniform int shadow_main_reproject;
 
 float pcfShadow(sampler2DShadow shadowMap, vec3 norm, vec4 stc, float bias_mul, vec2 pos_screen, vec3 light_dir)
 {
@@ -119,6 +120,34 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
 
     vec4 spos = vec4(shadow_pos.xyz, 1.0);
 
+    if (shadow_main_reproject != 0)
+    {
+        vec2 margin = 2.5 / max(shadow_res, vec2(1.0));
+        vec3 lo = vec3(margin, 0.001);
+        vec3 hi = vec3(1.0 - margin, 0.999);
+        vec4 lp = shadow_matrix[0] * spos;
+        if (all(greaterThan(lp.xyz, lo)) && all(lessThan(lp.xyz, hi)))
+        {
+            return pcfShadow(shadowMap0, norm, lp, 1.0, pos_screen, light_dir);
+        }
+        lp = shadow_matrix[1] * spos;
+        if (all(greaterThan(lp.xyz, lo)) && all(lessThan(lp.xyz, hi)))
+        {
+            return pcfShadow(shadowMap1, norm, lp, 1.0, pos_screen, light_dir);
+        }
+        lp = shadow_matrix[2] * spos;
+        if (all(greaterThan(lp.xyz, lo)) && all(lessThan(lp.xyz, hi)))
+        {
+            return pcfShadow(shadowMap2, norm, lp, 1.0, pos_screen, light_dir);
+        }
+        lp = shadow_matrix[3] * spos;
+        if (all(greaterThan(lp.xyz, lo)) && all(lessThan(lp.xyz, hi)))
+        {
+            return pcfShadow(shadowMap3, norm, lp, 1.0, pos_screen, light_dir);
+        }
+        return 1.0f;
+    }
+
     if (spos.z > -shadow_clip.w)
     {
         vec4 lpos;
@@ -129,15 +158,11 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
 
         if (spos.z < near_split.z)
         {
-            lpos = shadow_matrix[3]*spos;
-
-            float w = 1.0;
-            w -= max(spos.z-far_split.z, 0.0)/transition_domain.z;
-            //w = clamp(w, 0.0, 1.0);
-            float contrib = pcfShadow(shadowMap3, norm, lpos, 1.0, pos_screen, light_dir)*w;
-            //if (contrib > 0)
+            float w = 1.0 - max(spos.z-far_split.z, 0.0)/transition_domain.z;
+            if (w > 0.0001)
             {
-                shadow += contrib;
+                lpos = shadow_matrix[3]*spos;
+                shadow += pcfShadow(shadowMap3, norm, lpos, 1.0, pos_screen, light_dir)*w;
                 weight += w;
             }
             shadow += max((pos.z+shadow_clip.z)/(shadow_clip.z-shadow_clip.w)*2.0-1.0, 0.0);
@@ -145,47 +170,33 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
 
         if (spos.z < near_split.y && spos.z > far_split.z)
         {
-            lpos = shadow_matrix[2]*spos;
-
-            float w = 1.0;
-            w -= max(spos.z-far_split.y, 0.0)/transition_domain.y;
-            w -= max(near_split.z-spos.z, 0.0)/transition_domain.z;
-            //w = clamp(w, 0.0, 1.0);
-            float contrib = pcfShadow(shadowMap2, norm, lpos, 1.0, pos_screen, light_dir)*w;
-            //if (contrib > 0)
+            float w = 1.0 - max(spos.z-far_split.y, 0.0)/transition_domain.y - max(near_split.z-spos.z, 0.0)/transition_domain.z;
+            if (w > 0.0001)
             {
-                shadow += contrib;
+                lpos = shadow_matrix[2]*spos;
+                shadow += pcfShadow(shadowMap2, norm, lpos, 1.0, pos_screen, light_dir)*w;
                 weight += w;
             }
         }
 
         if (spos.z < near_split.x && spos.z > far_split.y)
         {
-            lpos = shadow_matrix[1]*spos;
-
-            float w = 1.0;
-            w -= max(spos.z-far_split.x, 0.0)/transition_domain.x;
-            w -= max(near_split.y-spos.z, 0.0)/transition_domain.y;
-            //w = clamp(w, 0.0, 1.0);
-            float contrib = pcfShadow(shadowMap1, norm, lpos, 1.0, pos_screen, light_dir)*w;
-            //if (contrib > 0)
+            float w = 1.0 - max(spos.z-far_split.x, 0.0)/transition_domain.x - max(near_split.y-spos.z, 0.0)/transition_domain.y;
+            if (w > 0.0001)
             {
-                shadow += contrib;
+                lpos = shadow_matrix[1]*spos;
+                shadow += pcfShadow(shadowMap1, norm, lpos, 1.0, pos_screen, light_dir)*w;
                 weight += w;
             }
         }
 
         if (spos.z > far_split.x)
         {
-            lpos = shadow_matrix[0]*spos;
-
-            float w = 1.0;
-            w -= max(near_split.x-spos.z, 0.0)/transition_domain.x;
-            //w = clamp(w, 0.0, 1.0);
-            float contrib = pcfShadow(shadowMap0, norm, lpos, 1.0, pos_screen, light_dir)*w;
-            //if (contrib > 0)
+            float w = 1.0 - max(near_split.x-spos.z, 0.0)/transition_domain.x;
+            if (w > 0.0001)
             {
-                shadow += contrib;
+                lpos = shadow_matrix[0]*spos;
+                shadow += pcfShadow(shadowMap0, norm, lpos, 1.0, pos_screen, light_dir)*w;
                 weight += w;
             }
         }
@@ -206,46 +217,39 @@ float sampleDirectionalShadow(vec3 pos, vec3 norm, vec2 pos_screen)
 float sampleSpotShadow(vec3 pos, vec3 norm, int index, vec2 pos_screen)
 {
 #if defined(SPOT_SHADOW)
+    mat4 smat = (index == 0) ? shadow_matrix[4] : shadow_matrix[5];
+    if (smat[0].w == 0.0 && smat[1].w == 0.0 && smat[2].w == 0.0 && smat[3].w == 0.0)
+    {
+        return 1.0f;
+    }
+
     float shadow = 0.0f;
     pos += norm * spot_shadow_offset;
 
     vec4 spos = vec4(pos,1.0);
     if (spos.z > -shadow_clip.w)
     {
-        vec4 lpos;
+        vec4 lpos = smat * spos;
+        if (lpos.w <= 0.0)
+        {
+            return 1.0f;
+        }
 
         vec4 near_split = shadow_clip*-0.75;
         vec4 far_split = shadow_clip*-1.25;
         vec4 transition_domain = near_split-far_split;
-        float weight = 0.0;
+        float w = 1.0 - max(spos.z-far_split.z, 0.0)/transition_domain.z;
 
+        if (index == 0)
         {
-            float w = 1.0;
-            w -= max(spos.z-far_split.z, 0.0)/transition_domain.z;
-
-            if (index == 0)
-            {
-                lpos = shadow_matrix[4]*spos;
-                if (lpos.w <= 0.0)
-                {
-                    return 1.0;
-                }
-                shadow += pcfSpotShadow(shadowMap4, lpos, 0.8, spos.xy)*w;
-            }
-            else
-            {
-                lpos = shadow_matrix[5]*spos;
-                if (lpos.w <= 0.0)
-                {
-                    return 1.0;
-                }
-                shadow += pcfSpotShadow(shadowMap5, lpos, 0.8, spos.xy)*w;
-            }
-            weight += w;
-            shadow += max((pos.z+shadow_clip.z)/(shadow_clip.z-shadow_clip.w)*2.0-1.0, 0.0);
+            shadow += pcfSpotShadow(shadowMap4, lpos, 0.8, spos.xy)*w;
         }
-
-        shadow /= weight;
+        else
+        {
+            shadow += pcfSpotShadow(shadowMap5, lpos, 0.8, spos.xy)*w;
+        }
+        shadow += max((pos.z+shadow_clip.z)/(shadow_clip.z-shadow_clip.w)*2.0-1.0, 0.0);
+        shadow /= w;
     }
     else
     {

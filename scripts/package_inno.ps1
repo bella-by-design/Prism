@@ -49,6 +49,11 @@ Write-Host "[1/4] Syncing all GLSL shaders, settings.xml, and Release SDL3.dll i
 robocopy "$repo\indra\newview\app_settings\shaders" "$nv\app_settings\shaders" *.glsl /S /NFL /NDL /NJH /NJS /NC /NS | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy shaders failed with exit code $LASTEXITCODE" }
 Copy-Item "$repo\indra\newview\app_settings\settings.xml" "$nv\app_settings\settings.xml" -Force
+Copy-Item "$repo\indra\newview\app_settings\cmd_line.xml" "$nv\app_settings\cmd_line.xml" -Force
+if (Test-Path "$nv\skins\default\xui\en") {
+    Copy-Item "$repo\indra\newview\skins\default\xui\en\panel_preferences_prism.xml" "$nv\skins\default\xui\en\panel_preferences_prism.xml" -Force
+    Copy-Item "$repo\indra\newview\skins\default\xui\en\menu_viewer.xml" "$nv\skins\default\xui\en\menu_viewer.xml" -Force
+}
 $relSdl = Join-Path $build "packages\lib\release\SDL3.dll"
 if (Test-Path $relSdl) {
     Copy-Item $relSdl (Join-Path $nv "SDL3.dll") -Force
@@ -100,9 +105,17 @@ if (Test-Path $zipPath) {
     $inner = Get-ChildItem $stage -Directory | Select-Object -First 1
     $targetDir = if ($inner -and (Test-Path (Join-Path $inner.FullName "firestorm-bin.exe"))) { $inner.FullName } else { $stage }
     Copy-Item "$nv\firestorm-bin.exe" "$targetDir\firestorm-bin.exe" -Force
+    if (Test-Path "$nv\prism-mcp.exe") {
+        Copy-Item "$nv\prism-mcp.exe" "$targetDir\prism-mcp.exe" -Force
+    }
     robocopy "$nv\app_settings\shaders" "$targetDir\app_settings\shaders" *.glsl /S /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "robocopy portable shaders failed with exit code $LASTEXITCODE" }
     Copy-Item "$nv\app_settings\settings.xml" "$targetDir\app_settings\settings.xml" -Force
+    Copy-Item "$nv\app_settings\cmd_line.xml" "$targetDir\app_settings\cmd_line.xml" -Force
+    if (Test-Path "$targetDir\skins\default\xui\en") {
+        Copy-Item "$nv\skins\default\xui\en\panel_preferences_prism.xml" "$targetDir\skins\default\xui\en\panel_preferences_prism.xml" -Force
+        Copy-Item "$nv\skins\default\xui\en\menu_viewer.xml" "$targetDir\skins\default\xui\en\menu_viewer.xml" -Force
+    }
     Remove-Item $zipPath -Force
 } else {
     robocopy $nv $stage /E /XD CMakeFiles /XF *.obj *.pdb *.nsi *.lib *.exp *.ilk *.log *.tlog *.idb *.recipe *Setup*.exe cmake_* CMakeLists.txt CTestTestfile.cmake Makefile *.cmake *.vcxproj* *.filters *.rule | Out-Null

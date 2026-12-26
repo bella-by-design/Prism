@@ -125,6 +125,9 @@ void hdri_preview()
 extern bool gCubeSnapshot;
 extern bool gTeleportDisplay;
 
+static_assert(sizeof(LLReflectionMapManager::ReflectionProbeData) == 59552,
+    "ReflectionProbeData std140 layout must match class3/deferred/reflectionProbeF.glsl");
+
 static U32 sUpdateCount = 0;
 
 // get the next highest power of two of v (or v if v is already a power of two)
@@ -323,6 +326,50 @@ void LLReflectionMapManager::update()
         return;
     }
 
+    static LLCachedControl<bool> smart_probe_updates(gSavedSettings, "PrismSmartProbeUpdates", true);
+    static LLCachedControl<F32> static_probe_refresh_period(gSavedSettings, "PrismStaticProbeRefreshPeriod", 60.f);
+    static LLCachedControl<F32> sUpdatePeriod(gSavedSettings, "RenderDefaultProbeUpdatePeriod", 2.f);
+    static LLCachedControl<bool> should_auto_adjust_env(gSavedSettings, "RenderSkyAutoAdjustLegacy", false);
+
+    {
+        LLEnvironment& env = LLEnvironment::instance();
+        LLSettingsSky::ptr_t psky = env.getCurrentSky();
+        const LLVector3 cur_light_dir(env.getClampedLightNorm().mV);
+        const LLColor3 cur_sun_diff(gPipeline.mSunDiffuse.mV);
+        const LLColor3 cur_moon_diff(gPipeline.mMoonDiffuse.mV);
+        const F32 cur_ambiance = psky ? psky->getReflectionProbeAmbiance(should_auto_adjust_env) : 0.f;
+
+        auto color_delta_sq = [](const LLColor3& a, const LLColor3& b) -> F32
+        {
+            const F32 dr = a.mV[0] - b.mV[0];
+            const F32 dg = a.mV[1] - b.mV[1];
+            const F32 db = a.mV[2] - b.mV[2];
+            return dr * dr + dg * dg + db * db;
+        };
+
+        if (!mEnvStateValid)
+        {
+            mEnvStateValid = true;
+            mLastEnvLightDir = cur_light_dir;
+            mLastEnvSunDiffuse = cur_sun_diff;
+            mLastEnvMoonDiffuse = cur_moon_diff;
+            mLastEnvAmbiance = cur_ambiance;
+        }
+        else if (dist_vec_squared(cur_light_dir, mLastEnvLightDir) > 4e-4f
+            || color_delta_sq(cur_sun_diff, mLastEnvSunDiffuse) > 1e-5f
+            || color_delta_sq(cur_moon_diff, mLastEnvMoonDiffuse) > 1e-5f
+            || fabsf(cur_ambiance - mLastEnvAmbiance) > 1e-3f)
+        {
+            ++mEnvSerial;
+            mLastEnvLightDir = cur_light_dir;
+            mLastEnvSunDiffuse = cur_sun_diff;
+            mLastEnvMoonDiffuse = cur_moon_diff;
+            mLastEnvAmbiance = cur_ambiance;
+        }
+    }
+
+    const bool use_smart_probes = smart_probe_updates();
+    const U32 bg_frame_slot_hit = use_smart_probes ? ((gFrameCount & 7u) == 5u) : ((gFrameCount & 3u) == 3u);
 
     bool did_update = false;
 
@@ -336,8 +383,8 @@ void LLReflectionMapManager::update()
     if (mUpdatingProbe != nullptr)
     {
         // Fast-bake any unbaked probe (default sky or local indoor probes) immediately so ambient/night
-        // lighting populates at stock speed; pace already-complete refreshes to 1 face every 4 frames.
-        const bool probe_due = !mUpdatingProbe->mComplete || ((gFrameCount & 3u) == 3u);
+        // lighting populates at stock speed; pace already-complete refreshes to a non-colliding background slot.
+        const bool probe_due = !mUpdatingProbe->mComplete || bg_frame_slot_hit;
         if (probe_due)
         {
             did_update = true;
@@ -345,8 +392,61 @@ void LLReflectionMapManager::update()
         }
     }
 
-    // update distance to camera for all probes
-    std::sort(mProbes.begin()+1, mProbes.end(), CompareProbeDistance());
+    // Reclaim unreferenced probes and compute up-to-date camera distances BEFORE sorting so newly created
+    // distant spatial-group probes (initialized with mDistance = -1.f) never sort to index 1 and evict
+    // completed active probes.
+    for (U32 i = 0; i < mProbes.size(); ++i)
+    {
+        LLReflectionMap* probe = mProbes[i];
+        if (probe != mDefaultProbe && probe->getNumRefs() == 1)
+        {
+            deleteProbe(i);
+            --i;
+            continue;
+        }
+
+        if (probe != mDefaultProbe)
+        {
+            if (probe->mViewerObject && !probe->mViewerObject->isDead())
+            {
+                probe->mOrigin.load3(probe->mViewerObject->getPositionAgent().mV);
+            }
+            LLVector4a d;
+            d.setSub(camera_pos, probe->mOrigin);
+            probe->mDistance = d.getLength3().getF32() - probe->mRadius;
+        }
+        else if (probe->mComplete)
+        {
+            probe->mDistance = 64.f;
+        }
+        else
+        {
+            probe->mDistance = -4096.f;
+        }
+    }
+
+    // Sort non-default probes by distance (with 4m eviction hysteresis for already-allocated probes when
+    // use_smart_probes is enabled, and irrelevant probes pushed past active slots).
+    if (use_smart_probes)
+    {
+        std::sort(mProbes.begin() + 1, mProbes.end(),
+            [](const LLPointer<LLReflectionMap>& lhs, const LLPointer<LLReflectionMap>& rhs) -> bool
+            {
+                auto sort_key = [](const LLReflectionMap* p) -> F32
+                {
+                    if (!p->isRelevant())
+                    {
+                        return 1.0e9f + p->mDistance;
+                    }
+                    return p->mDistance - ((p->mCubeIndex != -1) ? 4.0f : 0.0f);
+                };
+                return sort_key(lhs.get()) < sort_key(rhs.get());
+            });
+    }
+    else
+    {
+        std::sort(mProbes.begin()+1, mProbes.end(), CompareProbeDistance());
+    }
     llassert(mProbes[0] == mDefaultProbe);
     llassert(mProbes[0]->mCubeArray == mTexture);
     llassert(mProbes[0]->mCubeIndex == 0);
@@ -366,7 +466,18 @@ void LLReflectionMapManager::update()
             probe->mCubeArray = nullptr;
             probe->mCubeIndex = -1;
             probe->mComplete = false;
+            probe->mCompletedBakes = 0;
+            probe->mBakedEnvSerial = 0;
             probe->mFadeIn = 0;
+            if (probe->mOcclusionQuery)
+            {
+                recycleQuery(probe->mOcclusionQuery);
+                probe->mOcclusionQuery = 0;
+            }
+            probe->mOcclusionQueryPending = false;
+            probe->mOcclusionPendingFrames = 0;
+            probe->mOccluded = false;
+            probe->mOcclusionOutOfFrustum = false;
         }
     }
 
@@ -378,12 +489,14 @@ void LLReflectionMapManager::update()
         // find the closest probe that needs a cube index
         LLReflectionMap* probe = mProbes[i];
 
-        if (probe->mCubeIndex == -1)
+        if (probe->mCubeIndex == -1 && (!use_smart_probes || probe->isRelevant()))
         {
             S32 idx = allocateCubeIndex();
             llassert(idx > 0); //if we're still in this loop, mCubeFree should not be empty and allocateCubeIndex should be returning good indices
             probe->mCubeArray = mTexture;
             probe->mCubeIndex = idx;
+            probe->mOccluded = false;
+            probe->mOcclusionOutOfFrustum = false;
         }
     }
 
@@ -392,38 +505,11 @@ void LLReflectionMapManager::update()
     for (unsigned int i = 0; i < mProbes.size(); ++i)
     {
         LLReflectionMap* probe = mProbes[i];
-        if (probe->getNumRefs() == 1)
-        { // no references held outside manager, delete this probe
-            deleteProbe(i);
-            --i;
-            continue;
-        }
 
         if (probe != mDefaultProbe &&
             (!probe->isRelevant() || mPaused))
         { // skip irrelevant probes (or all non-default probes if paused)
             continue;
-        }
-
-        LLVector4a d;
-
-        if (probe != mDefaultProbe)
-        {
-            if (probe->mViewerObject) //make sure probes track the viewer objects they are attached to
-            {
-                probe->mOrigin.load3(probe->mViewerObject->getPositionAgent().mV);
-            }
-            d.setSub(camera_pos, probe->mOrigin);
-            probe->mDistance = d.getLength3().getF32() - probe->mRadius;
-        }
-        else if (probe->mComplete)
-        {
-            // make default probe have a distance of 64m for the purposes of prioritization (if it's already been generated once)
-            probe->mDistance = 64.f;
-        }
-        else
-        {
-            probe->mDistance = -4096.f; //boost priority of default probe when it's not complete
         }
 
         if (probe->mComplete)
@@ -442,9 +528,39 @@ void LLReflectionMapManager::update()
                 oldestOccluded = probe;
             }
         }
-        else
+        else if (probe->mCubeIndex != -1)
         {
+            bool candidate_due = true;
+            if (use_smart_probes && probe->mComplete)
+            {
+                const F32 elapsed = gFrameTimeSeconds - probe->mLastUpdateTime;
+                if (probe == mDefaultProbe)
+                {
+                    candidate_due = (elapsed < 0.f) || (elapsed >= sUpdatePeriod());
+                }
+                else if (probe->getIsDynamic())
+                {
+                    candidate_due = (elapsed < 0.f) || (elapsed >= 1.0f);
+                }
+                else if (probe->mBakedEnvSerial != mEnvSerial)
+                {
+                    candidate_due = true;
+                }
+                else if (probe->mCompletedBakes < 2u && (probe->mViewerObject.notNull() || probe->mDistance <= 64.f))
+                {
+                    // Perform one post-stream settle refresh 6s after initial bake for manual & nearby (<=64m) probes
+                    candidate_due = (elapsed < 0.f) || (elapsed >= 6.0f);
+                }
+                else
+                {
+                    const F32 base_period = llmax(5.f, static_probe_refresh_period());
+                    const F32 min_period = (probe->mDistance > 64.f) ? (base_period * 2.f) : base_period;
+                    candidate_due = (elapsed < 0.f) || (elapsed >= min_period);
+                }
+            }
+
             if (!did_update &&
+                candidate_due &&
                 i < mReflectionProbeCount &&
                 (oldestProbe == nullptr ||
                     check_priority(probe, oldestProbe)))
@@ -507,7 +623,6 @@ void LLReflectionMapManager::update()
         mRadiancePass = radiance_pass;
     }
 
-    static LLCachedControl<F32> sUpdatePeriod(gSavedSettings, "RenderDefaultProbeUpdatePeriod", 2.f);
     if ((gFrameTimeSeconds - mDefaultProbe->mLastUpdateTime) < sUpdatePeriod)
     {
         if (LLPipeline::sReflectionProbeLevel == (S32)LLReflectionMap::ProbeLevel::NONE) // <FS:Beq/> No longer required use the pipeline cached version instead
@@ -522,10 +637,10 @@ void LLReflectionMapManager::update()
     }
 
     // Bake unbaked probes immediately so indoor/local ambient lighting is never starved;
-    // pace already-complete background refreshes to mod 4 == 3.
+    // pace already-complete background refreshes to bg_frame_slot_hit.
     if (!did_update && oldestProbe != nullptr)
     {
-        const bool start_due = !oldestProbe->mComplete || ((gFrameCount & 3u) == 3u);
+        const bool start_due = !oldestProbe->mComplete || bg_frame_slot_hit;
         if (start_due)
         {
             LLReflectionMap* probe = oldestProbe;
@@ -802,6 +917,11 @@ void LLReflectionMapManager::doProbeUpdate()
         if (isRadiancePass())
         {
             mUpdatingProbe->mComplete = true;
+            if (mUpdatingProbe->mCompletedBakes < 0xFFFFFFFFu)
+            {
+                ++mUpdatingProbe->mCompletedBakes;
+            }
+            mUpdatingProbe->mBakedEnvSerial = mEnvSerial;
             mUpdatingProbe = nullptr;
             mRadiancePass = false;
         }
@@ -840,6 +960,13 @@ void LLReflectionMapManager::updateProbeFace(LLReflectionMap* probe, U32 face)
 
     if (probe == mDefaultProbe)
     {
+        struct DefaultProbeScope
+        {
+            bool& flag;
+            DefaultProbeScope(bool& f) : flag(f) { flag = true; }
+            ~DefaultProbeScope() { flag = false; }
+        } default_scope(mUpdatingDefaultProbe);
+
         touchDefaultProbe(probe);
 
         gPipeline.pushRenderTypeMask();
@@ -1121,6 +1248,28 @@ void LLReflectionMapManager::updateNeighbors(LLReflectionMap* probe)
     if (probe->isRelevant())
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("rmmun - search");
+        auto sort_neighbors_for = [](LLReflectionMap* owner)
+        {
+            std::sort(owner->mNeighbors.begin(), owner->mNeighbors.end(),
+                [owner](const LLReflectionMap* a, const LLReflectionMap* b) -> bool
+                {
+                    if (a->mPriority != b->mPriority)
+                    {
+                        return a->mPriority > b->mPriority;
+                    }
+                    LLVector4a da, db;
+                    da.setSub(a->mOrigin, owner->mOrigin);
+                    db.setSub(b->mOrigin, owner->mOrigin);
+                    const F32 dist_a = da.dot3(da).getF32();
+                    const F32 dist_b = db.dot3(db).getF32();
+                    if (dist_a != dist_b)
+                    {
+                        return dist_a < dist_b;
+                    }
+                    return a < b;
+                });
+        };
+
         for (auto& other : mProbes)
         {
             if (other != mDefaultProbe && other != probe)
@@ -1129,9 +1278,11 @@ void LLReflectionMapManager::updateNeighbors(LLReflectionMap* probe)
                 {
                     probe->mNeighbors.push_back(other);
                     other->mNeighbors.push_back(probe);
+                    sort_neighbors_for(other.get());
                 }
             }
         }
+        sort_neighbors_for(probe);
     }
 }
 
@@ -1149,12 +1300,27 @@ void LLReflectionMapManager::updateUniforms()
     mReflectionMaps.resize(mReflectionProbeCount);
     getReflectionMaps(mReflectionMaps);
 
-    for (int i = 0; i < 256; ++i)
+    static LLCachedControl<bool> bitmask_probe_lookup(gSavedSettings, "PrismBitmaskProbeLookup", true);
+    const bool use_bitmask = bitmask_probe_lookup();
+    mProbeData.useProbeBitmask = use_bitmask ? 1 : 0;
+    mProbeData.probePad0 = 0;
+    mProbeData.probePad1 = 0;
+    mProbeData.probePad2 = 0;
+
+    if (use_bitmask)
     {
-        mProbeData.refBucket[i][0] = mReflectionProbeCount;
-        mProbeData.refBucket[i][1] = 0;
-        mProbeData.refBucket[i][2] = mReflectionProbeCount;
-        mProbeData.refBucket[i][3] = mReflectionProbeCount;
+        memset(mProbeData.refDepthMask, 0, sizeof(mProbeData.refDepthMask));
+        memset(mProbeData.refTileMask, 0, sizeof(mProbeData.refTileMask));
+    }
+    else
+    {
+        for (int i = 0; i < 256; ++i)
+        {
+            mProbeData.refBucket[i][0] = mReflectionProbeCount;
+            mProbeData.refBucket[i][1] = 0;
+            mProbeData.refBucket[i][2] = mReflectionProbeCount;
+            mProbeData.refBucket[i][3] = mReflectionProbeCount;
+        }
     }
 
     // load modelview matrix into matrix 4a
@@ -1186,16 +1352,9 @@ void LLReflectionMapManager::updateUniforms()
             break;
         }
 
-        if (refmap != mDefaultProbe)
+        if (!use_bitmask && refmap != mDefaultProbe)
         {
-            // bucket search data
-            // theory of operation:
-            //      1. Determine minimum and maximum depth of each influence volume and store in mDepth (done in getReflectionMaps)
-            //      2. Sort by minimum depth
-            //      3. Prepare a bucket for each 1m of depth out to 256m
-            //      4. For each bucket, store the index of the nearest probe that might influence pixels in that bucket
-            //      5. In the shader, lookup the bucket for the pixel depth to get the index of the first probe that could possibly influence
-            //          the current pixel.
+            // Legacy bucket search fallback (used only when PrismBitmaskProbeLookup is disabled for A/B profiling)
             unsigned int depth_min = llclamp(llfloor(refmap->mMinDepth), 0, 255);
             unsigned int depth_max = llclamp(llfloor(refmap->mMaxDepth), 0, 255);
             const S32 probe_idx = refmap->mProbeIndex;
@@ -1249,6 +1408,65 @@ void LLReflectionMapManager::updateUniforms()
         if (refmap->getBox(mProbeData.refBox[count]))
         { // negate priority to indicate this probe has a box influence volume
             mProbeData.refIndex[count][3] = -mProbeData.refIndex[count][3];
+            mProbeData.refSphere[count].mV[3] = refmap->mRadius;
+        }
+
+        if (use_bitmask && refmap != mDefaultProbe && count > 0 && count < LL_MAX_REFLECTION_PROBE_COUNT)
+        {
+            const F32* oa_ptr = oa.getF32ptr();
+            const F32 cx = oa_ptr[0];
+            const F32 cy = oa_ptr[1];
+            const F32 d = -oa_ptr[2];
+            const F32 r = refmap->mRadius + 0.05f;
+            const F32 z_min = d - r;
+            const F32 z_max = d + r;
+
+            // Reject probes strictly behind the camera plane (z_eye <= 0)
+            if (z_max > 0.0f)
+            {
+                const U32 half = static_cast<U32>(count) >> 7;
+                const U32 word = (static_cast<U32>(count) >> 5) & 3u;
+                const GLuint bit_mask = 1u << (static_cast<U32>(count) & 31u);
+
+                if (z_min < 255.0f)
+                {
+                    const S32 d0 = llmax(0, llfloor(z_min));
+                    const S32 d1 = llmin(254, llfloor(z_max));
+                    for (S32 s = d0; s <= d1; ++s)
+                    {
+                        mProbeData.refDepthMask[s * 2 + half][word] |= bit_mask;
+                    }
+                }
+                if (z_max >= 255.0f)
+                {
+                    mProbeData.refDepthMask[255 * 2 + half][word] |= bit_mask;
+                }
+
+                constexpr F32 kTileSlopeScale = 8.0f / 3.0f; // 8x8 tiles across [-1.5, +1.5]
+                S32 u0 = 0, u1 = 7, v0 = 0, v1 = 7;
+                if (d > r + 0.05f)
+                {
+                    const F32 denom = d * d - r * r;
+                    const F32 inv_denom = 1.0f / denom;
+                    const F32 rx = r * sqrtf(llmax(0.0f, cx * cx + denom));
+                    const F32 ry = r * sqrtf(llmax(0.0f, cy * cy + denom));
+                    const F32 tx_min = (cx * d - rx) * inv_denom - 1e-3f;
+                    const F32 tx_max = (cx * d + rx) * inv_denom + 1e-3f;
+                    const F32 ty_min = (cy * d - ry) * inv_denom - 1e-3f;
+                    const F32 ty_max = (cy * d + ry) * inv_denom + 1e-3f;
+                    u0 = llclamp(llfloor((tx_min + 1.5f) * kTileSlopeScale), 0, 7);
+                    u1 = llclamp(llfloor((tx_max + 1.5f) * kTileSlopeScale), 0, 7);
+                    v0 = llclamp(llfloor((ty_min + 1.5f) * kTileSlopeScale), 0, 7);
+                    v1 = llclamp(llfloor((ty_max + 1.5f) * kTileSlopeScale), 0, 7);
+                }
+                for (S32 tv = v0; tv <= v1; ++tv)
+                {
+                    for (S32 tu = u0; tu <= u1; ++tu)
+                    {
+                        mProbeData.refTileMask[(tv * 8 + tu) * 2 + half][word] |= bit_mask;
+                    }
+                }
+            }
         }
 
         mProbeData.refParams[count].set(
@@ -1502,6 +1720,9 @@ void LLReflectionMapManager::initReflectionMaps()
         mRealtimeFace = 0;
         mRadiancePass = false;
         mRealtimeRadiancePass = false;
+        mUpdatingDefaultProbe = false;
+        mEnvStateValid = false;
+        ++mEnvSerial;
 
         // if default probe already exists, remember whether or not it's complete (SL-20498)
         bool default_complete = mDefaultProbe.isNull() ? false : mDefaultProbe->mComplete;
@@ -1510,6 +1731,8 @@ void LLReflectionMapManager::initReflectionMaps()
         {
             probe->mLastUpdateTime = 0.f;
             probe->mComplete = false;
+            probe->mCompletedBakes = 0;
+            probe->mBakedEnvSerial = 0;
             probe->mProbeIndex = -1;
             probe->mCubeArray = nullptr;
             probe->mCubeIndex = -1;
@@ -1581,6 +1804,9 @@ void LLReflectionMapManager::cleanup()
     mUpdatingProbe = nullptr;
     mLastRealtimeProbe = nullptr;
     mRealtimeFace = 0;
+    mUpdatingDefaultProbe = false;
+    mEnvStateValid = false;
+    ++mEnvSerial;
 
     glDeleteBuffers(1, &mUBO);
     mUBO = 0;
@@ -1609,7 +1835,7 @@ void LLReflectionMapManager::doOcclusion()
 
     for (auto& probe : mProbes)
     {
-        if (probe != nullptr && probe != mDefaultProbe)
+        if (probe != nullptr && probe != mDefaultProbe && probe->mCubeIndex != -1)
         {
             probe->doOcclusion(eye);
         }

@@ -2,6 +2,22 @@
 
 All notable changes to **Prism** are documented in this file.
 
+## [1.1.3] - 2026-12-26
+
+### Added
+- **Built-in Prism MCP Server & Local Named Pipe Bridge** (`indra/prism_mcp/`, `indra/newview/prismmcpbridge.*`, `prismmcplisteners.*`, `panel_preferences_prism.xml`): Opt-in local MCP server (`prism-mcp.exe`) and Windows Named Pipe bridge gated by `PrismMCPEnabled` in Prism Preferences with RLVa restriction enforcement and permanent L$ payment / credential blocks. Includes `PrismProfiler`, `PrismCamera`, `PrismScene`, `PrismLSL`, `PrismChat` (with live + saved disk transcript history), `PrismSocial` (smart name resolution with ambiguity guards, friends, grid-wide profiles, direct teleports/friendships), `PrismGroups`, `PrismWorld` (procedural prim creation, inventory rez, transforms, face materials, linking, contents transfer, Trash-only derez), `PrismNav` (blocking `walkTo`/`flyTo`/`moveToAvatar`/`faceAvatar`, friend map tracking, `getRlvStatus`), and `PrismInventory` (folders, notecards, rename/move/Trash-only delete, give inventory).
+
+### Performance
+- **Packed 10-10-10-2 Mega-Arena Normals/Tangents & Expanded Multi-Region Capacities** (`llvertexbuffer.cpp`, `lldrawpoolalpha.cpp`): Packed Mega-Arena `TYPE_NORMAL` and `TYPE_TANGENT` into 4-byte `GL_INT_2_10_10_10_REV` (normalized with finite/zero-length guards), cutting vertex footprint by 24 B/vert (-25% rigged / -30% static) and expanding on-demand 8 GB tier caps to 24.0M rigged / 20.0M static verts (92.0M static indices) with zero spilled VBOs in dense and multi-region sims. Added empty `draw_info` skipping before flushing Bindless MDI alpha batches.
+- **Parallelized Animesh (`LLControlAvatar`) & Crowd Skeleton Cadencing** (`llviewerobjectlist.cpp`, `llvoavatar.cpp`, `llmotioncontroller.cpp`): Routed standalone world Animesh onto the 8-thread `sParallelAvatars` worker pool with true drawable visibility checks instead of always-visible `mIsDummy`, added off-screen (12x) and distance (2x/3x/6x) cadencing, and added 2x/3x cadence for stationary distant (>13m/>22m) crowd avatars reusing cached Bone SSBO palettes.
+- **Far Shadow Cascade Pruning & Texture Trim Fix** (`pipeline.cpp`, `llviewertexture.cpp`, `llviewertexturelist.cpp`): Pruned `POOL_AVATAR` / `POOL_CONTROL_AV` from far Sun Shadow Cascades 2 & 3 and `POOL_TREE` / `PASS_GRASS` / `PASS_FULLBRIGHT_ALPHA_MASK` from ultra-far Cascade 3 (>120m) while keeping Cascades 0 & 1 (0–24m) untouched every frame. Removed the synchronous 15,000-texture trim stall in `LLViewerTexture::updateClass()` and gated stationary `discard == 0` decode skips on `sDesiredDiscardBias <= 1.05f`.
+- **Shader, Reflection Probe, HUD & VOCache Optimizations**: Updated deferred lighting/material/alpha/reflection-probe GLSL passes, `LLHUDNameTag` / `LLHUDText` / `LLHUDObject`, `LLVOCache`, `LLViewerRegion`, and `LLDrawPool` / `LLDrawPoolMaterials` / `LLDrawPoolPBROpaque` to reduce CPU/GPU overhead and frame-time spikes.
+
+### Fixed
+- **Jagged Rigged Avatar LODs & Weight-Aware Fallback Synthesis** (`llvovolume.cpp`, `llmeshrepository.cpp`): Replaced attachment prim-scale LOD radius with unified avatar-scale `radius = 1.0m` and camera-rotation-invariant 36m crowd counting (0–8m `LOD 3`, 8–18m `LOD 2`, 18m+ `LOD 1`, never `LOD 0` on rigged attachments). Rejected low-ratio creator lower LODs and upgraded `synthesizeRiggedFallbackLOD` (`meshopt_simplifyWithAttributes`) to preserve normals, UVs, and a 6D permutation-invariant bone-weight basis with border locking and divergent-weight seam locks.
+- **Chat Link & Username Hover Blinking** (`llviewerwindow.cpp`): Restored every-frame `dispatchMouseHoverAndToolTip()` in `LLViewerWindow::updateUI()` so `LLOnHoverChangeableTextSegment` hover underlines and `UI_CURSOR_HAND` no longer strobe on stationary cursors.
+- **MCP Startup `DupPumpName` Crash** (`prismmcpbridge.cpp`, `prismmcplisteners.cpp`): Removed duplicate `"LLChatBar"` `LLEventPump` creation during `initListeners()` and routed `"LLChatBar"` calls directly to `"PrismChat"` with a startup `try/catch` guard.
+
 ## [1.1.2] - 2026-12-24
 
 ### Added

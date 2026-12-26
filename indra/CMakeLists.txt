@@ -237,8 +237,16 @@ else (USE_BUGSPLAT)
     message(STATUS "Not building with BugSplat")
 endif (USE_BUGSPLAT)
 
+if (WINDOWS)
+    add_subdirectory(${VIEWER_PREFIX}prism_mcp)
+endif (WINDOWS)
+
 add_subdirectory(${VIEWER_PREFIX}newview)
 add_dependencies(viewer firestorm-bin)
+if (WINDOWS AND TARGET prism-mcp)
+    add_dependencies(firestorm-bin prism-mcp)
+    add_dependencies(viewer prism-mcp)
+endif ()
 
 set_target_properties(
     firestorm-bin PROPERTIES

@@ -483,6 +483,7 @@ private:
     void addCacheMiss(U32 id, LLViewerRegion::eCacheMissType miss_type);
     void decodeBoundingInfo(LLVOCacheEntry* entry);
     bool isNonCacheableObjectCreated(U32 local_id);
+    bool isLiveObjectCreated(U32 local_id) const;
 
 public:
     void applyCacheMiscExtras(LLViewerObject* obj);

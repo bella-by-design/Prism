@@ -232,6 +232,14 @@
       <string>LogPerformance</string>
     </map>
 
+    <key>mcp</key>
+    <map>
+      <key>desc</key>
+      <string>Enable the local Prism MCP Named Pipe bridge.</string>
+      <key>map-to</key>
+      <string>PrismMCPEnabled</string>
+    </map>
+
     <key>multiple</key>		  
     <map>
       <key>desc</key>

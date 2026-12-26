@@ -39,13 +39,21 @@ uniform float kern_scale;
 in vec2 vary_fragcoord;
 
 vec4 getPosition(vec2 pos_screen);
+vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+float getDepth(vec2 pos_screen);
 vec4 getNorm(vec2 pos_screen);
 
 void main()
 {
     vec2 tc = vary_fragcoord.xy;
     vec4 ccol = texture(lightMap, tc).rgba;
-    vec3 pos = getPosition(tc).xyz;
+    float depth = getDepth(tc);
+    if (depth >= 0.99999)
+    {
+        frag_color = max(ccol, vec4(0));
+        return;
+    }
+    vec3 pos = getPositionWithDepth(tc, depth).xyz;
     if (-pos.z > 64.0)
     {
         frag_color = max(ccol, vec4(0));

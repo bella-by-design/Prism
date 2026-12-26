@@ -4228,14 +4228,8 @@ void LLCullResult::clear()
 
     for (U32 i = 0; i < LLRenderPass::NUM_RENDER_TYPES; i++)
     {
-        drawinfo_list_t& render_map = mRenderMap[i];
-        U32 render_map_size = llmin((U32)render_map.size(), mRenderMapSize[i]);
-        for (U32 j = 0; j < render_map_size; j++)
-        {
-            render_map[j] = 0;
-        }
         mRenderMapSize[i] = 0;
-        mRenderMapEnd[i] = &render_map.front();
+        mRenderMapEnd[i] = &mRenderMap[i].front();
     }
 }
 
@@ -4457,7 +4451,7 @@ void LLCullResult::pushDrawInfoBatch(U32 type, const LLSpatialGroup::drawmap_ele
         {
             new_alloc *= 2;
         }
-        dest.resize(new_alloc);
+        dest.resize(new_alloc + 1);
         alloc = new_alloc;
     }
     static_assert(sizeof(LLPointer<LLDrawInfo>) == sizeof(LLDrawInfo*), "LLPointer layout mismatch");

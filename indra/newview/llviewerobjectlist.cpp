@@ -32,6 +32,7 @@
 #include <thread>
 
 #include "llviewerobjectlist.h"
+#include "llcontrolavatar.h"
 
 #include "message.h"
 #include "llfasttimer.h"
@@ -385,11 +386,19 @@ LLViewerObject* LLViewerObjectList::processObjectUpdateFromCache(LLVOCacheEntry*
         if(!objectp->isDead() && (objectp->mLocalID != entry->getLocalID() ||
             objectp->getRegion() != regionp))
         {
+            if (objectp->getRegion() && objectp->mLocalID > 0)
+            {
+                objectp->getRegion()->removeFromCreatedList(objectp->mLocalID);
+            }
             removeFromLocalIDTable(objectp);
             setUUIDAndLocal(fullid, entry->getLocalID(),
                             regionp->getHost().getAddress(),
                             regionp->getHost().getPort(),
                             objectp);
+            if (regionp && entry->getLocalID() > 0)
+            {
+                regionp->addToCreatedList(entry->getLocalID());
+            }
 
             if (objectp->mLocalID != entry->getLocalID())
             {   // Update local ID in object with the one sent from the region
@@ -633,12 +642,20 @@ void LLViewerObjectList::processObjectUpdate(LLMessageSystem *mesgsys,
             //          << ", regionp " << (U32) regionp << ", object region " << (U32) objectp->getRegion()
             //          << LL_ENDL;
             //}
+            if (objectp->getRegion() && objectp->mLocalID > 0)
+            {
+                objectp->getRegion()->removeFromCreatedList(objectp->mLocalID);
+            }
             removeFromLocalIDTable(objectp);
             setUUIDAndLocal(fullid,
                             local_id,
                             gMessageSystem->getSenderIP(),
                             gMessageSystem->getSenderPort(),
                             objectp);
+            if (regionp && local_id > 0)
+            {
+                regionp->addToCreatedList(local_id);
+            }
 
             if (objectp->mLocalID != local_id)
             {   // Update local ID in object with the one sent from the region
@@ -993,6 +1010,12 @@ void LLViewerObjectList::updateApparentAngles(LLAgent &agent)
     LLVOAvatar::cullAvatarsByPixelArea();
 }
 
+F64 gPrismIdleNonAvatarMs = 0.0;
+F64 gPrismIdleAvPhase1Ms = 0.0;
+F64 gPrismIdleAvParallelMs = 0.0;
+F64 gPrismIdleAvPhase2Ms = 0.0;
+F64 gPrismIdleTailMs = 0.0;
+
 void LLViewerObjectList::update(LLAgent &agent)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_NETWORK;
@@ -1117,23 +1140,13 @@ void LLViewerObjectList::update(LLAgent &agent)
     }
     else
     {
-        // Pass 1: update non-avatar active objects (vehicles / root prims) first so
-        // parent transforms are extrapolated to the current frame before seated avatars read them.
-        for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
-            idle_iter != idle_end; idle_iter++)
-        {
-            objectp = *idle_iter;
-            llassert(objectp->isActive());
-            if (!objectp->isAvatar())
-            {
-                objectp->idleUpdate(agent, frame_time);
-            }
-        }
-        // Pass 2: update avatars after their parent vehicles so seated avatars never lag 1 frame behind.
-        // Multi-threaded 8-worker pool runs keyframe curve evaluation, pose blending, world matrix propagation,
-        // and skinning matrix palette math in parallel across all active non-self avatars.
+        auto obj_tp = std::chrono::steady_clock::now();
+        // Single-pass partition over idle_list: update non-avatar active objects (vehicles / root prims) first
+        // while collecting sync (self/control/dead) and parallel remote avatars without re-scanning idle_list.
+        static std::vector<LLVOAvatar*> sSyncAvatars;
         static std::vector<LLVOAvatar*> sParallelAvatars;
         static std::vector<std::pair<LLVOAvatar*, bool>> sDeferredPassB;
+        sSyncAvatars.clear();
         sParallelAvatars.clear();
         sDeferredPassB.clear();
 
@@ -1141,15 +1154,33 @@ void LLViewerObjectList::update(LLAgent &agent)
             idle_iter != idle_end; ++idle_iter)
         {
             objectp = *idle_iter;
-            if (objectp->isAvatar())
+            llassert(objectp->isActive());
+            if (!objectp->isAvatar())
+            {
+                objectp->idleUpdate(agent, frame_time);
+            }
+            else
             {
                 LLVOAvatar* av = static_cast<LLVOAvatar*>(objectp);
-                if (!av->isSelf() && !av->isControlAvatar() && !av->isDead())
+                bool sync_control_av = false;
+                if (av->isControlAvatar())
+                {
+                    LLControlAvatar* cav = static_cast<LLControlAvatar*>(av);
+                    sync_control_av = cav->mMarkedForDeath || (cav->getAttachedAvatar() != nullptr);
+                }
+                if (av->isSelf() || sync_control_av || av->isDead())
+                {
+                    sSyncAvatars.push_back(av);
+                }
+                else
                 {
                     sParallelAvatars.push_back(av);
                 }
             }
         }
+        auto now_tp = std::chrono::steady_clock::now();
+        gPrismIdleNonAvatarMs = gPrismIdleNonAvatarMs * 0.95 + 0.05 * std::chrono::duration<F64, std::milli>(now_tp - obj_tp).count();
+        obj_tp = now_tp;
 
         if (sParallelAvatars.size() >= 4)
         {
@@ -1272,50 +1303,56 @@ void LLViewerObjectList::update(LLAgent &agent)
 
             // Parallel Pass A: pre-evaluate active LLKeyframeMotion curves across 8 threads
             sAvatarPool.dispatch(0, sParallelAvatars.size(), sParallelAvatars.data(), nullptr);
+            now_tp = std::chrono::steady_clock::now();
+            F64 par_ms = std::chrono::duration<F64, std::milli>(now_tp - obj_tp).count();
+            obj_tp = now_tp;
 
             // Main-thread Pass 2a: run self/control avatars synchronously, and Phase 1 for non-self avatars
-            for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
-                idle_iter != idle_end; ++idle_iter)
+            for (LLVOAvatar* av : sSyncAvatars)
             {
-                objectp = *idle_iter;
-                if (!objectp->isAvatar()) continue;
-                LLVOAvatar* av = static_cast<LLVOAvatar*>(objectp);
-                if (av->isSelf() || av->isControlAvatar() || av->isDead())
+                av->idleUpdate(agent, frame_time);
+            }
+            sDeferredPassB.reserve(sParallelAvatars.size());
+            for (LLVOAvatar* av : sParallelAvatars)
+            {
+                bool detailed = false;
+                if (av->idleUpdatePhase1(agent, frame_time, detailed))
                 {
-                    av->idleUpdate(agent, frame_time);
-                }
-                else
-                {
-                    bool detailed = false;
-                    if (av->idleUpdatePhase1(agent, frame_time, detailed))
-                    {
-                        sDeferredPassB.emplace_back(av, detailed);
-                    }
+                    sDeferredPassB.emplace_back(av, detailed);
                 }
             }
+            now_tp = std::chrono::steady_clock::now();
+            gPrismIdleAvPhase1Ms = gPrismIdleAvPhase1Ms * 0.95 + 0.05 * std::chrono::duration<F64, std::milli>(now_tp - obj_tp).count();
+            obj_tp = now_tp;
 
             // Parallel Pass B: pose blending + world matrix propagation + CPU bone matrix palette math across 8 threads
             if (!sDeferredPassB.empty())
             {
                 sAvatarPool.dispatch(1, sDeferredPassB.size(), nullptr, sDeferredPassB.data());
+                now_tp = std::chrono::steady_clock::now();
+                par_ms += std::chrono::duration<F64, std::milli>(now_tp - obj_tp).count();
+                obj_tp = now_tp;
 
                 // Main-thread Pass 2b: finish head offset, footsteps, attachments, name tags
                 for (const auto& item : sDeferredPassB)
                 {
                     item.first->idleUpdatePhase2(agent, frame_time, item.second);
                 }
+                now_tp = std::chrono::steady_clock::now();
+                gPrismIdleAvPhase2Ms = gPrismIdleAvPhase2Ms * 0.95 + 0.05 * std::chrono::duration<F64, std::milli>(now_tp - obj_tp).count();
+                obj_tp = now_tp;
             }
+            gPrismIdleAvParallelMs = gPrismIdleAvParallelMs * 0.95 + 0.05 * par_ms;
         }
         else
         {
-            for (std::vector<LLViewerObject*>::iterator idle_iter = idle_list.begin();
-                idle_iter != idle_end; ++idle_iter)
+            for (LLVOAvatar* av : sSyncAvatars)
             {
-                objectp = *idle_iter;
-                if (objectp->isAvatar())
-                {
-                    objectp->idleUpdate(agent, frame_time);
-                }
+                av->idleUpdate(agent, frame_time);
+            }
+            for (LLVOAvatar* av : sParallelAvatars)
+            {
+                av->idleUpdate(agent, frame_time);
             }
         }
 
@@ -1754,6 +1791,10 @@ void LLViewerObjectList::cleanupReferences(LLViewerObject *objectp)
     //              << objectp->getRegion()->getHost().getPort() << LL_ENDL;
     //}
 
+    if (objectp->getRegion() && objectp->mLocalID > 0)
+    {
+        objectp->getRegion()->removeFromCreatedList(objectp->mLocalID);
+    }
     removeFromLocalIDTable(objectp);
 
     if (objectp->onActiveList())
@@ -2448,6 +2489,10 @@ LLViewerObject *LLViewerObjectList::createObjectFromCache(const LLPCode pcode, L
     }
 
     objectp->mLocalID = local_id;
+    if (regionp && local_id > 0)
+    {
+        regionp->addToCreatedList(local_id);
+    }
     mUUIDObjectMap[uuid] = objectp;
     setUUIDAndLocal(uuid,
                     local_id,

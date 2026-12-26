@@ -4032,8 +4032,8 @@ namespace
         }
 
         // Aggregate visible views that contain mouse cursor in display order
-        LLPopupView::popup_list_t popups = popup_view->getCurrentPopups();
-        for (LLPopupView::popup_list_t::iterator popup_it = popups.begin(); popup_it != popups.end(); ++popup_it)
+        const LLPopupView::popup_list_t& popups = popup_view->getCurrentPopups();
+        for (LLPopupView::popup_list_t::const_iterator popup_it = popups.begin(); popup_it != popups.end(); ++popup_it)
         {
             LLView* popup = popup_it->get();
             if (popup && popup->calcScreenBoundingRect().pointInRect(x, y))
@@ -4328,9 +4328,10 @@ void LLViewerWindow::updateUI()
 
     dumpMenuHolderDebugDiff();
 
-    view_handle_set_t mouse_hover_set;
-    collectMouseHoverViews(x, y, captor_view, top_ctrl, root_view, mPopupView, mouse_hover_set);
-    dispatchMouseEnterLeave(mMouseHoverViews, mouse_hover_set, x, y, mask);
+    static view_handle_set_t sMouseHoverSet;
+    sMouseHoverSet.clear();
+    collectMouseHoverViews(x, y, captor_view, top_ctrl, root_view, mPopupView, sMouseHoverSet);
+    dispatchMouseEnterLeave(mMouseHoverViews, sMouseHoverSet, x, y, mask);
     dispatchMouseHoverAndToolTip(this, x, y, mask, mMouseInWindow, mouse_captor, captor_view, top_ctrl);
 
     updateLayout();
@@ -4341,10 +4342,6 @@ void LLViewerWindow::updateUI()
     if (LLModalDialog::activeCount() == 0)
     {
         LLViewerParcelMgr::getInstance()->deselectUnused();
-    }
-
-    if (LLModalDialog::activeCount() == 0)
-    {
         LLSelectMgr::getInstance()->deselectUnused();
     }
 }
@@ -4398,12 +4395,15 @@ void LLViewerWindow::updateLayout()
         //gMenuBarView->setItemVisible("BuildTools", gFloaterTools->getVisible());
     }
 
-    // Always update console
-    if(gConsole)
+    // Always update console when its target rect changes
+    if (gConsole)
     {
         LLRect console_rect = getChatConsoleRect();
-        gConsole->reshape(console_rect.getWidth(), console_rect.getHeight());
-        gConsole->setRect(console_rect);
+        if (gConsole->getRect() != console_rect)
+        {
+            gConsole->reshape(console_rect.getWidth(), console_rect.getHeight());
+            gConsole->setRect(console_rect);
+        }
     }
 }
 

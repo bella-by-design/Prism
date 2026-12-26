@@ -50,6 +50,7 @@ void calcHalfVectors(vec3 lv, vec3 n, vec3 v, out vec3 h, out vec3 l, out float 
 float calcLegacyDistanceAttenuation(float distance, float falloff);
 vec4 getNorm(vec2 screenpos);
 vec4 getPosition(vec2 pos_screen);
+vec4 getPositionWithDepth(vec2 pos_screen, float depth);
 vec2 getScreenXY(vec4 clip);
 vec2 getScreenCoord(vec4 clip);
 vec3 srgb_to_linear(vec3 c);
@@ -69,32 +70,38 @@ GBufferInfo getGBuffer(vec2 screenpos);
 
 void main()
 {
-    vec3 final_color = vec3(0);
-    vec2 tc          = getScreenCoord(vary_fragcoord);
-    vec3 pos         = getPosition(tc).xyz;
-    GBufferInfo gb = getGBuffer(tc);
-
-    vec3 n = gb.normal;
-
-    vec3 diffuse = gb.albedo.rgb;
-    vec4 spec    = gb.specular;
-
-    // Common half vectors calcs
-    vec3  lv = trans_center.xyz-pos;
-    vec3  h, l, v = -normalize(pos);
-    float nh, nl, nv, vh, lightDist;
-    calcHalfVectors(lv, n, v, h, l, nh, nl, nv, vh, lightDist);
-
-    if (lightDist >= size)
+    vec2 tc     = getScreenCoord(vary_fragcoord);
+    float depth = getDepth(tc);
+    if (depth >= 0.99999)
     {
         discard;
     }
+    vec3 pos = getPositionWithDepth(tc, depth).xyz;
+    vec3 lv  = trans_center.xyz - pos;
+    float lightDistSq = dot(lv, lv);
+    if (lightDistSq >= size * size)
+    {
+        discard;
+    }
+
+    GBufferInfo gb = getGBuffer(tc);
+    vec3 n = gb.normal;
+    if (dot(n, lv) <= 0.0)
+    {
+        discard;
+    }
+
+    vec3 final_color = vec3(0);
+    vec3 diffuse = gb.albedo.rgb;
+    vec4 spec    = gb.specular;
+
+    float lightDist = sqrt(lightDistSq);
     float dist = lightDist / size;
     float dist_atten = calcLegacyDistanceAttenuation(dist, falloff);
+    vec3 v = -normalize(pos);
 
     if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_PBR))
     {
-        vec3 colorEmissive = gb.emissive.rgb;
         vec3 orm = spec.rgb;
         float perceptualRoughness = orm.g;
         float metallic = orm.b;
@@ -112,12 +119,15 @@ void main()
         vec3 diffPunc = vec3(0);
         vec3 specPunc = vec3(0);
 
-        pbrPunctual(diffuseColor, specularColor, perceptualRoughness, metallic, n.xyz, v, normalize(lv), nl, diffPunc, specPunc);
+        pbrPunctual(diffuseColor, specularColor, perceptualRoughness, metallic, n.xyz, v, lv / max(lightDist, 1e-6), nl, diffPunc, specPunc);
 
         final_color += intensity* clamp(nl * (diffPunc + specPunc), vec3(0), vec3(10));
     }
     else
     {
+        vec3 h, l;
+        float nh, nl, nv, vh, unusedDist;
+        calcHalfVectors(lv, n, v, h, l, nh, nl, nv, vh, unusedDist);
         if (nl < 0.0)
         {
             discard;

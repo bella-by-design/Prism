@@ -274,14 +274,17 @@ void main()
 
    #define LIGHT_LOOP(i) light.rgb += calcPointLightOrSpotLight(light_diffuse[i].rgb, diffuse_linear.rgb, pos.xyz, norm, light_position[i], light_direction[i].xyz, light_attenuation[i].x, light_attenuation[i].y, light_attenuation[i].z, light_attenuation[i].w);
 
-    LIGHT_LOOP(1)
-    for (int i = 2; i < 18; ++i)
+    if (dot(light_diffuse[1].rgb, light_diffuse[1].rgb) > 0.0)
     {
-        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        LIGHT_LOOP(1)
+        for (int i = 2; i < 18; ++i)
         {
-            break;
+            if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+            {
+                break;
+            }
+            LIGHT_LOOP(i)
         }
-        LIGHT_LOOP(i)
     }
 
     // sum local light contrib in linear colorspace

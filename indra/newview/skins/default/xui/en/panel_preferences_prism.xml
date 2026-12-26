@@ -354,5 +354,86 @@
 
     </panel>
 
+    <panel
+     top_pad="5"
+     bottom="-1"
+     left="1"
+     right="-1"
+     follows="all"
+     label="MCP &amp; Automation"
+     name="tab-mcp">
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="18"
+         layout="topleft"
+         left="12"
+         name="prism_mcp_header"
+         top_pad="8"
+         width="480"
+         font="SansSerifBold">
+            Model Context Protocol (MCP) Local Bridge
+        </text>
+
+        <check_box
+         control_name="PrismMCPEnabled"
+         follows="left|top"
+         height="20"
+         label="Enable local Prism MCP bridge (opt-in AI &amp; IDE automation via prism-mcp.exe)"
+         layout="topleft"
+         left="24"
+         name="prism_mcp_enabled_check"
+         top_pad="8"
+         width="485"
+         tool_tip="Starts a local Windows Named Pipe bridge restricted exclusively to your current Windows user account so local MCP clients (via prism-mcp.exe) can run diagnostics, GPU profiling, camera automation, scene inspection, and LSL compilation." />
+
+        <check_box
+         control_name="PrismMCPShowConnectToast"
+         enabled_control="PrismMCPEnabled"
+         follows="left|top"
+         height="18"
+         label="Show status notification when an MCP client connects"
+         layout="topleft"
+         left="36"
+         name="prism_mcp_toast_check"
+         top_pad="6"
+         width="465"
+         tool_tip="Displays a brief notification tip whenever a local MCP client establishes a session with Prism." />
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="16"
+         layout="topleft"
+         left="24"
+         name="prism_mcp_security_header"
+         top_pad="16"
+         width="480"
+         font="SansSerifBold">
+            Security &amp; Guardrails
+        </text>
+
+        <text
+         type="string"
+         length="1"
+         follows="left|top"
+         height="84"
+         layout="topleft"
+         left="28"
+         name="prism_mcp_note"
+         top_pad="6"
+         width="475"
+         text_color="LtGray"
+         wrap="true">
+            • Disabled by default; runs on a zero-overhead background Named Pipe ACL-locked to your Windows user SID (never exposed to the network or web media).
+            • Only the primary running viewer instance binds the MCP pipe; secondary windows automatically skip binding.
+            • Login credentials, auth tokens, L$ transactions, and active RLVa restrictions are permanently enforced and cannot be bypassed via MCP.
+        </text>
+
+    </panel>
+
 </tab_container>
 </panel>

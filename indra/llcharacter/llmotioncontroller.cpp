@@ -193,27 +193,32 @@ void LLMotionController::deleteAllMotions()
 //-----------------------------------------------------------------------------
 void LLMotionController::purgeExcessMotions()
 {
-    if (mLoadedMotions.size() > MAX_MOTION_INSTANCES)
+    const size_t initial_loaded = mLoadedMotions.size();
+    if (initial_loaded <= MAX_MOTION_INSTANCES)
     {
-        // clean up deprecated motions
-        for (motion_set_t::iterator deprecated_motion_it = mDeprecatedMotions.begin();
-             deprecated_motion_it != mDeprecatedMotions.end(); )
+        mLastCountAfterPurge = static_cast<U32>(initial_loaded);
+        return;
+    }
+
+    // clean up deprecated motions
+    for (motion_set_t::iterator deprecated_motion_it = mDeprecatedMotions.begin();
+         deprecated_motion_it != mDeprecatedMotions.end(); )
+    {
+        motion_set_t::iterator cur_iter = deprecated_motion_it++;
+        LLMotion* cur_motionp = *cur_iter;
+        if (!isMotionActive(cur_motionp))
         {
-            motion_set_t::iterator cur_iter = deprecated_motion_it++;
-            LLMotion* cur_motionp = *cur_iter;
-            if (!isMotionActive(cur_motionp))
-            {
-                // Motion is deprecated so we know it's not cannonical,
-                //  we can safely remove the instance
-                removeMotionInstance(cur_motionp); // modifies mDeprecatedMotions
-                mDeprecatedMotions.erase(cur_iter);
-            }
+            // Motion is deprecated so we know it's not cannonical,
+            //  we can safely remove the instance
+            removeMotionInstance(cur_motionp); // modifies mDeprecatedMotions
+            mDeprecatedMotions.erase(cur_iter);
         }
     }
 
-    std::set<LLUUID> motions_to_kill;
     if (mLoadedMotions.size() > MAX_MOTION_INSTANCES)
     {
+        static std::vector<LLUUID> sMotionsToKill;
+        sMotionsToKill.clear();
         // too many motions active this frame, kill all blenders
         mPoseBlender.clearBlenders();
         for (LLMotion* cur_motionp : mLoadedMotions)
@@ -221,31 +226,24 @@ void LLMotionController::purgeExcessMotions()
             // motion isn't playing, delete it
             if (!isMotionActive(cur_motionp))
             {
-                motions_to_kill.insert(cur_motionp->getID());
+                sMotionsToKill.push_back(cur_motionp->getID());
+            }
+        }
+
+        // clean up all inactive, loaded motions
+        for (const LLUUID& motion_id : sMotionsToKill)
+        {
+            // look up the motion again by ID to get canonical instance
+            // and kill it only if that one is inactive
+            LLMotion* motionp = findMotion(motion_id);
+            if (motionp && !isMotionActive(motionp))
+            {
+                removeMotion(motion_id);
             }
         }
     }
 
-    // clean up all inactive, loaded motions
-    for (const LLUUID& motion_id : motions_to_kill)
-    {
-        // look up the motion again by ID to get canonical instance
-        // and kill it only if that one is inactive
-        LLMotion* motionp = findMotion(motion_id);
-        if (motionp && !isMotionActive(motionp))
-        {
-            removeMotion(motion_id);
-        }
-    }
-
-    U32 loaded_count = static_cast<U32>(mLoadedMotions.size());
-    // <FS:Ansariel> Can't do anything about it anyway - stop spamming the log
-    //if (loaded_count > (2 * MAX_MOTION_INSTANCES) && loaded_count > mLastCountAfterPurge)
-    //{
-    //  LL_WARNS_ONCE("Animation") << loaded_count << " Loaded Motions. Amount of motions is over limit." << LL_ENDL;
-    //}
-    // </FS:Ansariel>
-    mLastCountAfterPurge = loaded_count;
+    mLastCountAfterPurge = static_cast<U32>(mLoadedMotions.size());
 }
 
 //-----------------------------------------------------------------------------
@@ -783,6 +781,10 @@ void LLMotionController::updateMotionsByType(LLMotion::LLMotionBlendType anim_ty
 //-----------------------------------------------------------------------------
 void LLMotionController::updateLoadingMotions()
 {
+    if (mLoadingMotions.empty())
+    {
+        return;
+    }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
     // query pending motions for completion
     for (motion_set_t::iterator iter = mLoadingMotions.begin();
@@ -964,10 +966,21 @@ bool LLMotionController::updateMotions(bool force_update, bool defer_blend)
             mDeferredBlendMotions.clear();
         }
 
-        // update additive motions
-        updateAdditiveMotions();
-
-        resetJointSignatures();
+        // update additive motions only when at least one active additive motion exists
+        bool has_additive = false;
+        for (LLMotion* motionp : mActiveMotions)
+        {
+            if (motionp && motionp->getBlendType() == LLMotion::ADDITIVE_BLEND)
+            {
+                has_additive = true;
+                break;
+            }
+        }
+        if (has_additive)
+        {
+            updateAdditiveMotions();
+            resetJointSignatures();
+        }
 
         // update all regular motions
         updateRegularMotions();

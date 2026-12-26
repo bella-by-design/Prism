@@ -462,24 +462,19 @@ void LLHUDText::updateVisibility()
         doFade = false;
     }
     // </FS:minerjr> [FIRE-35019]
-    if (mSourceObject)
-    {
-        mSourceObject->updateText();
-    }
-
-    mPositionAgent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
 
     if (!mSourceObject)
     {
         // Beacons
+        mPositionAgent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
         mVisible = true;
         if (mOnHUDAttachment)
         {
-            sVisibleHUDTextObjects.push_back(LLPointer<LLHUDText> (this));
+            sVisibleHUDTextObjects.push_back(LLPointer<LLHUDText>(this));
         }
         else
         {
-            sVisibleTextObjects.push_back(LLPointer<LLHUDText> (this));
+            sVisibleTextObjects.push_back(LLPointer<LLHUDText>(this));
         }
         return;
     }
@@ -494,92 +489,112 @@ void LLHUDText::updateVisibility()
     // for now, all text on hud objects is visible
     if (mOnHUDAttachment)
     {
+        mSourceObject->updateText();
+        mPositionAgent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
         mVisible = true;
-        sVisibleHUDTextObjects.push_back(LLPointer<LLHUDText> (this));
+        sVisibleHUDTextObjects.push_back(LLPointer<LLHUDText>(this));
         mLastDistance = mPositionAgent.mV[VX];
         return;
     }
 
-    // push text towards camera by radius of object, but not past camera
-    LLVector3 vec_from_camera = mPositionAgent - LLViewerCamera::getInstance()->getOrigin();
-    LLVector3 dir_from_camera = vec_from_camera;
-    dir_from_camera.normVec();
-
-    if (dir_from_camera * LLViewerCamera::getInstance()->getAtAxis() <= 0.f)
-    { //text is behind camera, don't render
-        mVisible = false;
-        return;
-    }
-
-    if (vec_from_camera * LLViewerCamera::getInstance()->getAtAxis() <= LLViewerCamera::getInstance()->getNear() + 0.1f + mSourceObject->getVObjRadius())
-    {
-        mPositionAgent = LLViewerCamera::getInstance()->getOrigin() + vec_from_camera * ((LLViewerCamera::getInstance()->getNear() + 0.1f) / (vec_from_camera * LLViewerCamera::getInstance()->getAtAxis()));
-    }
-    else
-    {
-        mPositionAgent -= dir_from_camera * mSourceObject->getVObjRadius();
-    }
-
-    mLastDistance = (mPositionAgent - LLViewerCamera::getInstance()->getOrigin()).magVec();
-
-    // <FS:minerjr> [FIRE-35019] Add LLHUDNameTag background to floating text and hover highlights
-    //if (!mTextSegments.size() || (mDoFade && (mLastDistance > mFadeDistance + mFadeRange)))
-    // Use local do fade check to allow highlighed objects to force text to be visible	
-    if (!mTextSegments.size() || (doFade && (mLastDistance > mFadeDistance + mFadeRange)))
-    // </FS:minerjr> [FIRE-35019]
+    if (mTextSegments.empty())
     {
         mVisible = false;
         return;
     }
 
-    LLVector3 pos_agent_center = gAgent.getPosAgentFromGlobal(mPositionGlobal) - dir_from_camera;
-    F32 last_distance_center = (pos_agent_center - LLViewerCamera::getInstance()->getOrigin()).magVec();
     static LLCachedControl<F32> prim_text_max_dist(gSavedSettings, "PrimTextMaxDrawDistance");
     F32 max_draw_distance = prim_text_max_dist;
-
-    if(max_draw_distance < 0)
+    if (max_draw_distance < 0.f)
     {
-        max_draw_distance = 0;
+        max_draw_distance = 0.f;
         gSavedSettings.setF32("PrimTextMaxDrawDistance", max_draw_distance);
     }
-    else if(max_draw_distance > MAX_DRAW_DISTANCE)
+    else if (max_draw_distance > MAX_DRAW_DISTANCE)
     {
         max_draw_distance = MAX_DRAW_DISTANCE;
         gSavedSettings.setF32("PrimTextMaxDrawDistance", MAX_DRAW_DISTANCE);
     }
 
-    if(last_distance_center > max_draw_distance)
+    LLViewerCamera* cam = LLViewerCamera::getInstance();
+    const LLVector3& cam_orig = cam->getOrigin();
+    const LLVector3& cam_at = cam->getAtAxis();
+    const F32 radius = mSourceObject->getVObjRadius();
+    const F32 effective_limit = doFade ? llmin(mFadeDistance + mFadeRange, max_draw_distance) : max_draw_distance;
+    const F32 coarse_reach = effective_limit + radius + mSourceObject->getScale().mV[VZ] + 2.0f;
+    const LLVector3 approx_pos = mSourceObject->mDrawable.notNull()
+        ? mSourceObject->getRenderPosition()
+        : mSourceObject->getPositionAgent();
+    if ((approx_pos - cam_orig).magVecSquared() > coarse_reach * coarse_reach)
     {
         mVisible = false;
         return;
     }
 
+    mSourceObject->updateText();
+    if (mHidden)
+    {
+        mVisible = false;
+        return;
+    }
+
+    const LLVector3 base_pos_agent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
+    mPositionAgent = base_pos_agent;
+
+    // push text towards camera by radius of object, but not past camera
+    const LLVector3 vec_from_camera = mPositionAgent - cam_orig;
+    const F32 at_dot = vec_from_camera * cam_at;
+    if (at_dot <= 0.f)
+    { //text is behind camera, don't render
+        mVisible = false;
+        return;
+    }
+
+    const F32 vec_len = vec_from_camera.magVec();
+    const LLVector3 dir_from_camera = (vec_len > 1e-6f) ? (vec_from_camera * (1.f / vec_len)) : LLVector3::zero;
+    const F32 near_push_limit = cam->getNear() + 0.1f;
+
+    if (at_dot <= near_push_limit + radius)
+    {
+        mPositionAgent = cam_orig + vec_from_camera * (near_push_limit / at_dot);
+        mLastDistance = (mPositionAgent - cam_orig).magVec();
+    }
+    else
+    {
+        mPositionAgent -= dir_from_camera * radius;
+        mLastDistance = llmax(0.f, vec_len - radius);
+    }
+
+    if (doFade && (mLastDistance > mFadeDistance + mFadeRange))
+    {
+        mVisible = false;
+        return;
+    }
+
+    const LLVector3 pos_agent_center = base_pos_agent - dir_from_camera;
+    if ((pos_agent_center - cam_orig).magVecSquared() > max_draw_distance * max_draw_distance)
+    {
+        mVisible = false;
+        return;
+    }
 
     LLVector3 x_pixel_vec;
     LLVector3 y_pixel_vec;
+    cam->getPixelVectors(mPositionAgent, y_pixel_vec, x_pixel_vec);
 
-    LLViewerCamera::getInstance()->getPixelVectors(mPositionAgent, y_pixel_vec, x_pixel_vec);
-
-    LLVector3 render_position = mPositionAgent +
+    const LLVector3 render_position = mPositionAgent +
             (x_pixel_vec * mPositionOffset.mV[VX]) +
             (y_pixel_vec * mPositionOffset.mV[VY]);
 
     mOffscreen = false;
-    if (!LLViewerCamera::getInstance()->sphereInFrustum(render_position, mRadius))
+    if (!cam->sphereInFrustum(render_position, mRadius))
     {
-//      if (!mVisibleOffScreen)
-//      {
-            mVisible = false;
-            return;
-//      }
-//      else
-//      {
-//          mOffscreen = true;
-//      }
+        mVisible = false;
+        return;
     }
 
     mVisible = true;
-    sVisibleTextObjects.push_back(LLPointer<LLHUDText> (this));
+    sVisibleTextObjects.push_back(LLPointer<LLHUDText>(this));
 }
 
 LLVector2 LLHUDText::updateScreenPos(LLVector2 &offset)

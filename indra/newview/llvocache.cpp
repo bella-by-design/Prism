@@ -534,24 +534,35 @@ void LLVOCacheEntry::updateDebugSettings()
     LLMemory::updateMemoryInfo() ;
     U32 allocated_mem = LLMemory::getAllocatedMemKB().value();
     static const F32 KB_to_MB = 1.f / 1024.f;
-    // <FS:Beq> FIRE-32688 Area search and other visibility issues
-    // If this machine has limited RAM, then restore the LL defaults.
-    // So long as we have at least 8GB of RAM, then we will use our values.
-    if( LLMemory::getAvailableMemKB() * KB_to_MB < 8096 )
+    const F32 installed_ram_mb = static_cast<F32>(LLMemory::getMaxMemKB().value()) * KB_to_MB;
+    // Self-heal persisted 768/2048 MB bounds that were written by older getAvailableMemKB() checks on >= 8 GB machines.
+    if (installed_ram_mb >= 8096.f && (U32)low_mem_bound_MB <= 768u && (U32)high_mem_bound_MB <= 2048u)
     {
-        if( (U32)low_mem_bound_MB > 768 )
-        {
-            gSavedSettings.setU32("SceneLoadLowMemoryBound", 768);
-        }
-        if( (U32)high_mem_bound_MB > 2048 )
-        {
-            gSavedSettings.setU32("SceneLoadHighMemoryBound", 2048);
-        }
+        gSavedSettings.setU32("SceneLoadLowMemoryBound", 4096);
+        gSavedSettings.setU32("SceneLoadHighMemoryBound", 8192);
     }
-    // </FS:Beq>
-    U32 clamped_memory = (U32)llclamp(allocated_mem * KB_to_MB, (F32) low_mem_bound_MB, (F32) high_mem_bound_MB);
-    const F32 adjust_range = (F32)(high_mem_bound_MB - low_mem_bound_MB);
-    const F32 adjust_factor = (high_mem_bound_MB - clamped_memory) / adjust_range; // [0, 1]
+    U32 effective_low_mb = (U32)low_mem_bound_MB;
+    U32 effective_high_mb = (U32)high_mem_bound_MB;
+    if (installed_ram_mb > 0.f && installed_ram_mb < 8096.f)
+    {
+        effective_low_mb = llmin(effective_low_mb, 768u);
+        effective_high_mb = llmin(effective_high_mb, 2048u);
+    }
+    else if (installed_ram_mb >= 16000.f && effective_high_mb <= 8192u)
+    {
+        // High-density clubs with 80-100 full-3D rigged avatars allocate 12-16 GB of viewer RAM.
+        // Scale effective scene-load memory bounds with installed physical RAM so nearby indoor furniture
+        // never collapses sNearRadius down to 1m on 16-64+ GB systems.
+        effective_low_mb = llmax(effective_low_mb, (U32)(installed_ram_mb * 0.35f));
+        effective_high_mb = llmax(effective_high_mb, (U32)(installed_ram_mb * 0.65f));
+    }
+    if (effective_high_mb <= effective_low_mb)
+    {
+        effective_high_mb = effective_low_mb + 1024u;
+    }
+    U32 clamped_memory = (U32)llclamp(allocated_mem * KB_to_MB, (F32)effective_low_mb, (F32)effective_high_mb);
+    const F32 adjust_range = llmax(1.f, (F32)(effective_high_mb - effective_low_mb));
+    const F32 adjust_factor = (effective_high_mb - clamped_memory) / adjust_range; // [0, 1]
 
     //min radius: all objects within this radius remain loaded in memory
     static LLCachedControl<F32> min_radius(gSavedSettings,"SceneLoadMinRadius");
@@ -570,7 +581,8 @@ void LLVOCacheEntry::updateDebugSettings()
         draw_radius = llmax(draw_radius / mem_factor, draw_radius / 2.f);
     }
     const F32 clamped_min_radius = llclamp((F32) min_radius, MIN_RADIUS, draw_radius); // [1, mDrawDistance]
-    sNearRadius = MIN_RADIUS + ((clamped_min_radius - MIN_RADIUS) * adjust_factor);
+    const F32 near_radius_floor = (installed_ram_mb >= 16000.f) ? llmin(16.0f, clamped_min_radius) : MIN_RADIUS;
+    sNearRadius = near_radius_floor + ((clamped_min_radius - near_radius_floor) * adjust_factor);
 
     // a percentage of draw distance beyond which all objects outside of view frustum will be unloaded, regardless of pixel threshold
     static LLCachedControl<F32> rear_max_radius_frac(gSavedSettings,"SceneLoadRearMaxRadiusFraction", .75f);
@@ -671,7 +683,7 @@ bool LLVOCacheEntry::isAnyVisible(const LLVector4a& camera_origin, const LLVecto
 
 void LLVOCacheEntry::calcSceneContribution(const LLVector4a& camera_origin, bool needs_update, U32 last_update, F32 max_dist)
 {
-    if(!needs_update && getVisible() >= last_update)
+    if(!needs_update && getVisible() > 0 && getVisible() >= last_update)
     {
         return; //no need to update
     }
@@ -711,14 +723,43 @@ void LLVOCacheEntry::saveBoundingSphere()
     mBSphereRadius = getBinRadius();
 }
 
-void LLVOCacheEntry::setBoundingInfo(const LLVector3& pos, const LLVector3& scale)
+namespace
 {
-    LLVector4a center, newMin, newMax;
+    inline void computeRotatedCacheExtents(
+        const LLVector3& center_pos,
+        const LLVector3& half_scale,
+        const LLQuaternion& rot,
+        LLVector4a& out_min,
+        LLVector4a& out_max,
+        LLVector4a& out_half_size)
+    {
+        const LLMatrix3 rot_mat(rot);
+        const F32 sx = fabsf(half_scale.mV[VX]);
+        const F32 sy = fabsf(half_scale.mV[VY]);
+        const F32 sz = fabsf(half_scale.mV[VZ]);
+
+        const LLVector3 world_half(
+            sx * fabsf(rot_mat.mMatrix[0][0]) + sy * fabsf(rot_mat.mMatrix[1][0]) + sz * fabsf(rot_mat.mMatrix[2][0]),
+            sx * fabsf(rot_mat.mMatrix[0][1]) + sy * fabsf(rot_mat.mMatrix[1][1]) + sz * fabsf(rot_mat.mMatrix[2][1]),
+            sx * fabsf(rot_mat.mMatrix[0][2]) + sy * fabsf(rot_mat.mMatrix[1][2]) + sz * fabsf(rot_mat.mMatrix[2][2]));
+
+        LLVector4a center;
+        center.load3(center_pos.mV);
+        out_half_size.load3(world_half.mV);
+        out_min.setSub(center, out_half_size);
+        out_max.setAdd(center, out_half_size);
+    }
+}
+
+void LLVOCacheEntry::setBoundingInfo(const LLVector3& pos, const LLVector3& scale, const LLQuaternion& rot)
+{
+    mLocalPos = pos;
+    mLocalScale = scale;
+    mLocalRot = rot;
+
+    LLVector4a center, newMin, newMax, size;
     center.load3(pos.mV);
-    LLVector4a size;
-    size.load3(scale.mV);
-    newMin.setSub(center, size);
-    newMax.setAdd(center, size);
+    computeRotatedCacheExtents(pos, scale, rot, newMin, newMax, size);
 
     setPositionGroup(center);
     setSpatialExtents(newMin, newMax);
@@ -736,6 +777,13 @@ void LLVOCacheEntry::setBoundingInfo(const LLVector3& pos, const LLVector3& scal
 //make the parent bounding box to include all children
 void LLVOCacheEntry::updateParentBoundingInfo()
 {
+    LLVector4a rootCenter, rootMin, rootMax, rootSize;
+    rootCenter.load3(mLocalPos.mV);
+    computeRotatedCacheExtents(mLocalPos, mLocalScale, mLocalRot, rootMin, rootMax, rootSize);
+    setPositionGroup(rootCenter);
+    setSpatialExtents(rootMin, rootMax);
+    setBinRadius(llmin(rootSize.getLength3().getF32() * 4.f, 256.f));
+
     if(mChildrenList.empty())
     {
         return;
@@ -751,33 +799,16 @@ void LLVOCacheEntry::updateParentBoundingInfo()
 //make the parent bounding box to include this child
 void LLVOCacheEntry::updateParentBoundingInfo(const LLVOCacheEntry* child)
 {
-    const LLVector4a* child_exts = child->getSpatialExtents();
-    LLVector4a newMin, newMax;
-    newMin = child_exts[0];
-    newMax = child_exts[1];
+    const LLVector3 child_region_pos = mLocalPos + (child->mLocalPos * mLocalRot);
+    const LLQuaternion child_region_rot = child->mLocalRot * mLocalRot;
 
-    //move to regional space.
-    {
-        const LLVector4a& parent_pos = getPositionGroup();
-        newMin.add(parent_pos);
-        newMax.add(parent_pos);
-    }
+    LLVector4a newMin, newMax, childSize;
+    computeRotatedCacheExtents(child_region_pos, child->mLocalScale, child_region_rot, newMin, newMax, childSize);
 
     //update parent's bbox(min, max)
     const LLVector4a* parent_exts = getSpatialExtents();
     update_min_max(newMin, newMax, parent_exts[0]);
     update_min_max(newMin, newMax, parent_exts[1]);
-
-    // <FS:ND> Either the next to lines are useless, or there was an assignment missing.
-    // The lines are unused, using the clamped values causes big items to go poof.
-
-    // for(S32 i = 0; i < 4; i++)
-    // {
-    //  llclamp(newMin[i], 0.f, 256.f);
-    //  llclamp(newMax[i], 0.f, 256.f);
-    // }
-
-    // </FS:ND>
 
     setSpatialExtents(newMin, newMax);
 
@@ -881,10 +912,18 @@ public:
         mNearRadius = LLVOCacheEntry::sNearRadius;
     }
 
+    bool isWithinNearLoadSphere(const LLViewerOctreeGroup* group) const
+    {
+        const LLVector4a* exts = group->getObjectExtents();
+        const F32 near_sphere = llmax(mNearRadius, 32.f);
+        return AABBSphereIntersect(exts[0], exts[1], mCamera->getOrigin() - mLocalShift, near_sphere) != 0;
+    }
+
     virtual bool earlyFail(LLViewerOctreeGroup* base_group)
     {
         if( mUseObjectCacheOcclusion &&
-            base_group->getOctreeNode()->getParent()) //never occlusion cull the root node
+            base_group->getOctreeNode()->getParent() && //never occlusion cull the root node
+            !isWithinNearLoadSphere(base_group))
         {
             LLOcclusionCullingGroup* group = (LLOcclusionCullingGroup*)base_group;
             if(group->needsUpdate())
@@ -933,9 +972,9 @@ public:
 
         if(res != 0)
         {
-            //check if the objects projection large enough
-            const LLVector4a* exts = group->getObjectExtents();
-            res = checkProjectionArea(exts[0], exts[1], mLocalShift, mPixelThreshold, mNearRadius);
+            //check if the objects projection large enough (mObjectBounds = [center, size])
+            const LLVector4a* bounds = group->getObjectBounds();
+            res = checkProjectionArea(bounds[0], bounds[1], mLocalShift, mPixelThreshold, mNearRadius);
         }
 
         return res;
@@ -944,7 +983,8 @@ public:
     virtual void processGroup(LLViewerOctreeGroup* base_group)
     {
         if( !mUseObjectCacheOcclusion ||
-            !base_group->getOctreeNode()->getParent())
+            !base_group->getOctreeNode()->getParent() ||
+            isWithinNearLoadSphere(base_group))
         {
             //no occlusion check
             if(mRegionp->addVisibleGroup(base_group))
@@ -1024,9 +1064,9 @@ public:
         const LLVector4a* exts = group->getObjectExtents();
         if(backSphereCheck(exts[0], exts[1]))
         {
-            //check if the objects projection large enough
-            const LLVector4a* exts = group->getObjectExtents();
-            return checkProjectionArea(exts[0], exts[1], mLocalShift, mPixelThreshold, mSphereRadius);
+            //check if the objects projection large enough (mObjectBounds = [center, size])
+            const LLVector4a* bounds = group->getObjectBounds();
+            return checkProjectionArea(bounds[0], bounds[1], mLocalShift, mPixelThreshold, mSphereRadius);
         }
         return false;
     }

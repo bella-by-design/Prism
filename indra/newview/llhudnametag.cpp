@@ -56,7 +56,7 @@ const F32 HORIZONTAL_PADDING = 16.f;
 const F32 VERTICAL_PADDING = 12.f;
 const F32 LINE_PADDING = 3.f;           // aka "leading"
 const F32 BUFFER_SIZE = 2.f;
-const S32 NUM_OVERLAP_ITERATIONS = 10;
+const S32 NUM_OVERLAP_ITERATIONS = 2;
 const F32 POSITION_DAMPING_TC = 0.2f;
 const F32 MAX_STABLE_CAMERA_VELOCITY = 0.1f;
 const F32 LOD_0_SCREEN_COVERAGE = 0.15f;
@@ -571,51 +571,75 @@ void LLHUDNameTag::setDoFade(const bool do_fade)
 
 void LLHUDNameTag::updateVisibility()
 {
-    if (mSourceObject)
+    if (mHidden)
+    {
+        mVisible = false;
+        return;
+    }
+
+    if (!mSourceObject)
+    {
+        mPositionAgent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
+        mVisible = true;
+        sVisibleTextObjects.push_back(LLPointer<LLHUDNameTag>(this));
+        return;
+    }
+
+    // Not visible if parent object is dead
+    if (mSourceObject->isDead() || mLOD >= 3 || mTextSegments.empty())
+    {
+        mVisible = false;
+        return;
+    }
+
+    if (mSourceObject->getPCode() != LL_PCODE_LEGACY_AVATAR)
     {
         mSourceObject->updateText();
     }
 
     mPositionAgent = gAgent.getPosAgentFromGlobal(mPositionGlobal);
 
-    if (!mSourceObject)
-    {
-        //LL_WARNS() << "LLHUDNameTag::updateScreenPos -- mSourceObject is NULL!" << LL_ENDL;
-        mVisible = true;
-        sVisibleTextObjects.push_back(LLPointer<LLHUDNameTag> (this));
-        return;
-    }
-
-    // Not visible if parent object is dead
-    if (mSourceObject->isDead())
-    {
-        mVisible = false;
-        return;
-    }
+    LLViewerCamera* cam = LLViewerCamera::getInstance();
+    const LLVector3& cam_orig = cam->getOrigin();
+    const LLVector3& cam_at = cam->getAtAxis();
 
     // push text towards camera by radius of object, but not past camera
-    LLVector3 vec_from_camera = mPositionAgent - LLViewerCamera::getInstance()->getOrigin();
-    LLVector3 dir_from_camera = vec_from_camera;
-    dir_from_camera.normVec();
-
-    if (dir_from_camera * LLViewerCamera::getInstance()->getAtAxis() <= 0.f)
-    { //text is behind camera, don't render
+    const LLVector3 vec_from_camera = mPositionAgent - cam_orig;
+    const F32 at_dot = vec_from_camera * cam_at;
+    if (at_dot <= 0.f)
+    { // text is behind camera, don't render
         mVisible = false;
         return;
     }
 
-    if (vec_from_camera * LLViewerCamera::getInstance()->getAtAxis() <= LLViewerCamera::getInstance()->getNear() + 0.1f + mSourceObject->getVObjRadius())
+    const F32 radius = mSourceObject->getVObjRadius();
+    const F32 dist_sq = vec_from_camera.magVecSquared();
+    if (mDoFade)
     {
-        mPositionAgent = LLViewerCamera::getInstance()->getOrigin() + vec_from_camera * ((LLViewerCamera::getInstance()->getNear() + 0.1f) / (vec_from_camera * LLViewerCamera::getInstance()->getAtAxis()));
+        const F32 max_fade_reach = mFadeDistance + mFadeRange + radius;
+        if (dist_sq > max_fade_reach * max_fade_reach)
+        {
+            mVisible = false;
+            return;
+        }
+    }
+
+    const F32 vec_len = sqrtf(dist_sq);
+    const LLVector3 dir_from_camera = (vec_len > 1e-6f) ? (vec_from_camera * (1.f / vec_len)) : LLVector3::zero;
+    const F32 near_push_limit = cam->getNear() + 0.1f;
+
+    if (at_dot <= near_push_limit + radius)
+    {
+        mPositionAgent = cam_orig + vec_from_camera * (near_push_limit / at_dot);
+        mLastDistance = (mPositionAgent - cam_orig).magVec();
     }
     else
     {
-        mPositionAgent -= dir_from_camera * mSourceObject->getVObjRadius();
+        mPositionAgent -= dir_from_camera * radius;
+        mLastDistance = llmax(0.f, vec_len - radius);
     }
 
-    mLastDistance = (mPositionAgent - LLViewerCamera::getInstance()->getOrigin()).magVec();
-
-    if (mLOD >= 3 || !mTextSegments.size() || (mDoFade && (mLastDistance > mFadeDistance + mFadeRange)))
+    if (mDoFade && (mLastDistance > mFadeDistance + mFadeRange))
     {
         mVisible = false;
         return;
@@ -623,15 +647,14 @@ void LLHUDNameTag::updateVisibility()
 
     LLVector3 x_pixel_vec;
     LLVector3 y_pixel_vec;
+    cam->getPixelVectors(mPositionAgent, y_pixel_vec, x_pixel_vec);
 
-    LLViewerCamera::getInstance()->getPixelVectors(mPositionAgent, y_pixel_vec, x_pixel_vec);
-
-    LLVector3 render_position = mPositionAgent +
+    const LLVector3 render_position = mPositionAgent +
             (x_pixel_vec * mPositionOffset.mV[VX]) +
             (y_pixel_vec * mPositionOffset.mV[VY]);
 
     mOffscreen = false;
-    if (!LLViewerCamera::getInstance()->sphereInFrustum(render_position, mRadius))
+    if (!cam->sphereInFrustum(render_position, mRadius))
     {
         if (!mVisibleOffScreen)
         {
@@ -645,7 +668,7 @@ void LLHUDNameTag::updateVisibility()
     }
 
     mVisible = true;
-    sVisibleTextObjects.push_back(LLPointer<LLHUDNameTag> (this));
+    sVisibleTextObjects.push_back(LLPointer<LLHUDNameTag>(this));
 }
 
 LLVector2 LLHUDNameTag::updateScreenPos(LLVector2 &offset)

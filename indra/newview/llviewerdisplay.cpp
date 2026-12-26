@@ -27,6 +27,7 @@
 #include "llviewerprecompiledheaders.h"
 
 #include "llviewerdisplay.h"
+#include "prismmcplisteners.h"
 
 #include "fsyspath.h"
 #include "hexdump.h"
@@ -138,6 +139,91 @@ bool gSnapshot = false;
 bool gCubeSnapshot = false;
 bool gSnapshotNoPost = false;
 bool gShaderProfileFrame = false;
+
+PrismCpuPhaseStats gPrismCpuPhaseCur{};
+namespace
+{
+    constexpr U32 kPrismPhaseRingCap = 60;
+    PrismCpuPhaseStats sPrismPhaseRing[kPrismPhaseRingCap]{};
+    U32 sPrismPhaseWriteIdx = 0;
+    U32 sPrismPhaseFilled = 0;
+    std::chrono::steady_clock::time_point sPrismDisplayStartTp;
+
+    inline F64 prism_elapsed_ms(std::chrono::steady_clock::time_point& tp)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const F64 ms = std::chrono::duration<F64, std::milli>(now - tp).count();
+        tp = now;
+        return ms;
+    }
+}
+
+void prism_commit_cpu_phase_frame()
+{
+    sPrismPhaseRing[sPrismPhaseWriteIdx] = gPrismCpuPhaseCur;
+    sPrismPhaseWriteIdx = (sPrismPhaseWriteIdx + 1u) % kPrismPhaseRingCap;
+    if (sPrismPhaseFilled < kPrismPhaseRingCap)
+    {
+        ++sPrismPhaseFilled;
+    }
+    gPrismCpuPhaseCur = PrismCpuPhaseStats{};
+}
+
+PrismCpuPhaseStats prism_get_cpu_phase_averages()
+{
+    PrismCpuPhaseStats avg{};
+    if (sPrismPhaseFilled == 0)
+    {
+        return avg;
+    }
+    const F64 inv = 1.0 / static_cast<F64>(sPrismPhaseFilled);
+    for (U32 i = 0; i < sPrismPhaseFilled; ++i)
+    {
+        const auto& s = sPrismPhaseRing[i];
+        avg.idle_network_ui_ms += s.idle_network_ui_ms;
+        avg.idle_objectlist_ms += s.idle_objectlist_ms;
+        avg.idle_move_particles_ms += s.idle_move_particles_ms;
+        avg.idle_lod_audio_ms += s.idle_lod_audio_ms;
+        avg.idle_total_ms += s.idle_total_ms;
+        avg.pick_setup_ms += s.pick_setup_ms;
+        avg.geom_update_ms += s.geom_update_ms;
+        avg.cull_ms += s.cull_ms;
+        avg.shadows_impostors_ms += s.shadows_impostors_ms;
+        avg.image_update_ms += s.image_update_ms;
+        avg.statesort_postsort_ms += s.statesort_postsort_ms;
+        avg.ss_occ_bridges_ms += s.ss_occ_bridges_ms;
+        avg.ss_vis_groups_drawables_ms += s.ss_vis_groups_drawables_ms;
+        avg.ps_rebuild_ms += s.ps_rebuild_ms;
+        avg.ps_map_and_sort_ms += s.ps_map_and_sort_ms;
+        avg.prepass_gbuffer_ms += s.prepass_gbuffer_ms;
+        avg.deferred_light_alpha_post_ms += s.deferred_light_alpha_post_ms;
+        avg.ui_and_swap_ms += s.ui_and_swap_ms;
+        avg.post_display_probes_ms += s.post_display_probes_ms;
+        avg.display_total_ms += s.display_total_ms;
+    }
+    avg.idle_network_ui_ms *= inv;
+    avg.idle_objectlist_ms *= inv;
+    avg.idle_move_particles_ms *= inv;
+    avg.idle_lod_audio_ms *= inv;
+    avg.idle_total_ms *= inv;
+    avg.pick_setup_ms *= inv;
+    avg.geom_update_ms *= inv;
+    avg.cull_ms *= inv;
+    avg.shadows_impostors_ms *= inv;
+    avg.image_update_ms *= inv;
+    avg.statesort_postsort_ms *= inv;
+    avg.ss_occ_bridges_ms *= inv;
+    avg.ss_vis_groups_drawables_ms *= inv;
+    avg.ps_rebuild_ms *= inv;
+    avg.ps_map_and_sort_ms *= inv;
+    avg.prepass_gbuffer_ms *= inv;
+    avg.deferred_light_alpha_post_ms *= inv;
+    avg.ui_and_swap_ms *= inv;
+    avg.post_display_probes_ms *= inv;
+    avg.display_total_ms *= inv;
+    avg.sample_count = sPrismPhaseFilled;
+    return avg;
+}
 
 // This is how long the sim will try to teleport you before giving up.
 constexpr F32 TELEPORT_EXPIRY = 15.0f;
@@ -938,19 +1024,7 @@ namespace
         LLVertexBuffer::unbind();
         LLGLState::checkStates();
 
-        glm::mat4 proj = get_current_projection();
-        glm::mat4 mod = get_current_modelview();
-        glViewport(0, 0, 512, 512);
-
         LLVOAvatar::updateImpostors();
-
-        set_current_projection(proj);
-        set_current_modelview(mod);
-        gGL.matrixMode(LLRender::MM_PROJECTION);
-        gGL.loadMatrix(glm::value_ptr(proj));
-        gGL.matrixMode(LLRender::MM_MODELVIEW);
-        gGL.loadMatrix(glm::value_ptr(mod));
-        gViewerWindow->setup3DViewport();
 
         LLGLState::checkStates();
     }
@@ -1058,6 +1132,12 @@ namespace
             stop_glerror();
         }
 
+        auto phase_tp = std::chrono::steady_clock::now();
+        if (!gSnapshot)
+        {
+            gPrismCpuPhaseCur.pick_setup_ms = std::chrono::duration<F64, std::milli>(phase_tp - sPrismDisplayStartTp).count();
+        }
+
         {
             LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Update Geom");
             const F32 max_geom_update_time = compute_geom_update_budget();
@@ -1069,6 +1149,7 @@ namespace
 
         gPipeline.updateGL();
         stop_glerror();
+        if (!gSnapshot) gPrismCpuPhaseCur.geom_update_ms = prism_elapsed_ms(phase_tp);
 
         LLAppViewer::instance()->pingMainloopTimeout("Display:Cull");
 
@@ -1094,6 +1175,7 @@ namespace
         stop_glerror();
 
         LLGLState::checkStates();
+        if (!gSnapshot) gPrismCpuPhaseCur.cull_ms = prism_elapsed_ms(phase_tp);
 
         LLAppViewer::instance()->pingMainloopTimeout("Display:Swap");
 
@@ -1119,6 +1201,7 @@ namespace
             LLRenderTarget::ensureBackbufferBound();
             glClear(GL_DEPTH_BUFFER_BIT);
         }
+        if (!gSnapshot) gPrismCpuPhaseCur.shadows_impostors_ms = prism_elapsed_ms(phase_tp);
 
         // Update images, using the image stats generated during object update/culling.
         // Doing this here gives hardware occlusion queries extra time to complete.
@@ -1126,6 +1209,7 @@ namespace
         update_images_and_materials(true);
 
         LLGLState::checkStates();
+        if (!gSnapshot) gPrismCpuPhaseCur.image_update_ms = prism_elapsed_ms(phase_tp);
 
         // StateSort: take visible objects and add them to the appropriate draw orders.
         LLAppViewer::instance()->pingMainloopTimeout("Display:StateSort");
@@ -1142,7 +1226,10 @@ namespace
             }
         }
 
-        LLSceneMonitor::getInstance()->fetchQueryResult();
+        if (LLSceneMonitor::instanceExists() && LLSceneMonitor::getInstance()->isEnabled())
+        {
+            LLSceneMonitor::getInstance()->fetchQueryResult();
+        }
 
         LLGLState::checkStates();
 
@@ -1153,6 +1240,7 @@ namespace
             LL_PROFILE_ZONE_NAMED_CATEGORY_ENVIRONMENT("update sky");
             gSky.updateSky();
         }
+        if (!gSnapshot) gPrismCpuPhaseCur.statesort_postsort_ms = prism_elapsed_ms(phase_tp);
 
         if (gUseWireframe)
         {
@@ -1202,6 +1290,7 @@ namespace
 
         LLRenderTarget& rt = (gPipeline.sRenderDeferred ? gPipeline.mRT->deferredScreen : gPipeline.mRT->screen);
         rt.flush();
+        if (!gSnapshot) gPrismCpuPhaseCur.prepass_gbuffer_ms = prism_elapsed_ms(phase_tp);
 
         if (LLPipeline::sRenderDeferred)
         {
@@ -1210,10 +1299,12 @@ namespace
 
         LLPipeline::sUnderWaterRender = false;
 
+        if (LLSceneMonitor::instanceExists() && LLSceneMonitor::getInstance()->isEnabled())
         {
             // capture the frame buffer.
             LLSceneMonitor::getInstance()->capture();
         }
+        if (!gSnapshot) gPrismCpuPhaseCur.deferred_light_alpha_post_ms = prism_elapsed_ms(phase_tp);
 
         LLAppViewer::instance()->pingMainloopTimeout("Display:RenderUI");
         if (run_inline_passes)
@@ -1225,6 +1316,7 @@ namespace
         LLSpatialGroup::sNoDelete = false;
 
         gPipeline.clearReferences();
+        if (!gSnapshot) gPrismCpuPhaseCur.ui_and_swap_ms = prism_elapsed_ms(phase_tp);
     }
 
     void dump_shader_profile_report()
@@ -1245,6 +1337,8 @@ namespace
             outf << stats;
             LL_INFOS() << "(also dumped to " << std::quoted(report_name) << ")" << LL_ENDL;
         }
+
+        PrismMCPListeners::notifyShaderProfileReport(stats, report_name);
     }
 }
 
@@ -1286,6 +1380,10 @@ namespace
 // Paint the display!
 void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
 {
+    if (!for_snapshot)
+    {
+        sPrismDisplayStartTp = std::chrono::steady_clock::now();
+    }
     LL_PROFILE_ZONE_NAMED_CATEGORY_DISPLAY("Render");
     update_gl_debug_labels();
     LL_PROFILE_GPU_ZONE("Render");
@@ -1435,6 +1533,11 @@ void display(bool rebuild, F32 zoom_factor, int subfield, bool for_snapshot)
     {
         dump_shader_profile_report();
     }
+    if (!for_snapshot)
+    {
+        gPrismCpuPhaseCur.display_total_ms = std::chrono::duration<F64, std::milli>(
+            std::chrono::steady_clock::now() - sPrismDisplayStartTp).count();
+    }
 }
 
 void getProfileStatsContext(boost::json::object& stats)
@@ -1571,6 +1674,7 @@ void display_cube_face()
     gPipeline.mRT->deferredScreen.flush();
 
     gPipeline.renderDeferredLighting();
+    gPipeline.clearCubeSnapshotShadowState();
 
     LLPipeline::sUnderWaterRender = false;
 
@@ -1821,7 +1925,7 @@ void render_ui(F32 /*zoom_factor*/, int /*subfield*/)
         set_current_modelview(glm::make_mat4(gGLLastModelView));
     }
 
-    if (LLSceneMonitor::getInstance()->needsUpdate())
+    if (LLSceneMonitor::instanceExists() && LLSceneMonitor::getInstance()->isEnabled() && LLSceneMonitor::getInstance()->needsUpdate())
     {
         gGL.matrixMode(LLRender::MM_MODELVIEW);
         gGL.pushMatrix();

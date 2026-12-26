@@ -44,6 +44,7 @@ uniform int classic_mode;
 
 vec4 applySkyAndWaterFog(vec3 pos, vec3 additive, vec3 atten, vec4 color);
 vec3 scaleSoftClipFragLinear(vec3 l);
+void calcAtmosphericVars(vec3 inPositionEye, vec3 light_dir, float ambFactor, out vec3 sunlit, out vec3 amblit, out vec3 additive, out vec3 atten);
 void calcAtmosphericVarsLinear(vec3 inPositionEye, vec3 norm, vec3 light_dir, out vec3 sunlit, out vec3 amblit, out vec3 atten, out vec3 additive);
 void calcHalfVectors(vec3 lv, vec3 n, vec3 v, out vec3 h, out vec3 l, out float nh, out float nl, out float nv, out float vh, out float lightDist);
 
@@ -236,7 +237,13 @@ vec3 getNormal(inout float glossiness)
 {
 #ifdef HAS_NORMAL_MAP
 #if defined(HAS_RIGGED_BINDLESS)
-    uvec2 nh = draw_data[vary_draw_id].normHandle;
+    RiggedDrawData dd = draw_data[vary_draw_id];
+    bool use_bindless = (dd.diffuseHandle.x | dd.diffuseHandle.y) != 0u;
+    uvec2 nh = dd.normHandle;
+    if (use_bindless && (nh.x | nh.y) == 0u)
+    {
+        return normalize(vary_normal);
+    }
     vec4 vNt = ((nh.x | nh.y) != 0u) ? sampleBindless2D(nh, vary_texcoord1.xy) : texture(bumpMap, vary_texcoord1.xy);
 #else
     vec4 vNt = texture(bumpMap, vary_texcoord1.xy);
@@ -264,6 +271,10 @@ vec4 getSpecular()
     vec3 sc = use_bindless ? dd.specColor.rgb : specular_color.rgb;
 #ifdef HAS_SPECULAR_MAP
     uvec2 sh = dd.specHandle;
+    if (use_bindless && (sh.x | sh.y) == 0u)
+    {
+        return vec4(sc, 1.0);
+    }
     vec4 spec = ((sh.x | sh.y) != 0u) ? sampleBindless2D(sh, vary_texcoord2.xy) : texture(specularMap, vary_texcoord2.xy);
     spec.rgb *= sc;
 #else
@@ -353,6 +364,21 @@ void main()
 #endif
     diffcol.rgb *= vertex_color.rgb;
     alphaMask(diffcol.a);
+#if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND) && defined(HAS_RIGGED_BINDLESS)
+    if (use_bindless_main && dd_main.params.w > 0.5)
+    {
+        if (diffcol.a < dd_main.params.x)
+        {
+            discard;
+        }
+        vec4 fb_col = vec4(srgb_to_linear(diffcol.rgb), diffcol.a * vertex_color.a);
+        vec3 sunlit_fb, amblit_fb, additive_fb, atten_fb;
+        calcAtmosphericVars(vary_position.xyz, vec3(0.0), 1.0, sunlit_fb, amblit_fb, additive_fb, atten_fb);
+        fb_col.rgb = applySkyAndWaterFog(vary_position.xyz, additive_fb, atten_fb, fb_col).rgb;
+        frag_color = max(fb_col, vec4(0.0));
+        return;
+    }
+#endif
 #if (DIFFUSE_ALPHA_MODE == DIFFUSE_ALPHA_MODE_BLEND)
     // Early-discard fully transparent alpha-blend pixels before normal/spec/shadow/probe fetches,
     // while preserving shiny clear glass (glossiness > 0 and non-black specular_color).
@@ -383,13 +409,13 @@ void main()
 
     vec3 pos = vary_position;
 
-    float shadow = getShadow(pos, norm);
-
     vec4 diffuse = diffcol;
 
     vec3 color = vec3(0,0,0);
 
     vec3 light_dir = (sun_up_factor == 1) ? sun_dir : moon_dir;
+    float da = clamp(dot(norm.xyz, light_dir.xyz), 0.0, 1.0);
+    float shadow = (da > 0.0 && (emissive < 1.0 || glossiness > 0.0)) ? getShadow(pos, norm) : 0.0;
 
     float bloom = 0.0;
     vec3 sunlit;
@@ -405,11 +431,13 @@ void main()
     vec3 ambenv = amblit;
     vec3 glossenv = vec3(0.0);
     vec3 legacyenv = vec3(0.0);
-    sampleReflectionProbesLegacy(ambenv, glossenv, legacyenv, pos.xy*0.5+0.5, pos.xyz, norm.xyz, glossiness, env, true, amblit_linear);
+    if (emissive < 1.0 || glossiness > 0.0 || env > 0.0)
+    {
+        sampleReflectionProbesLegacy(ambenv, glossenv, legacyenv, gl_FragCoord.xy / screen_res, pos.xyz, norm.xyz, glossiness, env, true, amblit_linear);
+    }
 
     color = ambenv;
 
-    float da          = clamp(dot(norm.xyz, light_dir.xyz), 0.0, 1.0);
     if (classic_mode > 0)
     {
         da = pow(da,1.2);
@@ -472,14 +500,17 @@ void main()
 
 #define LIGHT_LOOP(i) light.rgb += calcPointLightOrSpotLight(light_diffuse[i].rgb, npos, diffuse.rgb, spec, pos.xyz, norm.xyz, light_position[i], light_direction[i].xyz, light_attenuation[i].x, light_attenuation[i].y, light_attenuation[i].z, glare, light_attenuation[i].w );
 
-    LIGHT_LOOP(1)
-    for (int i = 2; i < 18; ++i)
+    if (dot(light_diffuse[1].rgb, light_diffuse[1].rgb) > 0.0)
     {
-        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        LIGHT_LOOP(1)
+        for (int i = 2; i < 18; ++i)
         {
-            break;
+            if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+            {
+                break;
+            }
+            LIGHT_LOOP(i)
         }
-        LIGHT_LOOP(i)
     }
 
     color += light;

@@ -92,6 +92,13 @@ public:
         GLint refNeighbor[4096];
 
         GLint refBucket[256][4]; // lookup table for which index to start with for the given Z depth
+
+        // 256-bit probe membership bitmasks (2 x uvec4 = 256 bits per slice/tile):
+        //  refDepthMask: 256 1m eye-space depth slices [0..254m] + [>=255m]
+        //  refTileMask:  8x8 = 64 view-ray slope tiles over [-1.5, +1.5]^2
+        GLuint refDepthMask[512][4];
+        GLuint refTileMask[128][4];
+
         // numbrer of active refmaps
         GLint refmapCount;
 
@@ -103,6 +110,11 @@ public:
         LLVector4 heroPlanarRight;
         LLVector4 heroPlanarUp;
         LLVector4 heroPlanarAt;
+
+        GLint useProbeBitmask;
+        GLint probePad0;
+        GLint probePad1;
+        GLint probePad2;
     };
 
     // allocate an environment map of the given resolution
@@ -159,6 +171,9 @@ public:
 
     // True if currently updating a radiance map, false if currently updating an irradiance map
     bool isRadiancePass() { return mRadiancePass; }
+
+    // True while updateProbeFace is rendering the sky/terrain default fallback probe
+    bool isUpdatingDefaultProbe() const { return mUpdatingDefaultProbe; }
 
     // perform occlusion culling on all active reflection probes
     void doOcclusion();
@@ -290,6 +305,14 @@ private:
     // if true, only update the default probe
     bool mPaused = false;
     F32 mResumeTime = 0.f;
+
+    bool mUpdatingDefaultProbe = false;
+    bool mEnvStateValid = false;
+    U32 mEnvSerial = 1;
+    LLVector3 mLastEnvLightDir;
+    LLColor3 mLastEnvSunDiffuse;
+    LLColor3 mLastEnvMoonDiffuse;
+    F32 mLastEnvAmbiance = -1.f;
 
     ReflectionProbeData mProbeData;
 };

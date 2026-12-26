@@ -50,4 +50,33 @@ extern F32 gLastDrawDistanceStep;
 // <FS:Ansariel> FIRE-12004: Attachments getting lost on TP
 extern LLFrameTimer gPostTeleportFinishKillObjectDelayTimer;
 
+struct PrismCpuPhaseStats
+{
+    F64 idle_network_ui_ms = 0.0;
+    F64 idle_objectlist_ms = 0.0;
+    F64 idle_move_particles_ms = 0.0;
+    F64 idle_lod_audio_ms = 0.0;
+    F64 idle_total_ms = 0.0;
+    F64 pick_setup_ms = 0.0;
+    F64 geom_update_ms = 0.0;
+    F64 cull_ms = 0.0;
+    F64 shadows_impostors_ms = 0.0;
+    F64 image_update_ms = 0.0;
+    F64 statesort_postsort_ms = 0.0;
+    F64 ss_occ_bridges_ms = 0.0;
+    F64 ss_vis_groups_drawables_ms = 0.0;
+    F64 ps_rebuild_ms = 0.0;
+    F64 ps_map_and_sort_ms = 0.0;
+    F64 prepass_gbuffer_ms = 0.0;
+    F64 deferred_light_alpha_post_ms = 0.0;
+    F64 ui_and_swap_ms = 0.0;
+    F64 post_display_probes_ms = 0.0;
+    F64 display_total_ms = 0.0;
+    U32 sample_count = 0;
+};
+
+extern PrismCpuPhaseStats gPrismCpuPhaseCur;
+void prism_commit_cpu_phase_frame();
+PrismCpuPhaseStats prism_get_cpu_phase_averages();
+
 #endif // LL_LLVIEWERDISPLAY_H

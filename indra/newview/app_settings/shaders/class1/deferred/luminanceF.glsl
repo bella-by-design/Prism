@@ -47,12 +47,12 @@ void main()
 {
     vec2 tc = vary_fragcoord*0.6+0.2;
     tc.y -= 0.1; // HACK - nudge exposure sample down a little bit to favor ground over sky
-    vec3 c = texture(diffuseRect, tc).rgb;
+    vec3 c = textureLod(diffuseRect, tc, 0.0).rgb;
 
-    vec4  norm         = texture(normalMap, tc);
+    float norm_flag = textureLod(normalMap, tc, 0.0).w;
 
-    if (!GET_GBUFFER_FLAG(norm.w, GBUFFER_FLAG_HAS_HDRI) &&
-        !GET_GBUFFER_FLAG(norm.w, GBUFFER_FLAG_SKIP_ATMOS))
+    if (!GET_GBUFFER_FLAG(norm_flag, GBUFFER_FLAG_HAS_HDRI) &&
+        !GET_GBUFFER_FLAG(norm_flag, GBUFFER_FLAG_SKIP_ATMOS))
     {
         // Apply the diffuse luminance scale to objects but not the sky
         // Prevents underexposing when looking at bright environments
@@ -60,7 +60,7 @@ void main()
         c *= diffuse_luminance_scale;
     }
 
-    c += texture(emissiveRect, tc).rgb;
+    c += textureLod(emissiveRect, tc, 0.0).rgb;
 
     float L = lum(c);
     frag_color = vec4(max(L, 0.0));

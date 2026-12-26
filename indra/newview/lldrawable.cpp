@@ -933,7 +933,7 @@ void LLDrawable::updateDistance(LLCamera& camera, bool force_update)
                 pos = getPositionAgent();
             }
 
-            if (isState(LLDrawable::HAS_ALPHA))
+            if (isState(LLDrawable::HAS_ALPHA) && !isState(LLDrawable::RIGGED))
             {
                 for (S32 i = 0; i < getNumFaces(); i++)
                 {
@@ -1742,13 +1742,15 @@ void LLSpatialBridge::setVisibleBridge(LLCamera& camera_in, bool avatar_verified
         else if (mOctree->getChildCount() == 0)
         {
             group->setVisible();
-            LLCamera trans_camera = transformCamera(camera_in);
-            gPipeline.markNotCulled(group, trans_camera);
+            static LLCamera sScratchBridgeVisCam;
+            bool has_trans_cam = false;
+            gPipeline.markNotCulledBridgeGroup(group, this, camera_in, sScratchBridgeVisCam, has_trans_cam);
         }
         else
         {
             // Inline iterative stack walk replaces virtual OctreeTraveler::traverse.
-            LLCamera trans_camera = transformCamera(camera_in);
+            static LLCamera sScratchBridgeVisCam;
+            bool has_trans_cam = false;
             const OctreeNode* stack[64];
             int sp = 0;
             stack[sp++] = mOctree;
@@ -1757,7 +1759,7 @@ void LLSpatialBridge::setVisibleBridge(LLCamera& camera_in, bool avatar_verified
                 const OctreeNode* node = stack[--sp];
                 LLSpatialGroup* ng = static_cast<LLSpatialGroup*>(node->getListener(0));
                 ng->setVisible();
-                gPipeline.markNotCulled(ng, trans_camera);
+                gPipeline.markNotCulledBridgeGroup(ng, this, camera_in, sScratchBridgeVisCam, has_trans_cam);
                 const S32 child_count = node->getChildCount();
                 for (S32 ci = 0; ci < child_count && sp < 64; ++ci)
                 {
@@ -1799,16 +1801,30 @@ void LLSpatialBridge::updateDistance(LLCamera& camera_in, bool force_update)
             }
         }
 
-        LLCamera camera = transformCamera(camera_in);
+        const bool is_avatar_att = mDrawable->getVObj()->isAttachment();
+        bool has_local_cam = false;
+        static LLCamera sScratchBridgeDistCam;
+        auto get_cam_for_drawable = [&](LLDrawable* d) -> LLCamera&
+        {
+            const LLVOVolume* vol = d->getVOVolume();
+            const bool needs_local = !is_avatar_att || !vol || !vol->getAvatar()
+                || (d->isState(LLDrawable::HAS_ALPHA) && !d->isState(LLDrawable::RIGGED));
+            if (needs_local && !has_local_cam)
+            {
+                sScratchBridgeDistCam = transformCamera(camera_in);
+                has_local_cam = true;
+            }
+            return needs_local ? sScratchBridgeDistCam : camera_in;
+        };
 
-        mDrawable->updateDistance(camera, force_update);
+        mDrawable->updateDistance(get_cam_for_drawable(mDrawable), force_update);
 
         for (LLViewerObject* child : mDrawable->getVObj()->getChildren())
         {
             LLDrawable* drawable = child->mDrawable;
             if (drawable && !drawable->isDead() && !drawable->isAvatar())
             {
-                drawable->updateDistance(camera, force_update);
+                drawable->updateDistance(get_cam_for_drawable(drawable), force_update);
             }
         }
     }

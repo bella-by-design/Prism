@@ -46,6 +46,7 @@
 #include "llrootview.h"
 #include "lllayoutstack.h"
 #include "llscripteditorws.h"
+#include "prismmcplisteners.h"
 
 // [RLVa:KB] - Checked: RLVa-2.0.0
 #include "rlvactions.h"
@@ -665,6 +666,8 @@ void LLFloaterIMNearbyChatHandler::processChat(const LLChat& chat_msg,
 
     // <FS:Ansariel> Add notification callback for new chat
     mNewChatSignal(chat);
+
+    PrismMCPListeners::recordChatOutput(chat_msg);
 
     if (LLScriptEditorWSServer::isEnabled() &&
         gSavedSettings.getBOOL("ExternalWebsocketForwardDebug") &&

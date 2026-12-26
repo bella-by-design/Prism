@@ -117,6 +117,12 @@ public:
     // probe has had at least one full update and is ready to render
     bool mComplete = false;
 
+    // number of completed full (irradiance + radiance) bakes since allocation/reset
+    U32 mCompletedBakes = 0;
+
+    // environment lighting serial captured on last completed bake
+    U32 mBakedEnvSerial = 0;
+
     // fade in parameter for this probe
     F32 mFadeIn = 0.f;
 

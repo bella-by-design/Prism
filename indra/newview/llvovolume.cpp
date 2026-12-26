@@ -1648,6 +1648,175 @@ std::string get_debug_object_lod_text(LLVOVolume *rootp)
     return result;
 }
 
+namespace
+{
+    // Cache per-mesh-asset minimum safe (non-collapsed) rigged LOD [0..3] so collapsed 1-32 triangle
+    // creator trash LODs or lower LODs with missing material faces are never selected on distant avatars.
+    std::unordered_map<LLUUID, U8> sMinSafeRiggedLODCache;
+
+    S32 queryMinSafeRiggedLOD(LLVOVolume* volp, S32 cur_lod)
+    {
+        if (!volp || !volp->isSculpted())
+        {
+            return 0;
+        }
+        LLVolume* vol = volp->getVolume();
+        if (!vol)
+        {
+            return 0;
+        }
+        const LLVolumeParams& params = vol->getParams();
+        if ((params.getSculptType() & LL_SCULPT_TYPE_MASK) != LL_SCULPT_TYPE_MESH)
+        {
+            return 0;
+        }
+        const LLUUID& mesh_id = params.getSculptID();
+        if (mesh_id.isNull())
+        {
+            return 0;
+        }
+
+        // Runtime face-count guard: if a lower LOD asset dropped material faces relative to TEs, raise floor.
+        if (cur_lod >= 0 && cur_lod < 3 && vol->isMeshAssetLoaded() && vol->getNumFaces() < volp->getNumTEs())
+        {
+            const U8 safe_floor = static_cast<U8>(llmin(cur_lod + 1, 3));
+            auto it = sMinSafeRiggedLODCache.find(mesh_id);
+            if (it == sMinSafeRiggedLODCache.end() || it->second < safe_floor)
+            {
+                if (sMinSafeRiggedLODCache.size() > 16384u)
+                {
+                    sMinSafeRiggedLODCache.clear();
+                }
+                sMinSafeRiggedLODCache[mesh_id] = safe_floor;
+            }
+            return static_cast<S32>(safe_floor);
+        }
+
+        auto it = sMinSafeRiggedLODCache.find(mesh_id);
+        if (it != sMinSafeRiggedLODCache.end())
+        {
+            return static_cast<S32>(it->second);
+        }
+
+        if (!gMeshRepo.hasHeader(mesh_id))
+        {
+            return 3; // Stay at highest LOD until header is known so we never gamble on an unparsed lower LOD.
+        }
+
+        LLMeshCostData cost_data;
+        if (!gMeshRepo.getCostData(mesh_id, cost_data))
+        {
+            return 3;
+        }
+
+        const F32 tris3 = cost_data.getEstTrisByLOD(3);
+        S32 min_safe = 3;
+        if (tris3 > 0.f)
+        {
+            // Never drop rigged avatar attachments to LOD 0 (almost universally a 4-200 triangle billboard
+            // or severely broken auto-GLOD stub). Only trust creator LOD 2 / LOD 1 directly when they retain
+            // sufficient geometric density (>= 25% for LOD 2, >= 15% for LOD 1) not to tear across bent joints.
+            const F32 tris2 = cost_data.getEstTrisByLOD(2);
+            const F32 tris1 = cost_data.getEstTrisByLOD(1);
+            if (tris3 < 300.f)
+            {
+                if (tris2 >= llmax(32.f, tris3 * 0.45f))
+                {
+                    min_safe = 2;
+                    if (tris1 >= llmax(24.f, tris3 * 0.30f) && tris1 >= tris2 * 0.45f)
+                    {
+                        min_safe = 1;
+                    }
+                }
+            }
+            else
+            {
+                if (tris2 >= 300.f && tris2 >= tris3 * 0.25f)
+                {
+                    min_safe = 2;
+                    if (tris1 >= 250.f && tris1 >= tris2 * 0.35f && tris1 >= tris3 * 0.15f)
+                    {
+                        min_safe = 1;
+                    }
+                }
+            }
+        }
+
+        if (min_safe > 1)
+        {
+            LLVolumeLODGroup* lod_group = LLPrimitive::getVolumeManager()->getGroup(params);
+            if (lod_group)
+            {
+                F32 loaded_tris3 = tris3;
+                LLVolume* vol3 = lod_group->refLOD(3);
+                if (vol3 && vol3->isMeshAssetLoaded() && vol3->getNumVolumeFaces() > 0)
+                {
+                    S32 idx3 = 0;
+                    for (S32 fi = 0; fi < vol3->getNumVolumeFaces(); ++fi)
+                    {
+                        idx3 += vol3->getVolumeFace(fi).mNumIndices;
+                    }
+                    if (idx3 >= 3)
+                    {
+                        loaded_tris3 = static_cast<F32>(idx3 / 3);
+                    }
+                }
+                if (vol3)
+                {
+                    lod_group->derefLOD(vol3);
+                }
+
+                const S32 needed_faces = volp->getNumTEs();
+                for (S32 cand = min_safe - 1; cand >= 1; --cand)
+                {
+                    LLVolume* cand_vol = lod_group->refLOD(cand);
+                    bool synth_ready = false;
+                    if (cand_vol
+                        && cand_vol->isMeshAssetLoaded()
+                        && cand_vol->getNumVolumeFaces() >= needed_faces)
+                    {
+                        S32 cand_idx = 0;
+                        for (S32 fi = 0; fi < cand_vol->getNumVolumeFaces(); ++fi)
+                        {
+                            cand_idx += cand_vol->getVolumeFace(fi).mNumIndices;
+                        }
+                        const F32 cand_actual_tris = static_cast<F32>(cand_idx / 3);
+                        const F32 req_ratio = (cand == 2) ? 0.20f : 0.10f;
+                        const F32 min_req_tris = (loaded_tris3 > 0.f)
+                            ? llmin(loaded_tris3 * 0.90f, llmax(48.f, loaded_tris3 * req_ratio))
+                            : 48.f;
+                        synth_ready = (cand_actual_tris >= min_req_tris);
+                    }
+                    if (cand_vol)
+                    {
+                        lod_group->derefLOD(cand_vol);
+                    }
+                    if (synth_ready)
+                    {
+                        min_safe = cand;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (sMinSafeRiggedLODCache.size() > 16384u)
+        {
+            sMinSafeRiggedLODCache.clear();
+        }
+        sMinSafeRiggedLODCache[mesh_id] = static_cast<U8>(min_safe);
+        return min_safe;
+    }
+}
+
+void prism_invalidate_rigged_lod_floor(const LLUUID& mesh_id)
+{
+    sMinSafeRiggedLODCache.erase(mesh_id);
+}
+
 bool LLVOVolume::calcLOD()
 {
     if (mDrawable.isNull())
@@ -1666,6 +1835,8 @@ bool LLVOVolume::calcLOD()
     F32 radius;
     F32 distance;
     F32 lod_factor = LLVOVolume::sLODFactor;
+    bool apply_smart_crowd_lod = false;
+    S32 min_safe_rigged_lod = 0;
 
     if (mDrawable->isState(LLDrawable::RIGGED))
     {
@@ -1677,11 +1848,9 @@ bool LLVOVolume::calcLOD()
             return false;
         }
 
-        distance = avatar->mDrawable->mDistanceWRTCamera;
-
-
         if (avatar->isControlAvatar())
         {
+            distance = avatar->mDrawable->mDistanceWRTCamera;
             // MAINT-7926 Handle volumes in an animated object as a special case
             const LLVector3* box = avatar->getLastAnimExtents();
             LLVector3 diag = box[1] - box[0];
@@ -1690,14 +1859,27 @@ bool LLVOVolume::calcLOD()
         }
         else
         {
-            // Volume in a rigged mesh attached to a regular avatar.
-            // Note this isn't really a radius, so distance calcs are off by factor of 2
-            //radius = avatar->getBinRadius();
-            // SL-937: add dynamic box handling for rigged mesh on regular avatars.
-            const LLVector3* box = avatar->getLastAnimExtents();
-            LLVector3 diag = box[1] - box[0];
-            radius = diag.magVec(); // preserve old BinRadius behavior - 2x off
-            LL_DEBUGS("DynamicBox") << avatar->getDebugName() << " diag " << diag << " radius " << radius << LL_ENDL;
+            static LLCachedControl<bool> smart_crowd_lod(gSavedSettings, "PrismSmartCrowdAvatarLOD", true);
+            if (smart_crowd_lod && !avatar->isSelf() && !avatar->isUIAvatar() && !isHUDAttachment())
+            {
+                apply_smart_crowd_lod = true;
+                // Rigged vertex positions are driven by the avatar skeleton rather than attachment prim
+                // scale (creators routinely rig full 1.8m mesh bodies/legs onto 0.1m root cubes). Use a
+                // unified avatar-scale radius (1.0m) and stable root distance so linked body parts, clothes,
+                // and shoes transition coherently together without premature close-range LOD drops.
+                const F32 center_dist = (avatar->getRenderPosition() - LLViewerCamera::getInstance()->getOrigin()).length();
+                distance = llmax(center_dist - 0.5f, 0.1f);
+                radius = 1.0f;
+                min_safe_rigged_lod = llmax(1, queryMinSafeRiggedLOD(this, mLOD));
+            }
+            else
+            {
+                distance = avatar->mDrawable->mDistanceWRTCamera;
+                const LLVector3* box = avatar->getLastAnimExtents();
+                LLVector3 diag = box[1] - box[0];
+                radius = diag.magVec(); // preserve old BinRadius behavior for self / legacy path
+                LL_DEBUGS("DynamicBox") << avatar->getDebugName() << " diag " << diag << " radius " << radius << LL_ENDL;
+            }
         }
         if (distance <= 0.f || radius <= 0.f)
         {
@@ -1715,7 +1897,7 @@ bool LLVOVolume::calcLOD()
     }
 
     //hold onto unmodified distance for debugging
-    //F32 debug_distance = distance;
+    const F32 raw_distance = distance;
 
     mLODDistance = distance;
     mLODRadius = radius;
@@ -1741,14 +1923,56 @@ bool LLVOVolume::calcLOD()
 
     distance *= sDistanceFactor;
 
-    F32 rampDist = LLVOVolume::sLODFactor * 2;
-
-    if (distance < rampDist)
+    S32 eff_crowd = 0;
+    if (apply_smart_crowd_lod)
     {
-        // Boost LOD when you're REALLY close
-        distance *= 1.0f/rampDist;
-        distance *= distance;
-        distance *= rampDist;
+        // Camera-rotation-invariant 36m nearby crowd density cached once per frame so turning the camera
+        // does not oscillate LOD tiers and distant avatars in other skyboxes do not degrade close scenes.
+        static U32 sNearbyCrowdFrame = 0;
+        static S32 sNearbyCrowdCount = 0;
+        if (sNearbyCrowdFrame != gFrameCount)
+        {
+            sNearbyCrowdFrame = gFrameCount;
+            const LLVector3 cam_pos = LLViewerCamera::getInstance()->getOrigin();
+            S32 nearby = 0;
+            for (LLCharacter* character : LLCharacter::sInstances)
+            {
+                LLVOAvatar* av = dynamic_cast<LLVOAvatar*>(character);
+                if (av && !av->isDead() && !av->isSelf() && !av->isControlAvatar() && !av->isUIAvatar())
+                {
+                    if ((av->getRenderPosition() - cam_pos).magVecSquared() <= (36.f * 36.f))
+                    {
+                        ++nearby;
+                    }
+                }
+            }
+            sNearbyCrowdCount = nearby;
+        }
+        eff_crowd = llmax(sNearbyCrowdCount, LLVOAvatar::sNumVisibleAvatars);
+
+        // Calibrated against LLVolumeLODGroup thresholds {0.03, 0.06, 0.24} with radius = 1.0m:
+        // Heavy crowd (>= 28): full LOD 3 out to ~8.0m, clean LOD 2 from 8.0m..18.0m, clean LOD 1 beyond 18.0m.
+        const F32 dist_t = llclamp((raw_distance - 8.0f) / 10.0f, 0.f, 1.f);
+        if (eff_crowd >= 28)
+        {
+            lod_factor = lerp(2.02f, 1.14f, dist_t);
+        }
+        else if (eff_crowd >= 12)
+        {
+            const F32 crowd_t = static_cast<F32>(eff_crowd - 12) / 16.f;
+            lod_factor = lerp(llmin(lod_factor, 3.0f), lerp(2.02f, 1.14f, dist_t), crowd_t);
+        }
+    }
+    else
+    {
+        F32 rampDist = LLVOVolume::sLODFactor * 2;
+        if (distance < rampDist)
+        {
+            // Boost LOD when you're REALLY close
+            distance *= 1.0f/rampDist;
+            distance *= distance;
+            distance *= rampDist;
+        }
     }
 
 
@@ -1771,6 +1995,39 @@ bool LLVOVolume::calcLOD()
     else if (isSelected() && debug_selection_lods() >= 0)
     {
         cur_detail = llmin(debug_selection_lods(), 3);
+    }
+    else if (apply_smart_crowd_lod)
+    {
+        const F32 base_hero_dist = (eff_crowd >= 28) ? 8.0f : ((eff_crowd >= 12) ? 10.5f : 14.0f);
+        const F32 hero_lod3_dist = (mLOD == 3) ? (base_hero_dist * 1.10f) : (base_hero_dist * 0.94f);
+        if (raw_distance <= hero_lod3_dist)
+        {
+            cur_detail = 3;
+        }
+        else if (LLPipeline::sDynamicLOD)
+        {
+            const F32 tan_angle = (lod_factor * radius) / llmax(distance, 0.01f);
+            cur_detail = LLVolumeLODGroup::getDetailFromTan(tan_angle);
+            if (mLOD >= 0 && mLOD <= 3 && cur_detail != mLOD)
+            {
+                if (cur_detail > mLOD)
+                {
+                    // Require +18% higher visual angle before stepping UP a rigged LOD level
+                    cur_detail = llmax(mLOD, LLVolumeLODGroup::getDetailFromTan(tan_angle * 0.85f));
+                }
+                else
+                {
+                    // Require -15% smaller visual angle before stepping DOWN a rigged LOD level
+                    cur_detail = llmin(mLOD, LLVolumeLODGroup::getDetailFromTan(tan_angle * 1.15f));
+                }
+            }
+            cur_detail = llmax(cur_detail, min_safe_rigged_lod);
+        }
+        else
+        {
+            cur_detail = computeLODDetail(ll_round(distance, 0.01f), ll_round(radius, 0.01f), lod_factor);
+            cur_detail = llmax(cur_detail, min_safe_rigged_lod);
+        }
     }
     else
     {
@@ -1845,7 +2102,7 @@ bool LLVOVolume::updateLOD()
         gPipeline.markRebuild(mDrawable, LLDrawable::REBUILD_VOLUME);
         mLODChanged = true;
     }
-    else
+    else if (!mDrawable->isState(LLDrawable::RIGGED))
     {
         F32 new_radius = getBinRadius();
         F32 old_radius = mDrawable->getBinRadius();
@@ -7413,15 +7670,16 @@ U32 LLVolumeGeometryManager::genDrawInfo(LLSpatialGroup* group, U32 mask, LLFace
 
     const bool hud_group = group->isHUDGroup();
     static LLCachedControl<bool> sUseStaticMegaArena(gSavedSettings, "RenderUseStaticMegaArena", true);
-    const bool allow_static_mega = !rigged && !hud_group && !distance_sort
-        && !group->getSpatialPartition()->asBridge()
+    const bool allow_static_mega = !rigged && !hud_group
         && sUseStaticMegaArena
         && gGLManager.mHasRiggedSSBO;
 
     LLFace** face_iter = faces;
     LLFace** end_faces = faces + face_count;
     LLSpatialGroup::buffer_map_t buffer_map;
-    const S32 texture_index_channels = (allow_static_mega && gGLManager.mHasBindlessTexture) ? 1 : LLGLSLShader::sIndexedTextureChannels;
+    const S32 texture_index_channels = (((rigged && !hud_group && gGLManager.mHasRiggedSSBO) || allow_static_mega) && gGLManager.mHasBindlessTexture)
+        ? 1
+        : LLGLSLShader::sIndexedTextureChannels;
     bool flexi = false;
 
     while (face_iter != end_faces)

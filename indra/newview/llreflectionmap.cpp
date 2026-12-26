@@ -385,11 +385,11 @@ void LLReflectionMap::doOcclusion(const LLVector4a& eye)
         sLastCamFrame = gFrameCount;
     }
 
-    if (mOcclusionQuery != 0 && mOcclusionQueryPending)
+    if (mOcclusionQuery != 0 && mOcclusionQueryPending && (gFrameCount - mOcclusionIssuedFrame) >= 2u)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("rmdo - glGetQueryObject");
-        GLuint result = 0xFFFFFFFFu;
-        glGetQueryObjectuiv(mOcclusionQuery, GL_QUERY_RESULT_NO_WAIT, &result);
+        extern U32 prism_qbo_poll_external_query(U32 qid);
+        GLuint result = prism_qbo_poll_external_query(mOcclusionQuery);
 
         if (result != 0xFFFFFFFFu)
         {
@@ -460,6 +460,8 @@ void LLReflectionMap::doOcclusion(const LLVector4a& eye)
         gPipeline.mCubeVB->drawRange(LLRender::TRIANGLE_FAN, 0, 7, 8, get_box_fan_indices(camera, mOrigin));
 
         glEndQuery(GL_ANY_SAMPLES_PASSED);
+        extern void prism_qbo_enqueue_external_query(U32 qid);
+        prism_qbo_enqueue_external_query(mOcclusionQuery);
         mOcclusionQueryPending = true;
         mOcclusionPendingFrames = 0;
         mOcclusionIssuedFrame = gFrameCount;

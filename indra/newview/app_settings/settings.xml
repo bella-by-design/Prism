@@ -8156,7 +8156,7 @@
       <key>Type</key>
       <string>F32</string>
       <key>Value</key>
-      <real>16.0</real>
+      <real>48.0</real>
     </map>
     <key>MaxPersistentNotifications</key>
     <map>
@@ -14683,7 +14683,7 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Type</key>
       <string>U32</string>
       <key>Value</key>
-      <integer>4096</integer>
+      <integer>8192</integer>
     </map>
     <key>SceneLoadLowMemoryBound</key>
     <map>
@@ -14694,7 +14694,7 @@ Change of this parameter will affect the layout of buttons in notification toast
       <key>Type</key>
       <string>U32</string>
       <key>Value</key>
-      <integer>2048</integer>
+      <integer>4096</integer>
     </map>
     <key>SceneLoadMinRadius</key>
     <map>
@@ -28727,6 +28727,28 @@ Change of this parameter will affect the layout of buttons in notification toast
         <key>Value</key>
         <integer>1</integer>
     </map>
+    <key>PrismMCPEnabled</key>
+    <map>
+        <key>Comment</key>
+        <string>Enable local user-authenticated Named Pipe bridge for Prism MCP server (prism-mcp.exe)</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>0</integer>
+    </map>
+    <key>PrismMCPShowConnectToast</key>
+    <map>
+        <key>Comment</key>
+        <string>Show a brief status notification when a local MCP client connects to the Prism MCP bridge</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
     <key>PrismGLDebugGroups</key>
     <map>
         <key>Comment</key>
@@ -28764,6 +28786,72 @@ Change of this parameter will affect the layout of buttons in notification toast
     <map>
         <key>Comment</key>
         <string>Prune sub-texel (&lt; 1.5 shadow texels) rigged micro-attachments strictly in far sun shadow cascades C2 and C3 (C0/C1 untouched)</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismSmartProbeUpdates</key>
+    <map>
+        <key>Comment</key>
+        <string>Reuse main-camera 4-cascade sun shadows for default and nearby reflection probes without clobbering shadow state, and gate steady-state static probe re-bakes on environment change or refresh period</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismStaticProbeRefreshPeriod</key>
+    <map>
+        <key>Comment</key>
+        <string>Minimum interval in seconds before re-baking an already-settled static reflection probe when sky lighting is unchanged</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>F32</string>
+        <key>Value</key>
+        <real>60.0</real>
+    </map>
+    <key>PrismBitmaskProbeLookup</key>
+    <map>
+        <key>Comment</key>
+        <string>Accelerate deferred and forward-alpha reflection probe lookup via 256-bit eye-space depth and 8x8 view-ray tile bitmasks with hardware findLSB</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismAvatarOcclusionCull</key>
+    <map>
+        <key>Comment</key>
+        <string>Hardware GL_ANY_SAMPLES_PASSED occlusion culling for individual rigged avatars and their attachments using padded world-space avatar bounding boxes</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismSmartCrowdAvatarLOD</key>
+    <map>
+        <key>Comment</key>
+        <string>Dynamically select screen-accurate non-collapsed mesh LODs on distant crowd rigged attachments while preserving LOD 3 close up and rejecting degenerate creator LOD stubs</string>
+        <key>Persist</key>
+        <integer>1</integer>
+        <key>Type</key>
+        <string>Boolean</string>
+        <key>Value</key>
+        <integer>1</integer>
+    </map>
+    <key>PrismIndoorShadowOptimize</key>
+    <map>
+        <key>Comment</key>
+        <string>Detect enclosed indoor roofs blocking Sun/Moon rays to skip wasted rigged avatar sun-shadow skinning indoors, and stagger/distance-gate stationary projector spotlight crowd shadows</string>
         <key>Persist</key>
         <integer>1</integer>
         <key>Type</key>

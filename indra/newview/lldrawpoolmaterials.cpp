@@ -120,7 +120,19 @@ void LLDrawPoolMaterials::beginDeferredPass(S32 pass)
         mShader = mShader->mRiggedVariant;
     }
 
-    gPipeline.bindDeferredShader(*mShader);
+    static GLuint sMatProgInit[24] = {};
+    if (pass >= 0 && pass < 24 && sMatProgInit[pass] == mShader->mProgramObject && mShader->mProgramObject != 0)
+    {
+        mShader->bind();
+    }
+    else
+    {
+        gPipeline.bindDeferredShader(*mShader);
+        if (pass >= 0 && pass < 24)
+        {
+            sMatProgInit[pass] = mShader->mProgramObject;
+        }
+    }
 
     const U32 alpha_mode = idx & 0x3u;
     if (gPipeline.mHeroProbeManager.isMirrorPass() && (alpha_mode == 0u || alpha_mode == 3u))
@@ -303,13 +315,21 @@ bool renderMaterialsBindlessMdi(const MaterialPassState& state,
     static std::vector<BindlessMatBucket> sBindlessMatBuckets;
     static std::vector<LLDrawInfo*> sFallbackMatDraws;
     size_t activeBuckets = 0;
+    size_t lastBucketIdx = static_cast<size_t>(-1);
+    const LLMatrix4* lastBucketMat = reinterpret_cast<const LLMatrix4*>(static_cast<uintptr_t>(1));
     sFallbackMatDraws.clear();
 
     auto getMatBucket = [&](const LLMatrix4* m) -> BindlessMatBucket& {
+        if (m == lastBucketMat && lastBucketIdx < activeBuckets)
+        {
+            return sBindlessMatBuckets[lastBucketIdx];
+        }
         for (size_t b = 0; b < activeBuckets; ++b)
         {
             if (sBindlessMatBuckets[b].modelMat == m)
             {
+                lastBucketMat = m;
+                lastBucketIdx = b;
                 return sBindlessMatBuckets[b];
             }
         }
@@ -317,6 +337,8 @@ bool renderMaterialsBindlessMdi(const MaterialPassState& state,
         {
             sBindlessMatBuckets.emplace_back();
         }
+        lastBucketMat = m;
+        lastBucketIdx = activeBuckets;
         BindlessMatBucket& nb = sBindlessMatBuckets[activeBuckets++];
         nb.modelMat = m;
         nb.cmds.clear();
@@ -328,6 +350,12 @@ bool renderMaterialsBindlessMdi(const MaterialPassState& state,
     U64 megaLastMeshId = 0;
     bool megaLastValid = false;
     U32 megaLastBaseInst = 0u;
+    LLTexture* lastDiffTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 lastDiffHandle = 0ull;
+    LLTexture* lastNormTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 lastNormHandle = 0ull;
+    LLTexture* lastSpecTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 lastSpecHandle = 0ull;
     const LLVertexBuffer::eMegaArenaKind want_kind = rigged ? LLVertexBuffer::MEGA_RIGGED : LLVertexBuffer::MEGA_STATIC;
 
     for (LLCullResult::drawinfo_iterator i = begin; i != end; )
@@ -342,9 +370,37 @@ bool renderMaterialsBindlessMdi(const MaterialPassState& state,
         if (vb && vb->getMegaArenaKind() == want_kind && (!rigged || info->mModelMatrix == nullptr) && info->mTextureMatrix == nullptr
             && (!rigged || (info->mAvatar && info->mSkinInfo)))
         {
-            const U64 dh = resolveMaterialTexHandle(info->mTexture.get());
-            const U64 nh = (state.normChannel > -1) ? resolveMaterialTexHandle(info->mNormalMap) : 0;
-            const U64 sh = (state.specChannel > -1) ? resolveMaterialTexHandle(info->mSpecularMap) : 0;
+            LLTexture* dtex = info->mTexture.get();
+            if (dtex != lastDiffTex)
+            {
+                lastDiffTex = dtex;
+                lastDiffHandle = resolveMaterialTexHandle(dtex);
+            }
+            const U64 dh = lastDiffHandle;
+
+            U64 nh = 0ull;
+            if (state.normChannel > -1)
+            {
+                LLTexture* ntex = info->mNormalMap.get();
+                if (ntex != lastNormTex)
+                {
+                    lastNormTex = ntex;
+                    lastNormHandle = resolveMaterialTexHandle(ntex);
+                }
+                nh = lastNormHandle;
+            }
+
+            U64 sh = 0ull;
+            if (state.specChannel > -1)
+            {
+                LLTexture* stex = info->mSpecularMap.get();
+                if (stex != lastSpecTex)
+                {
+                    lastSpecTex = stex;
+                    lastSpecHandle = resolveMaterialTexHandle(stex);
+                }
+                sh = lastSpecHandle;
+            }
             if (dh != 0 && (state.normChannel == -1 || nh != 0) && (state.specChannel == -1 || sh != 0))
             {
                 bool pose_ok = true;

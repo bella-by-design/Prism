@@ -190,7 +190,7 @@ public:
         mSeedCapMaxAttempts(MAX_CAP_REQUEST_ATTEMPTS),
         mSeedCapAttempts(0),
         mHttpResponderID(0),
-        mLastCameraUpdate(0),
+        mLastCameraUpdate(1),
         mLastCameraOrigin(),
         mVOCachePartition(nullptr),
         mLandp(nullptr)
@@ -1252,11 +1252,18 @@ void LLViewerRegion::killCacheEntry(LLVOCacheEntry* entry, bool for_rendering)
     }
     // Kill the assocaited overrides
     mImpl->mGLTFOverridesLLSD.erase(entry->getLocalID());
+    const U32 killed_local_id = entry->getLocalID();
+    const bool has_live_object = for_rendering || (entry->getEntry() && entry->getEntry()->hasDrawable()) || isLiveObjectCreated(killed_local_id);
     //will remove it from the object cache, real deletion
     entry->setState(LLVOCacheEntry::INACTIVE);
     entry->removeOctreeEntry();
     entry->setValid(false);
 
+    if (has_live_object && killed_local_id > 0)
+    {
+        addToCreatedList(killed_local_id);
+        findOrphans(killed_local_id);
+    }
 }
 
 //physically delete the cache entry
@@ -1304,14 +1311,12 @@ void LLViewerRegion::removeActiveCacheEntry(LLVOCacheEntry* entry, LLDrawable* d
         return; //not an active entry.
     }
 
-    //shift to the local regional space from agent space
+    //refresh local/regional transform before returning entry to cache
     if(drawablep != nullptr && drawablep->getVObj().notNull())
     {
-        const LLVector3& pos = drawablep->getVObj()->getPositionRegion();
-        LLVector4a shift;
-        shift.load3(pos.mV);
-        shift.sub(entry->getPositionGroup());
-        entry->shift(shift);
+        const LLViewerObject* vobj = drawablep->getVObj();
+        const LLVector3& pos = (entry->getParentID() > 0) ? vobj->getPosition() : vobj->getPositionRegion();
+        entry->setBoundingInfo(pos, vobj->getScale(), vobj->getRotation());
     }
 
     if(entry->getParentID() > 0) //is a child
@@ -1337,6 +1342,7 @@ void LLViewerRegion::removeActiveCacheEntry(LLVOCacheEntry* entry, LLDrawable* d
     mImpl->mVisibleEntries.erase(entry);
     mImpl->mActiveSet.erase(entry);
     mImpl->mWaitingSet.erase(entry);
+    removeFromCreatedList(entry->getLocalID());
     entry->setState(LLVOCacheEntry::INACTIVE);
 }
 
@@ -1464,7 +1470,7 @@ void LLViewerRegion::addVisibleChildCacheEntry(LLVOCacheEntry* parent, LLVOCache
         return;
     }
 
-    if(parent && (!parent->isValid() || !parent->isState(LLVOCacheEntry::ACTIVE)))
+    if(parent && (!parent->isValid() || (!parent->isState(LLVOCacheEntry::ACTIVE) && !isLiveObjectCreated(parent->getLocalID()))))
     {
         return; //parent must be valid and in rendering pipeline
     }
@@ -1509,9 +1515,10 @@ void LLViewerRegion::updateVisibleEntries(F32 max_time)
 
     const F32 LARGE_SCENE_CONTRIBUTION = 1000.f; //a large number to force to load the object.
     const LLVector3 camera_origin = LLViewerCamera::getInstance()->getOrigin();
-    const U32 cur_frame = LLViewerOctreeEntryData::getCurrentFrame();
-    bool needs_update = ((cur_frame - mImpl->mLastCameraUpdate) > 5) && ((camera_origin - mImpl->mLastCameraOrigin).lengthSquared() > 10.f);
-    U32 last_update = mImpl->mLastCameraUpdate;
+    const U32 cur_frame = llmax(1U, (U32)LLViewerOctreeEntryData::getCurrentFrame());
+    bool needs_update = mImpl->mLastCameraOrigin.isExactlyZero()
+        || (((cur_frame - mImpl->mLastCameraUpdate) > 5) && ((camera_origin - mImpl->mLastCameraOrigin).lengthSquared() > 10.f));
+    U32 last_update = llmax(1U, mImpl->mLastCameraUpdate);
     LLVector4a local_origin;
     local_origin.load3((camera_origin - getOriginAgent()).mV);
 
@@ -1992,6 +1999,15 @@ LLViewerObject* LLViewerRegion::addNewObject(LLVOCacheEntry* entry)
                 mImpl->mWaitingSet.insert(entry);
                 entry->setState(LLVOCacheEntry::WAITING);
             }
+            if (entry->getNumOfChildren() > 0)
+            {
+                addVisibleChildCacheEntry(nullptr, entry->getChild());
+                while (entry->getNumOfChildren() > 0)
+                {
+                    addVisibleChildCacheEntry(nullptr, entry->getChild());
+                }
+            }
+            findOrphans(entry->getLocalID());
         }
     }
     else
@@ -2029,19 +2045,38 @@ LLViewerObject* LLViewerRegion::addNewObject(LLVOCacheEntry* entry)
 //update_type == EObjectUpdateType::OUT_TERSE_IMPROVED or EObjectUpdateType::OUT_FULL
 LLViewerObject* LLViewerRegion::updateCacheEntry(U32 local_id, LLViewerObject* objectp)
 {
-    LLVOCacheEntry* entry = getCacheEntry(local_id);
+    LLVOCacheEntry* entry = getCacheEntry(local_id, false);
     if (!entry)
     {
+        if (objectp && local_id > 0)
+        {
+            addToCreatedList(local_id);
+            findOrphans(local_id);
+        }
         return objectp; //not in the cache, do nothing.
     }
-    if(!objectp) //object not created
+    if (!objectp && entry->isValid()) //object not created, and cache entry was validated for this session
     {
         //create a new object from cache.
         objectp = addNewObject(entry);
     }
 
-    //remove from cache.
-    killCacheEntry(entry, true);
+    //remove from cache (even if entry had not been probed yet, an authoritative terse/full update supersedes it).
+    if (entry->isValid())
+    {
+        killCacheEntry(entry, true);
+    }
+    else
+    {
+        mImpl->mGLTFOverridesLLSD.erase(local_id);
+        entry->setState(LLVOCacheEntry::INACTIVE);
+        entry->removeOctreeEntry();
+        if (local_id > 0)
+        {
+            addToCreatedList(local_id);
+            findOrphans(local_id);
+        }
+    }
 
     return objectp;
 }
@@ -2842,7 +2877,8 @@ void LLViewerRegion::decodeBoundingInfo(LLVOCacheEntry* entry)
     LLQuaternion rot;
 
     //decode spatial info and parent info
-    U32 parent_id = entry->getDP() ? LLViewerObject::extractSpatialExtents(entry->getDP(), pos, scale, rot) : entry->getParentID();
+    const bool has_spatial_extents = (entry->getDP() != nullptr);
+    U32 parent_id = has_spatial_extents ? LLViewerObject::extractSpatialExtents(entry->getDP(), pos, scale, rot) : entry->getParentID();
 
     U32 old_parent_id = entry->getParentID();
     bool same_old_parent = false;
@@ -2870,44 +2906,44 @@ void LLViewerRegion::decodeBoundingInfo(LLVOCacheEntry* entry)
 
     if(parent_id > 0) //has a new parent
     {
+        if (has_spatial_extents)
+        {
+            entry->setBoundingInfo(pos, scale, rot);
+        }
+
         //1, find the parent in cache
         LLVOCacheEntry* parent = getCacheEntry(parent_id);
 
-        //2, parent is not in the cache, put into the orphan list.
+        //2, parent is not in the cache (or was removed from cache after receiving a live full/terse update).
         if(!parent)
         {
-            if(!same_old_parent)
+            if(isLiveObjectCreated(parent_id))
             {
-                //check if parent is non-cacheable and already created
-                if(isNonCacheableObjectCreated(parent_id))
-                {
-                    //parent is visible, so is the child.
-                    addVisibleChildCacheEntry(nullptr, entry);
-                }
-                else
-                {
-                    entry->setBoundingInfo(pos, scale);
-                    mOrphanMap[parent_id].push_back(entry->getLocalID());
-                }
+                //parent is already live in gObjectList, so spawn the child immediately.
+                addVisibleChildCacheEntry(nullptr, entry);
             }
             else
             {
-                entry->setBoundingInfo(pos, scale);
+                std::vector<U32>& orphans = mOrphanMap[parent_id];
+                if (std::find(orphans.begin(), orphans.end(), entry->getLocalID()) == orphans.end())
+                {
+                    orphans.push_back(entry->getLocalID());
+                }
             }
         }
         else //parent in cache.
         {
-            if(!parent->isState(LLVOCacheEntry::INACTIVE))
+            if(parent->isState(LLVOCacheEntry::ACTIVE) || isLiveObjectCreated(parent_id))
             {
-                //parent is visible, so is the child.
-                addVisibleChildCacheEntry(parent, entry);
+                //parent is live in rendering pipeline, so spawn the child immediately.
+                addVisibleChildCacheEntry(nullptr, entry);
             }
             else
             {
-                entry->setBoundingInfo(pos, scale);
+                //parent is INACTIVE, IN_QUEUE, or WAITING: attach child to parent so it spawns as soon as parent activates.
                 parent->addChild(entry);
 
-                if(parent->getGroup()) //re-insert parent to vo-cache tree because its bounding info changed.
+                if(parent->isState(LLVOCacheEntry::INACTIVE) && parent->getGroup()) //re-insert parent to vo-cache tree because its bounding info changed.
                 {
                     removeFromVOCacheTree(parent);
                     addToVOCacheTree(parent);
@@ -2921,7 +2957,10 @@ void LLViewerRegion::decodeBoundingInfo(LLVOCacheEntry* entry)
     //
     //no parent
     //
-    entry->setBoundingInfo(pos, scale);
+    if (has_spatial_extents)
+    {
+        entry->setBoundingInfo(pos, scale, rot);
+    }
 
     if(!parent_id) //a potential parent
     {
@@ -3063,6 +3102,29 @@ bool LLViewerRegion::isNonCacheableObjectCreated(U32 local_id)
     if(mImpl && local_id > 0 && mImpl->mNonCacheableCreatedList.find(local_id) != mImpl->mNonCacheableCreatedList.end())
     {
         return true;
+    }
+    return false;
+}
+
+bool LLViewerRegion::isLiveObjectCreated(U32 local_id) const
+{
+    if (!mImpl || local_id == 0)
+    {
+        return false;
+    }
+    if (mImpl->mNonCacheableCreatedList.find(local_id) != mImpl->mNonCacheableCreatedList.end())
+    {
+        return true;
+    }
+    LLUUID fullid;
+    gObjectList.getUUIDFromLocal(fullid, local_id, mImpl->mHost.getAddress(), mImpl->mHost.getPort());
+    if (fullid.notNull())
+    {
+        LLViewerObject* obj = gObjectList.findObject(fullid);
+        if (obj && !obj->isDead() && obj->getRegion() == this)
+        {
+            return true;
+        }
     }
     return false;
 }

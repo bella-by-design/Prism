@@ -92,6 +92,7 @@
 #include "llviewershadermgr.h"
 #include "llviewerstats.h"
 #include "llviewerwearable.h"
+#include "llviewerwindow.h"
 #include "llvoavatarself.h"
 #include "llvovolume.h"
 #include "llworld.h"
@@ -1253,6 +1254,7 @@ LLVOAvatar::~LLVOAvatar()
     mAnimationSources.clear();
     LLLoadedCallbackEntry::cleanUpCallbackList(&mCallbackTextureList) ;
     releaseProfileQuery();
+    releaseAvatarOcclusionQuery();
 
     getPhases().clearPhases();
 
@@ -1272,7 +1274,20 @@ void LLVOAvatar::markDead()
     mVoiceVisualizer->markDead();
     LLLoadedCallbackEntry::cleanUpCallbackList(&mCallbackTextureList) ;
     releaseProfileQuery();
+    releaseAvatarOcclusionQuery();
     LLViewerObject::markDead();
+}
+
+void LLVOAvatar::releaseAvatarOcclusionQuery()
+{
+    if (mAvatarOcclusionQuery != 0)
+    {
+        LLOcclusionCullingGroup::releaseOcclusionQueryObjectName(mAvatarOcclusionQuery);
+        mAvatarOcclusionQuery = 0;
+    }
+    mAvatarOcclusionPending = false;
+    mAvatarOcclusionPendingFrames = 0;
+    mAvatarOccluded = false;
 }
 
 
@@ -3151,7 +3166,10 @@ bool LLVOAvatar::idleUpdateCommon(LLAgent& agent, const F64& time)
         }
         else
         {
-            gPipeline.updateMoveDampedAsync(mDrawable);
+            if (isSelf() || !mStatic || mNeedsExtentUpdate || (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 3u) == 0u))
+            {
+                gPipeline.updateMoveDampedAsync(mDrawable);
+            }
         }
     }
 
@@ -3164,6 +3182,10 @@ bool LLVOAvatar::idleUpdateCommon(LLAgent& agent, const F64& time)
         {
             agent.fidget();
         }
+    }
+    else if (mStatic)
+    {
+        updateDrawable(false);
     }
     else
     {
@@ -3212,12 +3234,60 @@ void LLVOAvatar::preEvaluateKeyframesParallel()
     {
         return;
     }
+    const U32 eff_period = mAvatarOccluded ? static_cast<U32>(llmax(mUpdatePeriod, 8)) : static_cast<U32>(mUpdatePeriod);
+    if (!isImpostor() && eff_period > 1u
+        && ((LLDrawable::getCurrentFrame() + mID.mData[0]) % eff_period) != 0u)
+    {
+        return;
+    }
     mMotionController.preEvaluateKeyframesParallel();
 }
 
 bool LLVOAvatar::idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_detailed_update)
 {
     out_detailed_update = false;
+    const U32 cur_frame_hash = LLDrawable::getCurrentFrame() + mID.mData[0];
+    const bool standalone_animesh = isControlAvatar() && (static_cast<const LLControlAvatar*>(this)->getAttachedAvatar() == nullptr);
+    if (!isDead() && mIsBuilt && !isSelf() && (!isControlAvatar() || standalone_animesh) && !isUIAvatar())
+    {
+        if (!isVisible() || mAvatarOccluded)
+        {
+            if (!isControlAvatar() && (cur_frame_hash & 31u) == 0u)
+            {
+                updateOffscreenRiggedAttachmentLODs();
+            }
+            const U32 eff_hidden_period = (mUpdatePeriod > 1) ? static_cast<U32>(mUpdatePeriod) : (isVisible() ? 8u : 12u);
+            const LLViewerObject* vel_obj = standalone_animesh && static_cast<const LLControlAvatar*>(this)->mRootVolp
+                ? static_cast<const LLViewerObject*>(static_cast<const LLControlAvatar*>(this)->mRootVolp)
+                : static_cast<const LLViewerObject*>(this);
+            if ((cur_frame_hash % eff_hidden_period) != 0u
+                && (standalone_animesh || (vel_obj->getVelocity().isExactlyZero() && vel_obj->getAngularVelocity().isExactlyZero()))
+                && (!isSitting() || (getParent() && ((LLViewerObject*)getRoot())->getVelocity().isExactlyZero()))
+                && mPendingAttachment.empty()
+                && !mAppearanceAnimating)
+            {
+                if ((cur_frame_hash & 3u) == 0u)
+                {
+                    updateMotions(LLCharacter::HIDDEN_UPDATE);
+                }
+                return false;
+            }
+        }
+        else if (!isImpostor()
+            && !mNeedsAnimUpdate
+            && mUpdatePeriod > 1
+            && (cur_frame_hash % static_cast<U32>(mUpdatePeriod)) != 0u
+            && (standalone_animesh || (getVelocity().isExactlyZero() && getAngularVelocity().isExactlyZero()))
+            && (!isSitting() || (getParent() && ((LLViewerObject*)getRoot())->getVelocity().isExactlyZero()))
+            && mPendingAttachment.empty()
+            && !mAppearanceAnimating)
+        {
+            // Distant crowd avatar or distant Animesh on an interleaved off-frame: keep cached Bone SSBO palette
+            // and let wall-clock mTimer advance smoothly on the next active frame.
+            return false;
+        }
+    }
+
     if (!idleUpdateCommon(agent, time))
     {
         return false;
@@ -3248,13 +3318,19 @@ bool LLVOAvatar::idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_det
         return false;
     }
 
-    updateOverallAppearance();
+    if (isSelf()
+        || mOverallAppearance != AOA_NORMAL
+        || ((cur_frame_hash & 31u) == 0u))
+    {
+        updateOverallAppearance();
+    }
 
-    if (getParent() && !isSitting())
+    const bool has_parent = (getParent() != nullptr);
+    if (has_parent && !isSitting())
     {
         sitOnObject((LLViewerObject*)getParent());
     }
-    else if (!getParent() && isSitting() && !isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED))
+    else if (!has_parent && isSitting() && !isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED))
     {
         LLMotion* motionp = mMotionController.findMotion(ANIM_AGENT_SIT_GROUND_CONSTRAINED);
         if (!motionp || !mMotionController.isMotionLoading(motionp))
@@ -3266,7 +3342,7 @@ bool LLVOAvatar::idleUpdatePhase1(LLAgent& agent, const F64& time, bool& out_det
     LLVector3 xyVel = getVelocity();
     xyVel.mV[VZ] = 0.0f;
     F32 speed = xyVel.length();
-    bool was_sit_ground_constrained = isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED);
+    bool was_sit_ground_constrained = !has_parent && isMotionActive(ANIM_AGENT_SIT_GROUND_CONSTRAINED);
     mPendingWasSitGroundConstrained = was_sit_ground_constrained;
 
     updateRootPositionAndRotation(agent, speed, was_sit_ground_constrained);
@@ -3326,49 +3402,74 @@ void LLVOAvatar::idleUpdatePhase2(LLAgent& agent, const F64& time, bool detailed
     }
 
     static LLUICachedControl<bool> visualizers_in_calls("ShowVoiceVisualizersInCalls", false);
-    bool voice_enabled = (visualizers_in_calls || LLVoiceClient::getInstance()->inProximalChannel()) &&
-                         LLVoiceClient::getInstance()->getVoiceEnabled(mID);
+    static U32 sVoiceCheckFrame = 0xFFFFFFFFu;
+    static bool sVoiceChannelActive = false;
+    const U32 cur_draw_frame = LLDrawable::getCurrentFrame();
+    if (sVoiceCheckFrame != cur_draw_frame)
+    {
+        sVoiceCheckFrame = cur_draw_frame;
+        LLVoiceClient* vc = LLVoiceClient::getInstance();
+        sVoiceChannelActive = vc && vc->voiceEnabled() && (visualizers_in_calls || vc->inProximalChannel());
+    }
+    const bool voice_enabled = sVoiceChannelActive && LLVoiceClient::getInstance()->getVoiceEnabled(mID);
 
-    LLVector3 hud_name_pos = idleCalcNameTagPosition(mLastRootPos);
+    const bool need_hud_pos = isSelf()
+        || voice_enabled
+        || !mChats.empty()
+        || mTyping
+        || (!mAvatarOccluded && sRenderName > 0 && mAppAngle > 2.f);
+    const LLVector3 hud_name_pos = need_hud_pos ? idleCalcNameTagPosition(mLastRootPos) : mLastRootPos;
 
-    idleUpdateVoiceVisualizer(voice_enabled, hud_name_pos);
+    if (voice_enabled || mVoiceVisualizer->getCurrentlySpeaking())
+    {
+        idleUpdateVoiceVisualizer(voice_enabled, hud_name_pos);
+    }
+    else
+    {
+        mVoiceVisualizer->setVoiceEnabled(false);
+    }
     idleUpdateMisc(detailed_update);
     idleUpdateAppearanceAnimation();
     if (detailed_update)
     {
-        idleUpdateLipSync(voice_enabled);
-        idleUpdateLoadingEffect();
+        if (voice_enabled)
+        {
+            idleUpdateLipSync(voice_enabled);
+        }
+        if (!mFullyLoaded)
+        {
+            idleUpdateLoadingEffect();
+        }
         idleUpdateBelowWater();
         idleUpdateWindEffect();
     }
 
     idleUpdateNameTag(hud_name_pos);
 
-    S32 compl_upd_freq = 20;
-    if (isControlAvatar())
+    if (!isSelf() && !isControlAvatar())
     {
-        compl_upd_freq = 100;
+        // Fast-path steady-state remote complexity polling without calling isInMuteList() on the other 19/20 frames
+        const U32 frame_hash = LLFrameTimer::getFrameCount() + mID.mData[0];
+        if (mLastRezzedStatus <= 0)
+        {
+            if ((frame_hash % 60u) == 0u) idleUpdateRenderComplexity();
+        }
+        else if (mLastRezzedStatus == 1)
+        {
+            if ((frame_hash % 40u) == 0u) idleUpdateRenderComplexity();
+        }
+        else if ((frame_hash % 120u) == 0u)
+        {
+            idleUpdateRenderComplexity();
+        }
     }
-    else if (mLastRezzedStatus <= 0)
+    else
     {
-        compl_upd_freq = 60;
-    }
-    else if (isSelf())
-    {
-        compl_upd_freq = 5;
-    }
-    else if (mLastRezzedStatus == 1)
-    {
-        compl_upd_freq = 40;
-    }
-    else if (isInMuteList())
-    {
-        compl_upd_freq = 100;
-    }
-
-    if ((LLFrameTimer::getFrameCount() + mID.mData[0]) % compl_upd_freq == 0)
-    {
-        idleUpdateRenderComplexity();
+        const U32 compl_upd_freq = isControlAvatar() ? 100u : 5u;
+        if (((LLFrameTimer::getFrameCount() + mID.mData[0]) % compl_upd_freq) == 0u)
+        {
+            idleUpdateRenderComplexity();
+        }
     }
     idleUpdateDebugInfo();
 }
@@ -3487,6 +3588,55 @@ static void override_bbox(LLDrawable* drawable, LLVector4a* extents)
     drawable->movePartition();
 }
 
+void LLVOAvatar::updateOffscreenRiggedAttachmentLODs()
+{
+    auto step_down_vol = [](LLDrawable* drawp)
+    {
+        if (!drawp || !drawp->isState(LLDrawable::RIGGED))
+        {
+            return;
+        }
+        LLVOVolume* vol = drawp->getVOVolume();
+        if (!vol)
+        {
+            return;
+        }
+        const bool changed = vol->updateLOD();
+        if (LLSpatialGroup* sg = drawp->getSpatialGroup())
+        {
+            if (changed || sg->hasState(LLSpatialGroup::GEOM_DIRTY))
+            {
+                // Queue into time-budgeted mGroupQ1 so off-screen/occluded avatars actually rebuild to
+                // their compact lower LOD and free multi-million-vertex LOD 3 spans from sMegaArena.
+                gPipeline.markRebuild(sg);
+            }
+        }
+    };
+
+    for (const auto& [attachment_point_id, attachment] : mAttachmentPoints)
+    {
+        if (!attachment || attachment->mAttachedObjects.empty() || !attachment->getValid())
+        {
+            continue;
+        }
+        for (auto& attached_object : attachment->mAttachedObjects)
+        {
+            if (attached_object.isNull() || attached_object->isDead())
+            {
+                continue;
+            }
+            step_down_vol(attached_object->mDrawable.get());
+            for (LLViewerObject* child : attached_object->getChildren())
+            {
+                if (child && !child->isDead())
+                {
+                    step_down_vol(child->mDrawable.get());
+                }
+            }
+        }
+    }
+}
+
 void LLVOAvatar::idleUpdateMisc(bool detailed_update)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
@@ -3515,6 +3665,57 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
                 && LLSelectMgr::getInstance()->getSelection()->isAttachment();
         }
         const bool attachment_selected = sAttachmentSelected;
+        const bool update_rigged_octree_this_frame = isSelf()
+            || attachment_selected
+            || mNeedsAnimUpdate
+            || (((cur_frame + mID.mData[0]) % 6u) == 0u);
+        const bool update_att_text = isSelf() || mAppAngle >= 3.f;
+        if (!update_rigged_octree_this_frame && !isSelf() && mFlatAttachmentCacheFrame != 0xFFFFFFFFu)
+        {
+            for (const LLPointer<LLDrawable>& bridge_drawp : mFlatAttachmentBridges)
+            {
+                LLSpatialBridge* bridge = (bridge_drawp.notNull() && bridge_drawp->isSpatialBridge())
+                    ? static_cast<LLSpatialBridge*>(bridge_drawp.get())
+                    : nullptr;
+                if (!bridge || bridge->isDead() || bridge->mDrawable == nullptr || bridge->mDrawable->isDead())
+                {
+                    continue;
+                }
+                LLDrawable* att_draw = bridge->mDrawable;
+                LLViewerObject* attached_object = att_draw->getVObj().get();
+                if (!attached_object || attached_object->isDead())
+                {
+                    continue;
+                }
+                if (visible || !(bridge->getRadius() < 2.0f))
+                {
+                    if (att_draw->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD))
+                    {
+                        LLSpatialGroup* existing_group = att_draw->getSpatialGroup();
+                        if (existing_group && existing_group->mAvatarp == this)
+                        {
+                            existing_group->mRenderOrder = draw_order++;
+                            if (update_att_text && attached_object->mText.notNull())
+                            {
+                                attached_object->updateText();
+                            }
+                            continue;
+                        }
+                    }
+                    gPipeline.updateMoveDampedAsync(att_draw);
+                    if (bridge->getSpatialGroup() == nullptr)
+                    {
+                        gPipeline.updateMoveNormalAsync(bridge);
+                    }
+                    if (update_att_text && attached_object->mText.notNull())
+                    {
+                        attached_object->updateText();
+                    }
+                }
+            }
+        }
+        else
+        {
         for (const auto& [attachment_point_id, attachment] : mAttachmentPoints)
         {
             // <FS:Ansariel> Possible crash fix
@@ -3538,9 +3739,25 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
 
                 if (visible || !(bridge && bridge->getRadius() < 2.0f))
                 {
+                    const bool is_rigged_att = (bridge != nullptr)
+                        && attached_object->mDrawable->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD);
+                    if (is_rigged_att && !update_rigged_octree_this_frame)
+                    {
+                        LLSpatialGroup* existing_group = attached_object->mDrawable->getSpatialGroup();
+                        if (existing_group && existing_group->mAvatarp == this)
+                        {
+                            existing_group->mRenderOrder = draw_order++;
+                            if (attached_object->mText.notNull())
+                            {
+                                attached_object->updateText();
+                            }
+                            continue;
+                        }
+                    }
+
                     //override rigged attachments' octree spatial extents with this avatar's bounding box
                     bool rigged = false;
-                    if (bridge && attached_object->mDrawable->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD))
+                    if (is_rigged_att)
                     {
                         rigged = true;
                         //transform avatar bounding box into attachment's coordinate frame
@@ -3569,7 +3786,10 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
                     {
                         if (!rigged)
                         {
-                            gPipeline.updateMoveNormalAsync(bridge);
+                            if (update_rigged_octree_this_frame || bridge->getSpatialGroup() == nullptr)
+                            {
+                                gPipeline.updateMoveNormalAsync(bridge);
+                            }
                         }
                         else
                         {
@@ -3593,6 +3813,7 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
                     }
                 }
             }
+        }
         }
     }
 
@@ -3657,10 +3878,13 @@ void LLVOAvatar::idleUpdateMisc(bool detailed_update)
 
     if (mDrawable.notNull())
     {
-        mDrawable->movePartition();
+        LLViewerObject* parent = (LLViewerObject*)getParent();
+        if (isSelf() || !mStatic || mNeedsExtentUpdate || parent != nullptr || (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 7u) == 0u))
+        {
+            mDrawable->movePartition();
+        }
 
         //force a move if sitting on an active object
-        LLViewerObject* parent = (LLViewerObject*)getParent();
         if (parent && parent->mDrawable.notNull() && parent->mDrawable->isActive())
         {
             gPipeline.markMoved(mDrawable, true);
@@ -3821,8 +4045,8 @@ void LLVOAvatar::idleUpdateLoadingEffect()
 
 void LLVOAvatar::idleUpdateWindEffect()
 {
-    // update wind effect
-    if (LLPipeline::RenderAvatarCloth)
+    // update wind effect (only consumed by classic system skirt cloth rendering)
+    if (LLPipeline::RenderAvatarCloth && isWearingWearableType(LLWearableType::WT_SKIRT))
     {
         F32 hover_strength = 0.f;
         F32 time_delta = mRippleTimer.getElapsedTimeF32() - mRippleTimeLast;
@@ -3880,6 +4104,17 @@ void LLVOAvatar::idleUpdateWindEffect()
 void LLVOAvatar::idleUpdateNameTag(const LLVector3& root_pos_last)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
+
+    if (mChats.empty() && !mTyping && mAppAngle <= 2.f)
+    {
+        if (mNameText)
+        {
+            mNameText->markDead();
+            mNameText = nullptr;
+            sNumVisibleChatBubbles--;
+        }
+        return;
+    }
 
     // update chat bubble
     //--------------------------------------------------------------------
@@ -4006,16 +4241,31 @@ void LLVOAvatar::idleUpdateNameTag(const LLVector3& root_pos_last)
         //mNameText->setMass(10.f);
         mNameText->setSourceObject(this);
         mNameText->setVertAlignment(LLHUDNameTag::ALIGN_VERT_TOP);
-        mNameText->setVisibleOffScreen(true);
+        mNameText->setVisibleOffScreen(visible_chat || visible_typing);
         mNameText->setMaxLines(11);
         mNameText->setFadeDistance(CHAT_NORMAL_RADIUS, 5.f);
         sNumVisibleChatBubbles++;
         new_name = true;
     }
+    else
+    {
+        mNameText->setVisibleOffScreen(visible_chat || visible_typing);
+    }
 
+    const bool occluded_nametag = !isSelf() && mAvatarOccluded && !visible_chat && !visible_typing;
+    mNameText->setHidden(occluded_nametag);
     mNameText->setPositionAgent(root_pos_last);
+    if (occluded_nametag && !new_name && mNameIsSet)
+    {
+        return;
+    }
 
-    idleUpdateNameTagText(new_name);
+    if (new_name || !mNameIsSet || mNameIsTemporary || isSelf()
+        || mVisibleChat || mVisibleTyping
+        || (((LLDrawable::getCurrentFrame() + mID.mData[0]) % 48u) == 0u))
+    {
+        idleUpdateNameTagText(new_name);
+    }
     // Wolfspirit: Following thing is already handled in LLHUDNameTag::lineSegmentIntersect
     // Fixing bubblechat alpha flashing with commenting this out.
     // idleUpdateNameTagAlpha(new_name, alpha);
@@ -4078,7 +4328,7 @@ namespace
 
         if (show_distance_in_tag)
         {
-            out_distance_string = llformat("%.02f m", sqrt(distance_squared));
+            out_distance_string = llformat("%.1f m", sqrt(distance_squared));
         }
     }
 
@@ -5212,6 +5462,13 @@ void LLVOAvatar::updateFootstepSounds()
         return;
     }
 
+    if (!isSelf() && (getVelocity().magVecSquared() < 0.0025f || dist_vec_squared(getRenderPosition(), gAgent.getPositionAgent()) > 484.f))
+    {
+        mWasOnGroundLeft = false;
+        mWasOnGroundRight = false;
+        return;
+    }
+
     const LLUUID AGENT_FOOTSTEP_ANIMS[] = {ANIM_AGENT_WALK, ANIM_AGENT_RUN, ANIM_AGENT_LAND};
     const S32 NUM_AGENT_FOOTSTEP_ANIMS = LL_ARRAY_SIZE(AGENT_FOOTSTEP_ANIMS);
     if (!isAnyAnimationSignaled(AGENT_FOOTSTEP_ANIMS, NUM_AGENT_FOOTSTEP_ANIMS))
@@ -5302,8 +5559,10 @@ void LLVOAvatar::updateFootstepSounds()
 // ------------------------------------------------------------------------
 void LLVOAvatar::computeUpdatePeriod()
 {
-    bool visually_muted = isVisuallyMuted();
-    bool slow = isTooSlowWithoutShadows();// <FS:Beq/> the geometry alone is forcing this to be slow so we must imposter
+    const bool visually_muted = (!isSelf() && !isUIAvatar())
+        ? (mOverallAppearance == AOA_JELLYDOLL || mOverallAppearance == AOA_INVISIBLE)
+        : isVisuallyMuted();
+    const bool slow = isTooSlowWithoutShadows();// <FS:Beq/> the geometry alone is forcing this to be slow so we must imposter
     if (mDrawable.notNull()
         && isVisible()
         && (!isSelf() || visually_muted)
@@ -5332,16 +5591,52 @@ void LLVOAvatar::computeUpdatePeriod()
         {   // first 25% of max visible avatars are not impostored
             // also, don't impostor avatars whose bounding box may be penetrating the
             // impostor camera near clip plane
-            if (!isSelf() && !isUIAvatar() && !mNeedsAnimUpdate && sNumVisibleAvatars > 15)
+            if (!isSelf() && !isUIAvatar() && !mNeedsAnimUpdate && mAvatarOccluded)
             {
-                const F32 dist = mDrawable->mDistanceWRTCamera;
-                if (dist > 28.f)      mUpdatePeriod = 8;
-                else if (dist > 14.f) mUpdatePeriod = 4;
-                else if (dist > 5.f)  mUpdatePeriod = 2;
-                else                  mUpdatePeriod = 1;
+                mUpdatePeriod = 8;
+            }
+            else if (isControlAvatar() && !mNeedsAnimUpdate)
+            {
+                const LLControlAvatar* cav = static_cast<const LLControlAvatar*>(this);
+                if (cav->getAttachedAvatar() != nullptr)
+                {
+                    mUpdatePeriod = 1;
+                }
+                else
+                {
+                    const F32 dist_sq = dist_vec_squared(
+                        cav->mRootVolp ? cav->mRootVolp->getPositionAgent() : getPositionAgent(),
+                        LLViewerCamera::getInstance()->getOrigin());
+                    const bool root_moving = cav->mRootVolp
+                        && (!cav->mRootVolp->getVelocity().isExactlyZero() || !cav->mRootVolp->getAngularVelocity().isExactlyZero());
+                    if (dist_sq > 8100.f) // > 90m
+                    {
+                        mUpdatePeriod = 6;
+                    }
+                    else if (dist_sq > (root_moving ? 3600.f : 2025.f)) // > 60m moving or > 45m stationary
+                    {
+                        mUpdatePeriod = 3;
+                    }
+                    else if (!root_moving && dist_sq > 625.f) // > 25m stationary
+                    {
+                        mUpdatePeriod = 2;
+                    }
+                    else
+                    {
+                        mUpdatePeriod = 1;
+                    }
+                }
+            }
+            else if (!isSelf() && !isControlAvatar() && !isUIAvatar() && !mNeedsAnimUpdate
+                && sNumVisibleAvatars >= 16
+                && getVelocity().isExactlyZero() && getAngularVelocity().isExactlyZero()
+                && mDrawable->mDistanceWRTCamera > 13.0f)
+            {
+                mUpdatePeriod = (mDrawable->mDistanceWRTCamera > 22.0f) ? 3 : 2;
             }
             else
             {
+                // Evaluate every close/moving visible non-occluded avatar's skeleton every frame.
                 mUpdatePeriod = 1;
             }
         }
@@ -5370,30 +5665,24 @@ void LLVOAvatar::computeUpdatePeriod()
         {
             mUpdatePeriod = 12;
         }
-        else if (mDrawable.notNull())
+        else if (mAvatarOccluded)
         {
-            const F32 dist = mDrawable->mDistanceWRTCamera;
-            const bool crowded = (sNumVisibleAvatars > 20);
-            if (dist > (crowded ? 28.f : 48.f))
-            {
-                mUpdatePeriod = 8;
-            }
-            else if (dist > (crowded ? 14.f : 32.f))
-            {
-                mUpdatePeriod = 4;
-            }
-            else if (dist > (crowded ? 5.f : 16.f))
-            {
-                mUpdatePeriod = 2;
-            }
-            else
-            {
-                mUpdatePeriod = 1;
-            }
+            mUpdatePeriod = 8;
+        }
+        else if (!isControlAvatar() && sNumVisibleAvatars >= 16
+            && mDrawable.notNull()
+            && getVelocity().isExactlyZero() && getAngularVelocity().isExactlyZero()
+            && mDrawable->mDistanceWRTCamera > 13.0f)
+        {
+            // Close (< 13m) and actively moving avatars animate every frame (80+ Hz); stationary
+            // distant crowd avatars step at 2x/3x cadence (40+ / 27+ Hz, matching SL .anim sample rates)
+            // while reusing their cached Bone SSBO palette zero-copy on interleaved frames.
+            mUpdatePeriod = (mDrawable->mDistanceWRTCamera > 22.0f) ? 3 : 2;
         }
         else
         {
-            mUpdatePeriod = 4;
+            // Full every-frame animation smoothness for close and moving 3D avatars.
+            mUpdatePeriod = 1;
         }
     }
     else
@@ -5576,7 +5865,16 @@ void LLVOAvatar::updateOrientation(LLAgent& agent, F32 speed, F32 delta_time)
 
     F32 u = llclamp((delta_time / pelvis_lag_time), 0.0f, 1.0f);
 
-            mRoot->setWorldRotation( slerp(u, mRoot->getWorldRotation(), wQv) );
+    const LLQuaternion cur_root_rot = mRoot->getWorldRotation();
+    const LLQuaternion next_root_rot = slerp(u, cur_root_rot, wQv);
+    const F32 qdot = cur_root_rot.mQ[0] * next_root_rot.mQ[0]
+        + cur_root_rot.mQ[1] * next_root_rot.mQ[1]
+        + cur_root_rot.mQ[2] * next_root_rot.mQ[2]
+        + cur_root_rot.mQ[3] * next_root_rot.mQ[3];
+    if (fabsf(qdot) < 0.9999995f)
+    {
+        mRoot->setWorldRotation(next_root_rot);
+    }
 }
 
 //------------------------------------------------------------------------
@@ -5672,10 +5970,34 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
             gAgent.setPositionAgent(getRenderPosition());
         }
 
+        struct AvatarRootFastCacheSlot
+        {
+            const LLVOAvatar* av = nullptr;
+            S32 app_serial = -1;
+            F32 hover_weight = 0.f;
+            U32 ground_frame = 0xFFFFFFFFu;
+            bool in_air = false;
+        };
+        static AvatarRootFastCacheSlot sRootFastCache[256];
+        AvatarRootFastCacheSlot& fast_slot = sRootFastCache[(reinterpret_cast<uintptr_t>(this) >> 6) & 255u];
+        F32 hover_param_weight = 0.f;
+        if (fast_slot.av == this && fast_slot.app_serial == getAppearanceSerialNum())
+        {
+            hover_param_weight = fast_slot.hover_weight;
+        }
+        else
+        {
+            hover_param_weight = getVisualParamWeight(AVATAR_HOVER);
+            fast_slot.av = this;
+            fast_slot.app_serial = getAppearanceSerialNum();
+            fast_slot.hover_weight = hover_param_weight;
+        }
+
         root_pos = gAgent.getPosGlobalFromAgent(getRenderPosition());
-        root_pos.mdV[VZ] += getVisualParamWeight(AVATAR_HOVER);
+        root_pos.mdV[VZ] += hover_param_weight;
 
         LLVector3 normal;
+        bool in_air = false;
         if (!isSelf()
             && getVelocity().isExactlyZero()
             && mLastGroundFrame != 0xFFFFFFFFu
@@ -5684,6 +6006,18 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
         {
             ground_under_pelvis = mLastGroundOutPos;
             normal = mLastGroundNorm;
+            if (fast_slot.av == this && fast_slot.ground_frame == mLastGroundFrame)
+            {
+                in_air = fast_slot.in_air;
+            }
+            else
+            {
+                F32 foot_to_ground = (F32)(root_pos.mdV[VZ] - mPelvisToFoot - ground_under_pelvis.mdV[VZ]);
+                in_air = ((!LLWorld::getInstance()->getRegionFromPosGlobal(ground_under_pelvis)) ||
+                    foot_to_ground > FOOT_GROUND_COLLISION_TOLERANCE);
+                fast_slot.ground_frame = mLastGroundFrame;
+                fast_slot.in_air = in_air;
+            }
         }
         else
         {
@@ -5692,10 +6026,13 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
             mLastGroundOutPos = ground_under_pelvis;
             mLastGroundNorm = normal;
             mLastGroundFrame = gFrameCount;
+            F32 foot_to_ground = (F32)(root_pos.mdV[VZ] - mPelvisToFoot - ground_under_pelvis.mdV[VZ]);
+            in_air = ((!LLWorld::getInstance()->getRegionFromPosGlobal(ground_under_pelvis)) ||
+                foot_to_ground > FOOT_GROUND_COLLISION_TOLERANCE);
+            fast_slot.av = this;
+            fast_slot.ground_frame = mLastGroundFrame;
+            fast_slot.in_air = in_air;
         }
-        F32 foot_to_ground = (F32) (root_pos.mdV[VZ] - mPelvisToFoot - ground_under_pelvis.mdV[VZ]);
-        bool in_air = ((!LLWorld::getInstance()->getRegionFromPosGlobal(ground_under_pelvis)) ||
-                        foot_to_ground > FOOT_GROUND_COLLISION_TOLERANCE);
 
         if (in_air && !mInAir)
         {
@@ -5716,7 +6053,7 @@ void LLVOAvatar::updateRootPositionAndRotation(LLAgent& agent, F32 speed, bool w
         if (!isSitting() && !was_sit_ground_constrained)
         {
             root_pos += LLVector3d(getHoverOffset());
-            if (getOverallAppearance() == AOA_JELLYDOLL)
+            if (getOverallAppearanceCached() == AOA_JELLYDOLL)
             {
                 F32 offz = -0.5f * (getScale()[VZ] - mBodySize.mV[VZ]);
                 root_pos[2] += offz;
@@ -5888,7 +6225,12 @@ bool LLVOAvatar::updateCharacter(LLAgent &agent)
     // Handle transitions between regular rendering, jellydoll, or invisible.
     // Can trigger skeleton reset or animation changes
     //--------------------------------------------------------------------
-    updateOverallAppearance();
+    if (isSelf()
+        || mOverallAppearance != AOA_NORMAL
+        || (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 15u) == 0u))
+    {
+        updateOverallAppearance();
+    }
 
     //--------------------------------------------------------------------
     // change animation time quanta based on avatar render load
@@ -6871,7 +7213,8 @@ void LLVOAvatar::checkTextureLoading()
     }
     if(mLoadedCallbacksPaused == pause)
     {
-        if (!pause && mFirstFullyVisible && mLoadedCallbackTextures < mCallbackTextureList.size())
+        if (!pause && mFirstFullyVisible && mLoadedCallbackTextures < mCallbackTextureList.size()
+            && (isSelf() || (((LLDrawable::getCurrentFrame() + mID.mData[0]) & 15u) == 0u)))
         {
             // We still need to update 'loaded' textures count to decide on 'cloud' visibility
             // Alternatively this can be done on TextureLoaded callbacks, but is harder to properly track
@@ -9560,10 +9903,44 @@ bool LLVOAvatar::shouldRenderRigged() const
 bool LLVOAvatar::isVisible() const
 {
     static LLCachedControl<bool> friends_only(gSavedSettings, "RenderAvatarFriendsOnly", false);
-    return mDrawable.notNull()
-        && (!mOrphaned || isSelf())
-        && (mDrawable->isVisible() || mIsDummy)
-        && (!friends_only() || isUIAvatar() || isSelf() || isControlAvatar() || isBuddy());
+    if (mDrawable.isNull() || (mOrphaned && !isSelf()))
+    {
+        return false;
+    }
+    if (friends_only() && !isUIAvatar() && !isSelf() && !isControlAvatar() && !isBuddy())
+    {
+        return false;
+    }
+    if (mIsControlAvatar)
+    {
+        const LLControlAvatar* cav = static_cast<const LLControlAvatar*>(this);
+        if (const LLVOAvatar* attached_av = cav->getAttachedAvatar())
+        {
+            return attached_av->isVisible();
+        }
+        if ((mLastAnimExtents[1] - mLastAnimExtents[0]).magVecSquared() <= 1e-4f)
+        {
+            // Allow at least one initial visible pass so animated extents are computed.
+            return true;
+        }
+        if (!cav->mRootVolp)
+        {
+            return false;
+        }
+        if (cav->mRootVolp->mDrawable.notNull() && cav->mRootVolp->mDrawable->isVisible())
+        {
+            return true;
+        }
+        for (const LLPointer<LLViewerObject>& childp : cav->mRootVolp->getChildren())
+        {
+            if (childp.notNull() && childp->mDrawable.notNull() && childp->mDrawable->isVisible())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+    return mDrawable->isVisible() || mIsDummy;
 }
 
 // Determine if we have enough avatar data to render
@@ -10010,6 +10387,11 @@ bool LLVOAvatar::isTooSlow() const
 // Udpate Avatar state based on render time
 void LLVOAvatar::updateTooSlow()
 {
+    if (!LLPerfStats::tunables.userAutoTuneEnabled && LLPerfStats::renderAvatarMaxART_ns == 0
+        && !mTooSlow && !mTooSlowWithoutShadows && !mTuned)
+    {
+        return;
+    }
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
     static LLCachedControl<S32> complexity_render_mode(gSavedSettings, "RenderAvatarComplexityMode");
     static LLCachedControl<bool> allowSelfImpostor(gSavedSettings, "AllowSelfImpostor");
@@ -12648,17 +13030,39 @@ void LLVOAvatar::updateImpostors()
 {
     LLViewerCamera::sCurCameraID = LLViewerCamera::CAMERA_WORLD;
 
+    bool viewport_pushed = false;
+    glm::mat4 saved_proj(1.f);
+    glm::mat4 saved_mod(1.f);
+
     for (LLCharacter* character : LLCharacter::sInstances)
     {
         LLVOAvatar* avatar = (LLVOAvatar*)character;
         if (!avatar->isDead()
             && avatar->isVisible()
-            && avatar->isImpostor()
-            && avatar->needsImpostorUpdate())
+            && avatar->needsImpostorUpdate()
+            && avatar->isImpostor())
         {
+            if (!viewport_pushed)
+            {
+                saved_proj = get_current_projection();
+                saved_mod = get_current_modelview();
+                glViewport(0, 0, 512, 512);
+                viewport_pushed = true;
+            }
             avatar->calcMutedAVColor();
             gPipeline.generateImpostor(avatar);
         }
+    }
+
+    if (viewport_pushed)
+    {
+        set_current_projection(saved_proj);
+        set_current_modelview(saved_mod);
+        gGL.matrixMode(LLRender::MM_PROJECTION);
+        gGL.loadMatrix(glm::value_ptr(saved_proj));
+        gGL.matrixMode(LLRender::MM_MODELVIEW);
+        gGL.loadMatrix(glm::value_ptr(saved_mod));
+        gViewerWindow->setup3DViewport();
     }
 
     LLCharacter::sAllowInstancesChange = true;
@@ -13630,7 +14034,7 @@ void LLVOAvatar::updateOverallAppearanceAnimations()
     if (isControlAvatar())
         return;
 
-    if (getOverallAppearance() == AOA_JELLYDOLL)
+    if (mOverallAppearance == AOA_JELLYDOLL)
     {
         LLUUID motion_id;
         if (isSitting() && getParent()) // sitting on object

@@ -294,6 +294,7 @@ public:
 
     void            idleUpdateVoiceVisualizer(bool voice_enabled, const LLVector3 &position);
     void            idleUpdateMisc(bool detailed_update);
+    void            updateOffscreenRiggedAttachmentLODs();
     virtual void    idleUpdateAppearanceAnimation();
     void            idleUpdateLipSync(bool voice_enabled);
     void            idleUpdateLoadingEffect();
@@ -1061,6 +1062,15 @@ public:
     U32 mFlatAttachmentCullFrame[16] = {};
     void refreshFlatAttachmentBridges();
     void invalidateFlatAttachmentCache() { mFlatAttachmentCacheFrame = 0xFFFFFFFFu; }
+
+    // Per-avatar hardware occlusion culling state (CAMERA_WORLD)
+    U32  mAvatarOcclusionQuery = 0;
+    U32  mAvatarOcclusionIssuedFrame = 0;
+    U32  mAvatarOcclusionPendingFrames = 0;
+    U32  mAvatarWorldFrustumFrame = 0;
+    bool mAvatarOccluded = false;
+    bool mAvatarOcclusionPending = false;
+    void releaseAvatarOcclusionQuery();
 
 protected:
     void            releaseMeshData();

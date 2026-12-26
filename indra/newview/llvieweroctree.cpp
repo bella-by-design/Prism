@@ -810,6 +810,7 @@ namespace
         U32    slot;
     };
     std::vector<PendingQboCopy> sPendingQboCopies;
+    std::vector<U32> sExternalQueryQboSlot;
     bool sBatchingQboCopies = false;
 
     bool ensureQueryBuffer()
@@ -881,7 +882,72 @@ void LLOcclusionCullingGroup::cleanupQueryBuffer()
     sQboLastBarrierFrame = 0xFFFFFFFFu;
     sQboFailed = false;
     sPendingQboCopies.clear();
+    sExternalQueryQboSlot.clear();
     sBatchingQboCopies = false;
+}
+
+void prism_qbo_enqueue_external_query(U32 qid)
+{
+    static LLCachedControl<bool> use_qbo(gSavedSettings, "RenderUseQueryBufferObject", true);
+    if (qid == 0u || !use_qbo || !ensureQueryBuffer())
+    {
+        if (qid < sExternalQueryQboSlot.size())
+        {
+            sExternalQueryQboSlot[qid] = 0xFFFFFFFFu;
+        }
+        return;
+    }
+    const U32 slot = sQboCursor++ & (kQboSlotCount - 1u);
+    sQboMapped[slot] = 0xFFFFFFFFu;
+    if (qid >= sExternalQueryQboSlot.size() && qid < 262144u)
+    {
+        sExternalQueryQboSlot.resize(static_cast<size_t>(qid) + 1024u, 0xFFFFFFFFu);
+    }
+    if (qid < sExternalQueryQboSlot.size())
+    {
+        sExternalQueryQboSlot[qid] = slot;
+    }
+    if (sBatchingQboCopies)
+    {
+        sPendingQboCopies.push_back({ static_cast<GLuint>(qid), slot });
+    }
+    else
+    {
+        glGetQueryBufferObjectuiv(
+            static_cast<GLuint>(qid),
+            sQboBuffer,
+            GL_QUERY_RESULT,
+            static_cast<GLintptr>(slot * sizeof(U32)));
+    }
+}
+
+U32 prism_qbo_poll_external_query(U32 qid)
+{
+    if (qid == 0u)
+    {
+        return 0xFFFFFFFFu;
+    }
+    if (sQboMapped != nullptr && qid < sExternalQueryQboSlot.size())
+    {
+        const U32 slot = sExternalQueryQboSlot[qid];
+        if (slot != 0xFFFFFFFFu)
+        {
+            if (sQboLastBarrierFrame != gFrameCount && glMemoryBarrier)
+            {
+                glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
+                sQboLastBarrierFrame = gFrameCount;
+            }
+            const U32 val = sQboMapped[slot];
+            if (val != 0xFFFFFFFFu)
+            {
+                sExternalQueryQboSlot[qid] = 0xFFFFFFFFu;
+            }
+            return val;
+        }
+    }
+    GLuint res = 0xFFFFFFFFu;
+    glGetQueryObjectuiv(static_cast<GLuint>(qid), GL_QUERY_RESULT_NO_WAIT, &res);
+    return static_cast<U32>(res);
 }
 
 void LLOcclusionCullingGroup::beginQueryBufferBatch()

@@ -560,12 +560,12 @@ void LLViewerTexture::updateClass()
         budget = (F32)max_vram_budget;
     }
 
-    // Try to leave at least half a GB for everyone else and for bias,
-    // but keep at least 768MB for ourselves
-    // Viewer can 'overshoot' target when scene changes, if viewer goes over budget it
-    // can negatively impact performance, so leave 20% of a breathing room for
-    // 'bias' calculation to kick in.
-    F32 target = llmax(llmin(budget - 512.f, budget * 0.8f), MIN_VRAM_BUDGET);
+    // Try to leave enough physical GDDR6 headroom for Windows DWM, desktop apps, FBOs, shadow maps,
+    // and reflection probes so 8 GB GPUs never spill active vertex/texture allocations into Non-Local PCIe RAM.
+    const F32 os_and_fbo_reserve_mb = (!max_vram_budget_enabled && gGLManager.mVRAM <= 8192)
+        ? llclamp((F32)gGLManager.mVRAM * 0.50f, 1536.f, 4096.f)
+        : 512.f;
+    F32 target = llmax(llmin(budget - os_and_fbo_reserve_mb, budget * 0.8f), MIN_VRAM_BUDGET);
     sFreeVRAMMegabytes = llmax(target - used, 0.f);
     sTargetVRAMMegabytes = target; // <FS:Ansariel> Better texture memory diagnostics
 
@@ -603,13 +603,15 @@ void LLViewerTexture::updateClass()
 
     if (is_low)
     {
-        // ramp up discard bias over time to free memory
-        if (sEvaluationTimer.getElapsedTimeF32() > MEMORY_CHECK_WAIT_TIME)
+        // Ramp discard bias immediately when significantly over physical GDDR6 target so crowded scenes
+        // never spill hundreds of MB into Non-Local PCIe RAM during the 5s evaluation delay.
+        if (over_pct > 0.05f || sEvaluationTimer.getElapsedTimeF32() > MEMORY_CHECK_WAIT_TIME)
         {
             static LLCachedControl<F32> low_mem_min_discard_increment(gSavedSettings, "RenderLowMemMinDiscardIncrement", .1f);
 
-            F32 increment = low_mem_min_discard_increment + llmax(over_pct, 0.f);
-            sDesiredDiscardBias += increment * gFrameIntervalSeconds;
+            const F32 over_scale = (over_pct > 0.05f) ? (over_pct * 2.5f) : llmax(over_pct, 0.f);
+            F32 increment = low_mem_min_discard_increment + over_scale;
+            sDesiredDiscardBias = llmin(sDesiredDiscardBias + increment * gFrameIntervalSeconds.value(), 5.0f);
         }
     }
     else
@@ -649,14 +651,14 @@ void LLViewerTexture::updateClass()
 
     bool in_background = (gViewerWindow && !gViewerWindow->getWindow()->getVisible()) || !gFocusMgr.getAppHasFocus();
     bool is_minimized  = gViewerWindow && gViewerWindow->getWindow()->getMinimized() && in_background;
-    if (in_background)
+    if (is_minimized)
     {
-        F32 discard_time = is_minimized ? minimized_discard_time : backgrounded_discard_time;
+        F32 discard_time = minimized_discard_time;
         if (discard_time > 0.f && backgrounded_timer.getElapsedTimeF32() > discard_time)
         {
             if (!was_backgrounded)
             {
-                LL_INFOS() << "Viewer was " << (is_minimized ? "minimized" : "backgrounded") << " for " << discard_time
+                LL_INFOS() << "Viewer was minimized for " << discard_time
                            << "s, freeing up video memory." << LL_ENDL;
 
                 last_desired_discard_bias = sDesiredDiscardBias;

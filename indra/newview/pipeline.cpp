@@ -2558,10 +2558,21 @@ bool LLPipeline::isWaterClip()
     return (gPipeline.mHeroProbeManager.isMirrorPass()) ? false : (!sRenderTransparentWater || gCubeSnapshot) && !sRenderingHUDs;
 }
 
+static S32 sCurSunShadowCascade = -1;
+static bool sIndoorRoofBlocksSun = false;
+static S32 sWorldVisibleAvatarsThisFrame = 0;
+
 void LLPipeline::updateCull(LLCamera& camera, LLCullResult& result, bool hud_attachments)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE; //LL_RECORD_BLOCK_TIME(FTM_CULL);
     LL_PROFILE_GPU_ZONE("updateCull"); // should always be zero GPU time, but drop a timer to flush stuff out
+
+    const bool is_main_world_cull = !hud_attachments && !sShadowRender && !sReflectionRender
+        && !sImpostorRender && !gCubeSnapshot && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD;
+    if (is_main_world_cull)
+    {
+        sWorldVisibleAvatarsThisFrame = 0;
+    }
 
     bool water_clip = isWaterClip();
 
@@ -2612,6 +2623,22 @@ void LLPipeline::updateCull(LLCamera& camera, LLCullResult& result, bool hud_att
             {
                 continue;
             }
+            if (sShadowRender && sCurSunShadowCascade >= 0 && sIndoorRoofBlocksSun
+                && (i == LLViewerRegion::PARTITION_AVATAR || i == LLViewerRegion::PARTITION_CONTROL_AV))
+            {
+                // Enclosed indoor room with opaque ceiling blocking 100% of Sun/Moon rays:
+                // static roof/walls still render into sun cascades to shadow the room, while
+                // wasted rigged avatar sun-shadow skinning is skipped completely.
+                continue;
+            }
+            if (sShadowRender && sCurSunShadowCascade >= 3 && i == LLViewerRegion::PARTITION_GRASS)
+            {
+                static LLCachedControl<bool> far_shadow_prune(gSavedSettings, "PrismFarCascadeShadowPrune", true);
+                if (far_shadow_prune)
+                {
+                    continue;
+                }
+            }
             LLSpatialPartition* part = region->getSpatialPartition(i);
             if (part && part->mOctree && (!part->mOctree->isEmpty() || part->mOctree->getChildCount() > 0))
             {
@@ -2653,9 +2680,13 @@ void LLPipeline::updateCull(LLCamera& camera, LLCullResult& result, bool hud_att
         gSky.mVOWLSkyp->mDrawable->setVisible(camera);
         sCull->pushDrawable(gSky.mVOWLSkyp->mDrawable);
     }
+
+    if (is_main_world_cull)
+    {
+        LLVOAvatar::sNumVisibleAvatars = sWorldVisibleAvatarsThisFrame;
+    }
 }
 
-static S32 sCurSunShadowCascade = -1;
 static U64 sStaticShadowSceneSerial = 1;
 static bool sCurShadowSubTexelEnabled = false;
 static F32 sCurShadowOrthoMinRadius = 0.f;
@@ -2710,6 +2741,57 @@ static inline bool shouldCullShadowGroup(const LLSpatialGroup* group)
     return isSubTexelShadowSphere(group->getBounds()[0], group->mRadius);
 }
 
+namespace
+{
+struct WorldCamDistMotionState
+{
+    LLVector3 lastOrigin{ 0.f, 0.f, 0.f };
+    LLVector3 lastAt{ 0.f, 0.f, 0.f };
+    U32 lastFrame = 0xFFFFFFFFu;
+    bool origMoved = true;
+    bool origJumped = true;
+    bool atMoved = true;
+
+    void refresh()
+    {
+        if (lastFrame == gFrameCount)
+        {
+            return;
+        }
+        const LLViewerCamera* world_cam = LLViewerCamera::getInstance();
+        const LLVector3& cur_orig = world_cam->getOrigin();
+        const LLVector3& cur_at = world_cam->getAtAxis();
+        const F32 orig_dist_sq = dist_vec_squared(cur_orig, lastOrigin);
+        origJumped = (orig_dist_sq > 16.f);
+        origMoved = (orig_dist_sq > 0.0025f);
+        atMoved = (dist_vec_squared(cur_at, lastAt) > 0.0004f);
+        sWorldCamOrigJumped = origJumped;
+        LLPipeline::sWorldCamDistActive = (origMoved || origJumped || atMoved);
+        lastOrigin = cur_orig;
+        lastAt = cur_at;
+        lastFrame = gFrameCount;
+    }
+
+    bool needsFullDistanceUpdate(const LLSpatialGroup* group) const
+    {
+        const U32 grp_hash = static_cast<U32>(reinterpret_cast<uintptr_t>(group) >> 6);
+        return origJumped
+            || group->mRadius <= 0.f
+            || group->mLastUpdateDistance < 0.f
+            || group->hasState(LLSpatialGroup::OBJECT_DIRTY)
+            || (origMoved
+                ? (((gFrameCount + grp_hash) & 3u) == 0u)
+                : (((gFrameCount + grp_hash) & 31u) == 0u));
+    }
+};
+
+WorldCamDistMotionState& getWorldCamDistMotionState()
+{
+    static WorldCamDistMotionState sState;
+    return sState;
+}
+} // namespace
+
 void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
 {
     if (group->isEmpty())
@@ -2731,39 +2813,13 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
 
     if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot)
     {
-        static LLVector3 sLastDistCamOrigin(0.f, 0.f, 0.f);
-        static LLVector3 sLastDistCamAt(0.f, 0.f, 0.f);
-        static U32 sLastDistCamFrame = 0xFFFFFFFF;
-        static bool sCamOrigMoved = true;
-        static bool sCamOrigJumped = true;
-        static bool sCamAtMoved = true;
-        if (sLastDistCamFrame != gFrameCount)
-        {
-            const LLViewerCamera* world_cam = LLViewerCamera::getInstance();
-            const LLVector3& cur_orig = world_cam->getOrigin();
-            const LLVector3& cur_at = world_cam->getAtAxis();
-            const F32 orig_dist_sq = dist_vec_squared(cur_orig, sLastDistCamOrigin);
-            sCamOrigJumped = (orig_dist_sq > 16.f);
-            sCamOrigMoved = (orig_dist_sq > 0.0025f);
-            sCamAtMoved = (dist_vec_squared(cur_at, sLastDistCamAt) > 0.0004f);
-            sWorldCamOrigJumped = sCamOrigJumped;
-            sWorldCamDistActive = (sCamOrigMoved || sCamOrigJumped || sCamAtMoved);
-            sLastDistCamOrigin = cur_orig;
-            sLastDistCamAt = cur_at;
-            sLastDistCamFrame = gFrameCount;
-        }
-        const bool full_update = sCamOrigJumped
-            || group->mRadius <= 0.f
-            || group->mLastUpdateDistance < 0.f
-            || group->hasState(LLSpatialGroup::OBJECT_DIRTY)
-            || (sCamOrigMoved
-                ? (((gFrameCount + (reinterpret_cast<uintptr_t>(group) >> 6)) & 3u) == 0u)
-                : ((gFrameCount & 31u) == 0u));
-        if (full_update)
+        auto& cam_state = getWorldCamDistMotionState();
+        cam_state.refresh();
+        if (cam_state.needsFullDistanceUpdate(group))
         {
             group->updateDistance(camera);
         }
-        else if (sCamAtMoved || sCamOrigMoved)
+        else if (cam_state.atMoved || cam_state.origMoved)
         {
             group->updateAlphaDepth(camera);
         }
@@ -2781,11 +2837,77 @@ void LLPipeline::markNotCulled(LLSpatialGroup* group, LLCamera& camera)
     }
 
     if (sUseOcclusion > 1 &&
+        part->isOcclusionEnabled() &&
         !group->isOcclusionState(LLSpatialGroup::ACTIVE_OCCLUSION) &&
         group->needsUpdate())
     {
         // include this group in occlusion groups, not because it is an occluder, but because we want to run
         // an occlusion query to find out if it's an occluder
+        markOccluder(group);
+    }
+    mNumVisibleNodes++;
+}
+
+void LLPipeline::markNotCulledBridgeGroup(
+    LLSpatialGroup* group,
+    LLSpatialBridge* bridge,
+    LLCamera& world_camera,
+    LLCamera& cached_trans_cam,
+    bool& has_trans_cam)
+{
+    if (group->isEmpty())
+    {
+        return;
+    }
+
+    LLSpatialPartition* part = group->getSpatialPartition();
+#if defined(_MSC_VER)
+    _mm_prefetch(reinterpret_cast<const char*>(part), _MM_HINT_T0);
+#endif
+
+    group->setVisible();
+
+    auto& cam_state = getWorldCamDistMotionState();
+    cam_state.refresh();
+    const bool full_update = cam_state.needsFullDistanceUpdate(group);
+    const bool need_alpha_depth = !full_update
+        && (cam_state.atMoved || cam_state.origMoved)
+        && !bridge->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD)
+        && !group->mDrawMap.empty()
+        && (group->mDrawMap.find(LLRenderPass::PASS_ALPHA) != group->mDrawMap.end());
+    if (full_update || need_alpha_depth)
+    {
+        if (!has_trans_cam)
+        {
+            cached_trans_cam = bridge->transformCamera(world_camera);
+            has_trans_cam = true;
+        }
+        if (full_update)
+        {
+            group->updateDistance(cached_trans_cam);
+        }
+        else
+        {
+            group->updateAlphaDepth(cached_trans_cam);
+        }
+    }
+
+    assertInitialized();
+
+    if (!part->mRenderByGroup)
+    {
+        sCull->pushDrawableGroup(group);
+    }
+    else
+    {
+        sCull->pushVisibleGroup(group);
+    }
+
+    if (sUseOcclusion > 1 &&
+        part->isOcclusionEnabled() &&
+        !group->isOcclusionState(LLSpatialGroup::ACTIVE_OCCLUSION) &&
+        group->needsUpdate())
+    {
         markOccluder(group);
     }
     mNumVisibleNodes++;
@@ -2850,20 +2972,25 @@ void LLPipeline::doOcclusion(LLCamera& camera)
         && !LLPipeline::sShadowRender && !gCubeSnapshot && ((gFrameCount & 3) == 1);
     const bool do_group_occ = LLPipeline::sUseOcclusion > 1
         && (sCull->hasOcclusionGroups() || LLVOCachePartition::sNeedsOcclusionCheck);
+    static LLCachedControl<bool> avatar_occlusion(gSavedSettings, "PrismAvatarOcclusionCull", true);
+    const bool do_avatar_occ = avatar_occlusion && sUseOcclusion > 1
+        && !LLPipeline::sShadowRender && !LLPipeline::sReflectionRender && !gCubeSnapshot
+        && !LLPipeline::sImpostorRender && !LLGLSLShader::sProfileEnabled
+        && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD;
 
-    if (!do_probe_occ && !do_group_occ)
+    if (!do_probe_occ && !do_group_occ && !do_avatar_occ)
     {
         return;
     }
 
-    if (do_group_occ)
+    if (do_group_occ || do_avatar_occ)
     {
         LLVertexBuffer::unbind();
     }
 
     gGL.setColorMask(false, false);
-    LLGLDisable blend(do_group_occ ? GL_BLEND : 0);
-    if (do_group_occ)
+    LLGLDisable blend((do_group_occ || do_avatar_occ) ? GL_BLEND : 0);
+    if (do_group_occ || do_avatar_occ)
     {
         gGL.getTexUnit(0)->unbind(LLTexUnit::TT_TEXTURE);
     }
@@ -2878,6 +3005,8 @@ void LLPipeline::doOcclusion(LLCamera& camera)
     }
     mCubeVB->setBuffer();
 
+    LLOcclusionCullingGroup::ScopedQueryBufferBatch qbo_batch;
+
     if (do_probe_occ)
     {
         mReflectionMapManager.doOcclusion();
@@ -2886,8 +3015,6 @@ void LLPipeline::doOcclusion(LLCamera& camera)
 
     if (do_group_occ)
     {
-        LLOcclusionCullingGroup::ScopedQueryBufferBatch qbo_batch;
-
         for (LLCullResult::sg_iterator iter = sCull->beginOcclusionGroups(); iter != sCull->endOcclusionGroups(); ++iter)
         {
             LLSpatialGroup* group = *iter;
@@ -2909,10 +3036,90 @@ void LLPipeline::doOcclusion(LLCamera& camera)
             }
         }
     }
-    else
+
+    if (do_avatar_occ)
     {
-        gOcclusionCubeProgram.unbind();
+        static U32 sLastAvOccCamFrame = 0;
+        static LLVector3 sLastAvOccCamOrigin;
+        static LLVector3 sLastAvOccCamAt;
+        static bool sAvOccCamMoved = true;
+        if (sLastAvOccCamFrame != gFrameCount)
+        {
+            const LLVector3 cur_orig = camera.getOrigin();
+            const LLVector3 cur_at = camera.getAtAxis();
+            sAvOccCamMoved = (sLastAvOccCamFrame == 0)
+                || (dist_vec_squared(cur_orig, sLastAvOccCamOrigin) > 0.0025f)
+                || (dist_vec_squared(cur_at, sLastAvOccCamAt) > 0.0001f);
+            sLastAvOccCamOrigin = cur_orig;
+            sLastAvOccCamAt = cur_at;
+            sLastAvOccCamFrame = gFrameCount;
+        }
+
+        const U32 qmode = gGLManager.mGLVersion >= 3.3f ? GL_ANY_SAMPLES_PASSED : GL_SAMPLES_PASSED;
+        LLGLSLShader* occ_shader = LLGLSLShader::sCurBoundShaderPtr;
+        for (LLCharacter* ch : LLCharacter::sInstances)
+        {
+            LLVOAvatar* av = static_cast<LLVOAvatar*>(ch);
+            if (!av || av->isDead() || av->isSelf() || av->isControlAvatar()
+                || av->mAvatarWorldFrustumFrame != gFrameCount || av->mDrawable.isNull())
+            {
+                continue;
+            }
+            if (av->mAvatarOcclusionPending)
+            {
+                continue;
+            }
+            if (av->mAvatarOcclusionIssuedFrame != 0)
+            {
+                const U32 elapsed_frames = gFrameCount - av->mAvatarOcclusionIssuedFrame;
+                if (av->mAvatarOccluded)
+                {
+                    if (!sAvOccCamMoved && elapsed_frames < 2u)
+                    {
+                        continue;
+                    }
+                }
+                else if (elapsed_frames < 4u)
+                {
+                    continue;
+                }
+            }
+
+            if (av->mAvatarOcclusionQuery != 0)
+            {
+                LLOcclusionCullingGroup::releaseOcclusionQueryObjectName(av->mAvatarOcclusionQuery);
+            }
+            av->mAvatarOcclusionQuery = LLOcclusionCullingGroup::getNewOcclusionQueryObjectName();
+            if (av->mAvatarOcclusionQuery == 0)
+            {
+                continue;
+            }
+
+            const LLVector4a* av_exts = av->mDrawable->getSpatialExtents();
+            LLVector4a center, size;
+            center.setAdd(av_exts[0], av_exts[1]);
+            center.mul(0.5f);
+            size.setSub(av_exts[1], av_exts[0]);
+            size.mul(0.5f);
+
+            glBeginQuery(qmode, av->mAvatarOcclusionQuery);
+            occ_shader->uniform3fv(LLShaderMgr::BOX_CENTER, 1, center.getF32ptr());
+            occ_shader->uniform3f(LLShaderMgr::BOX_SIZE,
+                size[0] + 0.45f,
+                size[1] + 0.45f,
+                size[2] + 0.45f);
+            mCubeVB->drawRange(LLRender::TRIANGLE_FAN, 0, 7, 8, get_box_fan_indices(&camera, center));
+            glEndQuery(qmode);
+            extern void prism_qbo_enqueue_external_query(U32 qid);
+            prism_qbo_enqueue_external_query(av->mAvatarOcclusionQuery);
+
+            av->mAvatarOcclusionPending = true;
+            av->mAvatarOcclusionPendingFrames = 0;
+            av->mAvatarOcclusionIssuedFrame = gFrameCount;
+        }
     }
+
+    gOcclusionCubeProgram.unbind();
 
     gGL.setColorMask(true, true);
 }
@@ -3037,17 +3244,35 @@ void LLPipeline::rebuildPriorityGroups()
     }
 
     mGroupQ1Locked = true;
-    // Iterate through all drawables on the priority build queue,
-    for (LLSpatialGroup::sg_vector_t::iterator iter = mGroupQ1.begin();
-         iter != mGroupQ1.end(); ++iter)
+    mGroupSaveQ1.clear();
+    const bool time_budget_active = !gTeleportDisplay && (LLStartUp::getStartupState() >= STATE_STARTED) && !sReflectionRender && !gCubeSnapshot;
+    constexpr F32 kMaxPriorityRebuildSec = 0.0012f; // 1.2 ms steady-state frame cap for non-HUD VBO rebuilds
+    U32 rebuilt_non_hud = 0;
+    size_t write_idx = 0;
+    for (size_t idx = 0, n = mGroupQ1.size(); idx < n; ++idx)
     {
-        LLSpatialGroup* group = *iter;
+        LLSpatialGroup* group = mGroupQ1[idx];
+        if (!group || group->isDead())
+        {
+            continue;
+        }
+        const bool is_hud = group->isHUDGroup();
+        if (time_budget_active && !is_hud && rebuilt_non_hud >= 2 && update_timer.getElapsedTimeF32() > kMaxPriorityRebuildSec)
+        {
+            // Keep IN_BUILD_Q1 set and spill remaining non-HUD groups smoothly to the next frame
+            mGroupQ1[write_idx++] = group;
+            continue;
+        }
         group->rebuildGeom();
         group->clearState(LLSpatialGroup::IN_BUILD_Q1);
+        mGroupSaveQ1.push_back(group);
+        if (!is_hud)
+        {
+            ++rebuilt_non_hud;
+        }
     }
 
-    mGroupSaveQ1 = mGroupQ1;
-    mGroupQ1.clear();
+    mGroupQ1.resize(write_idx);
     mGroupQ1Locked = false;
 
 }
@@ -3128,14 +3353,15 @@ inline void traverseBridgeOctree(const LLSpatialBridge* bridge, LLSpatialGroup* 
 }
 }
 
+static U32 sStateSortPassEpoch = 1u;
+
 void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
 {
-    const U32 cam_id = static_cast<U32>(LLViewerCamera::sCurCameraID);
-    if (!av || cam_id >= 16u || av->mFlatAttachmentCullFrame[cam_id] == gFrameCount)
+    if (!av || av->mFlatAttachmentCullFrame[0] == sStateSortPassEpoch)
     {
         return;
     }
-    av->mFlatAttachmentCullFrame[cam_id] = gFrameCount;
+    av->mFlatAttachmentCullFrame[0] = sStateSortPassEpoch;
 
     if (sShadowRender && (gCubeSnapshot || sCurSunShadowCascade >= 2))
     {
@@ -3169,12 +3395,6 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
         return;
     }
 
-    av->refreshFlatAttachmentBridges();
-    if (av->mFlatAttachmentBridges.empty())
-    {
-        return;
-    }
-
     // Hoist avatar-level frustum + pixel-area test once per avatar per camera.
     // Rigged attachments share the avatar's own spatial extents, so when the avatar
     // is wholly inside the frustum (AABBInFrustum == 2) we skip per-bridge frustum tests.
@@ -3190,12 +3410,123 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
         : (sImpostorRender ? 2
             : (AABBSphereIntersect(av_exts[0], av_exts[1], camera.getOrigin(), camera.mFrustumCornerDist)
                 ? camera.AABBInFrustumNoFarClip(av_center, av_size) : 0));
-    const bool av_wholly_inside = (av_frustum == 2);
     const bool av_large_enough = (!sImpostorRender && !sShadowRender)
         ? (calcPixelArea(av_center, av_size, camera) >= 16.f)
         : true;
 
-    const bool world_cam = (!sShadowRender && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot);
+    const bool world_cam = (!sShadowRender && !sReflectionRender && !sImpostorRender
+        && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD && !gCubeSnapshot);
+
+    if (sShadowRender && !sImpostorRender && !av->isSelf())
+    {
+        static LLCachedControl<bool> far_shadow_prune(gSavedSettings, "PrismFarCascadeShadowPrune", true);
+        if (far_shadow_prune)
+        {
+            const LLVector3 av_pos(av_center.getF32ptr());
+            const F32 viewer_cam_dist_sq = dist_vec_squared(av_pos, LLViewerCamera::getInstance()->getOrigin());
+            if (sCurSunShadowCascade == 1 && viewer_cam_dist_sq > 1296.f)
+            {
+                // Cascade 1 view split covers 6-24m; skip avatars > 36m away pulled in only by
+                // backward orthographic light-ray extension across the far side of crowded clubs.
+                return;
+            }
+            if (sCurSunShadowCascade < 0)
+            {
+                // Projector spotlight shadow pass: skip crowd avatars already occluded from the main camera
+                // and tighten crowd shadow-caster bounds when 25+ / 45+ avatars pack a dancefloor.
+                if (av->mAvatarOccluded)
+                {
+                    return;
+                }
+                const S32 eff_crowd = llmax(LLVOAvatar::sNumVisibleAvatars, static_cast<S32>(LLCharacter::sInstances.size()) / 2);
+                const F32 max_cam_sq  = (eff_crowd >= 35) ? 144.f   : ((eff_crowd > 20) ? 256.f : 784.f);  // 12m / 16m / 28m
+                const F32 max_spot_sq = (eff_crowd >= 35) ? 81.f    : ((eff_crowd > 20) ? 144.f : 324.f);  // 9m / 12m / 18m
+                const F32 spot_dist_sq = dist_vec_squared(av_pos, sCurShadowCamOrigin);
+                if (viewer_cam_dist_sq > max_cam_sq || spot_dist_sq > max_spot_sq)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    if (world_cam && !av->isSelf() && !av->isControlAvatar())
+    {
+        static LLCachedControl<bool> avatar_occlusion(gSavedSettings, "PrismAvatarOcclusionCull", true);
+        if (avatar_occlusion && sUseOcclusion > 1 && !LLGLSLShader::sProfileEnabled)
+        {
+            if (av->mAvatarOcclusionQuery != 0 && av->mAvatarOcclusionPending && (gFrameCount - av->mAvatarOcclusionIssuedFrame) >= 2u)
+            {
+                extern U32 prism_qbo_poll_external_query(U32 qid);
+                const GLuint qres = prism_qbo_poll_external_query(av->mAvatarOcclusionQuery);
+                if (qres != 0xFFFFFFFFu)
+                {
+                    av->mAvatarOcclusionPending = false;
+                    av->mAvatarOcclusionPendingFrames = 0;
+                    av->mAvatarOccluded = (qres == 0u);
+                }
+                else if (++av->mAvatarOcclusionPendingFrames > 8u)
+                {
+                    av->mAvatarOcclusionPending = false;
+                    av->mAvatarOcclusionPendingFrames = 0;
+                    av->mAvatarOccluded = false;
+                }
+            }
+
+            if (av_frustum > 0 && av_large_enough)
+            {
+                if (av->mAvatarWorldFrustumFrame == 0 || (gFrameCount - av->mAvatarWorldFrustumFrame) > 4u)
+                {
+                    // Re-entering the view frustum after looking away: start visible until re-queried.
+                    av->mAvatarOccluded = false;
+                }
+                LLVector4a pad(0.45f);
+                LLVector4a pmin, pmax;
+                pmin.setSub(av_exts[0], pad);
+                pmax.setAdd(av_exts[1], pad);
+                if (AABBSphereIntersect(pmin, pmax, camera.getOrigin(), 3.5f))
+                {
+                    // Camera is within 3.5m of avatar's padded box: never occlude.
+                    av->mAvatarOccluded = false;
+                }
+                else
+                {
+                    av->mAvatarWorldFrustumFrame = gFrameCount;
+                    if (av->mAvatarOccluded)
+                    {
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                av->mAvatarOccluded = false;
+            }
+        }
+        else
+        {
+            av->mAvatarOccluded = false;
+        }
+    }
+
+    if (world_cam && av_frustum > 0 && av_large_enough && !av->mAvatarOccluded)
+    {
+        ++sWorldVisibleAvatarsThisFrame;
+    }
+
+    av->refreshFlatAttachmentBridges();
+    if (av->mFlatAttachmentBridges.empty())
+    {
+        return;
+    }
+
+    static LLCamera sScratchBridgeCam;
+    WorldCamDistMotionState& cam_state = getWorldCamDistMotionState();
+    if (world_cam)
+    {
+        cam_state.refresh();
+    }
+
     for (const auto& bridge_drawable : av->mFlatAttachmentBridges)
     {
         LLSpatialBridge* bridge = static_cast<LLSpatialBridge*>(bridge_drawable.get());
@@ -3209,6 +3540,10 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
         }
 
         const bool is_rigged_bridge = bridge->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD);
+        if (av_frustum == 0 && is_rigged_bridge)
+        {
+            continue;
+        }
 
         LLSpatialGroup* group = static_cast<LLSpatialGroup*>(bridge->mOctree->getListener(0));
         if (!group || group->isDead())
@@ -3220,7 +3555,7 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
             group->rebound();
         }
 
-        if (!(av_wholly_inside && is_rigged_bridge))
+        if (!is_rigged_bridge)
         {
             const LLVector4a* exts = bridge->getSpatialExtents();
             LLVector4a center;
@@ -3265,10 +3600,34 @@ void LLPipeline::cullAvatarAttachments(LLVOAvatar* av, LLCamera& camera)
         {
             traverseBridgeOctree(bridge, group, [this, &camera](LLSpatialGroup* ng) { markNotCulled(ng, camera); });
         }
+        else if (is_rigged_bridge && bridge->mOctree->getChildCount() == 0)
+        {
+            if (!group->isEmpty())
+            {
+                group->setVisible();
+                if (cam_state.needsFullDistanceUpdate(group))
+                {
+                    sScratchBridgeCam = bridge->transformCamera(camera);
+                    group->updateDistance(sScratchBridgeCam);
+                }
+                if (!bridge->mRenderByGroup)
+                {
+                    sCull->pushDrawableGroup(group);
+                }
+                else
+                {
+                    sCull->pushVisibleGroup(group);
+                }
+                ++mNumVisibleNodes;
+            }
+        }
         else
         {
-            LLCamera trans_camera = bridge->transformCamera(camera);
-            traverseBridgeOctree(bridge, group, [this, &trans_camera](LLSpatialGroup* ng) { markNotCulled(ng, trans_camera); });
+            bool has_trans_cam = false;
+            traverseBridgeOctree(bridge, group, [this, bridge, &camera, &has_trans_cam](LLSpatialGroup* ng)
+            {
+                markNotCulledBridgeGroup(ng, bridge, camera, sScratchBridgeCam, has_trans_cam);
+            });
         }
     }
 }
@@ -3315,9 +3674,12 @@ void LLPipeline::markVisible(LLDrawable *drawablep, LLCamera& camera)
                     LLVOAvatar* av = vobj->asAvatar();
                     if (av)
                     {
-                        const U32 cam_id = static_cast<U32>(LLViewerCamera::sCurCameraID);
-                        if (sUseFlatAttachmentCull && !gCubeSnapshot && !root_vobj->isHUDAttachment() && cam_id < 16u && av->mFlatAttachmentCullFrame[cam_id] == gFrameCount)
+                        if (sUseFlatAttachmentCull && !gCubeSnapshot && !root_vobj->isHUDAttachment())
                         {
+                            if (av->mFlatAttachmentCullFrame[0] != sStateSortPassEpoch)
+                            {
+                                cullAvatarAttachments(av, camera);
+                            }
                             return;
                         }
                         if ((!sImpostorRender && av->isImpostorCached())
@@ -3532,20 +3894,13 @@ void LLPipeline::markRebuild(LLDrawable *drawablep, LLDrawable::EDrawableFlags f
         }
 
         // <FS:Ansariel> FIRE-16485: Crash when calling texture refresh on an object that has a blacklisted copy
-        //if (flag & (LLDrawable::REBUILD_VOLUME | LLDrawable::REBUILD_POSITION))
+        // Only bump sStaticShadowSceneSerial on actual volume/position changes — never on REBUILD_TCOORD / REBUILD_COLOR
+        // (animated textures & scripted neon sign colors), which are included in the composite REBUILD_GEOMETRY mask.
         if ((flag & (LLDrawable::REBUILD_VOLUME | LLDrawable::REBUILD_POSITION)) && drawablep->getVObj().notNull())
         // </FS:Ansariel>
         {
             LLViewerObject* vobj = drawablep->getVObj();
             vobj->setChanged(LLXform::SILHOUETTE);
-            if (!vobj->isAvatar() && !vobj->isAttachment() && drawablep->getRadius() >= 1.5f)
-            {
-                ++sStaticShadowSceneSerial;
-            }
-        }
-        else if ((flag & LLDrawable::REBUILD_GEOMETRY) && drawablep->getVObj().notNull())
-        {
-            LLViewerObject* vobj = drawablep->getVObj();
             if (!vobj->isAvatar() && !vobj->isAttachment() && drawablep->getRadius() >= 1.5f)
             {
                 ++sStaticShadowSceneSerial;
@@ -3559,6 +3914,12 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
     LL_PROFILE_GPU_ZONE("stateSort");
+
+    ++sStateSortPassEpoch;
+    if (sStateSortPassEpoch == 0u)
+    {
+        sStateSortPassEpoch = 1u;
+    }
 
     if (hasAnyRenderType(LLPipeline::RENDER_TYPE_AVATAR,
                       LLPipeline::RENDER_TYPE_CONTROL_AV,
@@ -3575,6 +3936,10 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
 
     //LLVertexBuffer::unbind();
 
+    const bool track_ss_phases = !gSnapshot && !sShadowRender && !sReflectionRender && !sImpostorRender && !gCubeSnapshot
+        && (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD);
+    auto ss_tp = std::chrono::steady_clock::now();
+
     grabReferences(result);
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("checkOcclusionAndRebuildMesh");
@@ -3585,7 +3950,7 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
         {
             continue;
         }
-        if (sUseOcclusion > 0)
+        if (sUseOcclusion > 0 && group->getSpatialPartition()->isOcclusionEnabled())
         {
             group->checkOcclusion();
         }
@@ -3636,7 +4001,7 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
 
             if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD &&
                 last_group != group && last_group->changeLOD() &&
-                (fov_changed || sWorldCamOrigJumped || !sWorldCamDistActive))
+                (fov_changed || sWorldCamOrigJumped || !sWorldCamDistActive || ((gFrameCount & 3u) == 3u)))
             {
                 last_group->mLastUpdateDistance = last_group->mDistance;
             }
@@ -3646,10 +4011,16 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
 
         if (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD &&
             last_group && last_group->changeLOD() &&
-            (fov_changed || sWorldCamOrigJumped || !sWorldCamDistActive))
+            (fov_changed || sWorldCamOrigJumped || !sWorldCamDistActive || ((gFrameCount & 3u) == 3u)))
         {
             last_group->mLastUpdateDistance = last_group->mDistance;
         }
+    }
+    if (track_ss_phases)
+    {
+        const auto now_tp = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.ss_occ_bridges_ms += std::chrono::duration<F64, std::milli>(now_tp - ss_tp).count();
+        ss_tp = now_tp;
     }
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("StateSort: visible groups");
@@ -3660,7 +4031,7 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
         {
             continue;
         }
-        if (sUseOcclusion > 0)
+        if (sUseOcclusion > 0 && group->getSpatialPartition()->isOcclusionEnabled())
         {
             group->checkOcclusion();
         }
@@ -3696,6 +4067,12 @@ void LLPipeline::stateSort(LLCamera& camera, LLCullResult &result)
         }
     }
 
+    if (track_ss_phases)
+    {
+        const auto now_tp = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.ss_vis_groups_drawables_ms += std::chrono::duration<F64, std::milli>(now_tp - ss_tp).count();
+    }
+
     postSort(camera);
 }
 
@@ -3724,16 +4101,23 @@ void LLPipeline::stateSort(LLSpatialBridge* bridge, LLCamera& camera, bool fov_c
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_PIPELINE;
     LLSpatialGroup* sg = bridge->getSpatialGroup();
-    if (sg->changeLOD() || fov_changed)
+    const U32 bridge_hash = static_cast<U32>(reinterpret_cast<uintptr_t>(bridge) >> 6);
+    // Periodically re-evaluate rigged attachment LODs even under a stationary camera (~2.5 Hz per bridge)
+    // so meshes that initialized at LOD 3 before their .llm header arrived or before crowd density grew
+    // step down cleanly without requiring camera movement.
+    const bool periodic_rigged_lod_check = bridge->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD)
+        && (((gFrameCount + bridge_hash) & 63u) == 0u);
+    if (sg->changeLOD() || fov_changed || periodic_rigged_lod_check)
     {
         if (!fov_changed
+            && !periodic_rigged_lod_check
             && !sWorldCamOrigJumped
             && sWorldCamDistActive
             && bridge->mDistanceWRTCamera > 0.f
             && sg->mLastUpdateDistance >= 0.f
             && !sg->hasState(LLSpatialGroup::OBJECT_DIRTY | LLSpatialGroup::GEOM_DIRTY))
         {
-            const U32 slot = gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(bridge) >> 6);
+            const U32 slot = gFrameCount + bridge_hash;
             if ((slot & 3u) != 0u)
             {
                 return;
@@ -3796,6 +4180,14 @@ void LLPipeline::stateSort(LLDrawable* drawablep, LLCamera& camera)
 
         LLVOAvatar* avatarp = (LLVOAvatar*) drawablep->getVObj().get();
         if (!avatarp->isVisible())
+        {
+            return;
+        }
+        static LLCachedControl<bool> avatar_occlusion(gSavedSettings, "PrismAvatarOcclusionCull", true);
+        if (avatar_occlusion && !sShadowRender && !sReflectionRender && !sImpostorRender && !gCubeSnapshot
+            && LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD
+            && sUseOcclusion > 1 && !LLGLSLShader::sProfileEnabled
+            && !avatarp->isSelf() && !avatarp->isControlAvatar() && avatarp->mAvatarOccluded)
         {
             return;
         }
@@ -4038,16 +4430,46 @@ struct PostSortShard
 struct PassSortJob
 {
     LLCullResult::drawinfo_iterator b, e;
-    U8 mode; // 0=tex, 1=gltf, 2=mat, 3=rigged_tex, 4=rigged_gltf, 5=rigged_mat
+    LLCullResult::sg_iterator sg_b, sg_e;
+    U8 mode; // 0=tex, 1=gltf, 2=mat, 3=rigged_tex, 4=rigged_gltf, 5=rigged_mat, 6=alpha_groups, 7=rigged_alpha_groups
 };
 
 template <bool Rigged, U8 Kind>
 void sortRenderPass(LLCullResult::drawinfo_iterator b, LLCullResult::drawinfo_iterator e)
 {
     if (e - b <= 1) return;
-    std::sort(b, e, [](const LLDrawInfo* a, const LLDrawInfo* c)
+    const bool gltf_mega_order = (Kind == 1)
+        && gGLManager.mHasRiggedSSBO
+        && glMultiDrawElementsIndirect != nullptr
+        && (Rigged ? LLVertexBuffer::isMegaArenaActive() : LLVertexBuffer::isStaticMegaArenaActive());
+    std::sort(b, e, [gltf_mega_order](const LLDrawInfo* a, const LLDrawInfo* c)
     {
         if (!a || !c) return a != nullptr;
+        if constexpr (Kind == 1)
+        {
+            if (gltf_mega_order)
+            {
+                const U8 da = (a->mGLTFMaterial.notNull() && a->mGLTFMaterial->mDoubleSided) ? 1u : 0u;
+                const U8 dc = (c->mGLTFMaterial.notNull() && c->mGLTFMaterial->mDoubleSided) ? 1u : 0u;
+                if (da != dc) return da < dc;
+                if (a->mGLTFMaterial.get() != c->mGLTFMaterial.get()) return std::less<const LLFetchedGLTFMaterial*>{}(a->mGLTFMaterial.get(), c->mGLTFMaterial.get());
+                if (a->mTexture.get() != c->mTexture.get()) return std::less<const LLViewerTexture*>{}(a->mTexture.get(), c->mTexture.get());
+                if constexpr (!Rigged)
+                {
+                    if (a->mModelMatrix != c->mModelMatrix) return std::less<const LLMatrix4*>{}(a->mModelMatrix, c->mModelMatrix);
+                }
+                const LLVertexBuffer* vba = a->mVertexBuffer.get();
+                const LLVertexBuffer* vbc = c->mVertexBuffer.get();
+                const bool ma = vba && (Rigged ? vba->isRiggedMegaArena() : vba->isStaticMegaArena());
+                const bool mc = vbc && (Rigged ? vbc->isRiggedMegaArena() : vbc->isStaticMegaArena());
+                if (ma != mc) return ma > mc;
+                if (ma)
+                {
+                    if (vba->getMegaBaseVertex() != vbc->getMegaBaseVertex()) return vba->getMegaBaseVertex() < vbc->getMegaBaseVertex();
+                    return (vba->getMegaFirstIndex() + a->mOffset) < (vbc->getMegaFirstIndex() + c->mOffset);
+                }
+            }
+        }
         if constexpr (Rigged)
         {
             if (a->mAvatar != c->mAvatar) return a->mAvatar < c->mAvatar;
@@ -4081,7 +4503,9 @@ inline void runPassSortJob(const PassSortJob& job)
     case 2: sortRenderPass<false, 2>(job.b, job.e); break;
     case 3: sortRenderPass<true,  0>(job.b, job.e); break;
     case 4: sortRenderPass<true,  1>(job.b, job.e); break;
-    default: sortRenderPass<true, 2>(job.b, job.e); break;
+    case 5: sortRenderPass<true,  2>(job.b, job.e); break;
+    case 6: std::sort(job.sg_b, job.sg_e, LLSpatialGroup::CompareDepthGreater()); break;
+    default: std::sort(job.sg_b, job.sg_e, LLSpatialGroup::CompareRenderOrder()); break;
     }
 }
 
@@ -4342,10 +4766,27 @@ void sortOpaqueRenderPasses(LLCullResult* cull)
         { LLRenderPass::PASS_POST_BUMP,                        0 },
         { LLRenderPass::PASS_POST_BUMP_RIGGED,                 3 }
     };
-    constexpr size_t MAX_JOBS = sizeof(kPassSpecs) / sizeof(kPassSpecs[0]);
+    constexpr size_t MAX_JOBS = sizeof(kPassSpecs) / sizeof(kPassSpecs[0]) + 2;
     PassSortJob jobs[MAX_JOBS];
     size_t num_jobs = 0;
     ptrdiff_t total_items = 0;
+
+    {
+        auto ab = cull->beginAlphaGroups();
+        auto ae = cull->endAlphaGroups();
+        if (ae - ab > 1)
+        {
+            jobs[num_jobs++] = { nullptr, nullptr, ab, ae, 6 };
+            total_items += (ae - ab);
+        }
+        auto rab = cull->beginRiggedAlphaGroups();
+        auto rae = cull->endRiggedAlphaGroups();
+        if (rae - rab > 1)
+        {
+            jobs[num_jobs++] = { nullptr, nullptr, rab, rae, 7 };
+            total_items += (rae - rab);
+        }
+    }
 
     for (const auto& spec : kPassSpecs)
     {
@@ -4354,7 +4795,7 @@ void sortOpaqueRenderPasses(LLCullResult* cull)
         const ptrdiff_t n = e - b;
         if (n > 1)
         {
-            jobs[num_jobs++] = { b, e, spec.mode };
+            jobs[num_jobs++] = { b, e, nullptr, nullptr, spec.mode };
             total_items += n;
         }
     }
@@ -4376,18 +4817,31 @@ void sortOpaqueRenderPasses(LLCullResult* cull)
 
 void pushAlphaGroupWithBridgeUpdate(LLCullResult* cull, LLSpatialGroup* group, LLCamera& camera, bool update_bridge_dist, bool render_pool_alpha)
 {
+    if (!render_pool_alpha)
+    {
+        return;
+    }
     if (update_bridge_dist)
     {
         if (LLSpatialBridge* bridge = group->getSpatialPartition()->asBridge())
         {
-            LLCamera trans_camera = bridge->transformCamera(camera);
-            group->updateDistance(trans_camera);
+            const bool full_upd = sWorldCamOrigJumped || group->mLastUpdateDistance < 0.f || group->hasState(LLSpatialGroup::OBJECT_DIRTY);
+            if (full_upd || LLPipeline::sWorldCamDistActive
+                || (((gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(group) >> 6)) & 3u) == 0u))
+            {
+                LLCamera trans_camera = bridge->transformCamera(camera);
+                if (full_upd)
+                {
+                    group->updateDistance(trans_camera);
+                }
+                else
+                {
+                    group->updateAlphaDepth(trans_camera);
+                }
+            }
         }
     }
-    if (render_pool_alpha)
-    {
-        cull->pushAlphaGroup(group);
-    }
+    cull->pushAlphaGroup(group);
 }
 
 void renderPostSortBeacons(LLPipeline& pipe,
@@ -4528,8 +4982,16 @@ void LLPipeline::postSort(LLCamera &camera)
 
     LL_PUSH_CALLSTACKS();
 
+    const bool track_ps_phases = !gSnapshot && !sShadowRender && !sReflectionRender && !sImpostorRender && !gCubeSnapshot
+        && (LLViewerCamera::sCurCameraID == LLViewerCamera::CAMERA_WORLD);
+    auto ps_tp = std::chrono::steady_clock::now();
+
     if (!gCubeSnapshot)
     {
+        LLTimer post_rebuild_timer;
+        const bool time_budget_active = !gTeleportDisplay && (LLStartUp::getStartupState() >= STATE_STARTED) && !sReflectionRender && !sShadowRender;
+        constexpr F32 kMaxPostSortRebuildSec = 0.0010f;
+        U32 rebuilt_existing = 0;
         for (LLCullResult::sg_iterator i = sCull->beginDrawableGroups(); i != sCull->endDrawableGroups(); ++i)
         {
             LLSpatialGroup* group = *i;
@@ -4539,13 +5001,26 @@ void LLPipeline::postSort(LLCamera &camera)
             {
                 if (!sShadowRender || group->mDrawMap.empty() || ((gFrameCount + static_cast<U32>(reinterpret_cast<uintptr_t>(group) >> 6)) & 7u) == 0u)
                 {
+                    if (time_budget_active && !group->mDrawMap.empty() && !group->hasState(LLSpatialGroup::NEW_DRAWINFO)
+                        && !group->isHUDGroup() && rebuilt_existing >= 2 && post_rebuild_timer.getElapsedTimeF32() > kMaxPostSortRebuildSec)
+                    {
+                        continue;
+                    }
                     group->rebuildGeom();
+                    ++rebuilt_existing;
                 }
             }
         }
         LL_PUSH_CALLSTACKS();
         sCull->assertDrawMapsEmpty();
         rebuildPriorityGroups();
+    }
+
+    if (track_ps_phases)
+    {
+        const auto now_tp = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.ps_rebuild_ms += std::chrono::duration<F64, std::milli>(now_tp - ps_tp).count();
+        ps_tp = now_tp;
     }
 
     LL_PUSH_CALLSTACKS();
@@ -4705,11 +5180,6 @@ void LLPipeline::postSort(LLCamera &camera)
             }
             addTrianglesDrawn(sCachedTriSum);
         }
-
-        if (!sShadowRender)
-        {
-            sortOpaqueRenderPasses(sCull);
-        }
     }
 
     {
@@ -4723,11 +5193,10 @@ void LLPipeline::postSort(LLCamera &camera)
     mMeshDirtyGroup.clear();
 
     {
-        LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("sort alpha groups");
+        LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("sort opaque and alpha passes");
         if (!sShadowRender)
         {
-            std::sort(sCull->beginAlphaGroups(), sCull->endAlphaGroups(), LLSpatialGroup::CompareDepthGreater());
-            std::sort(sCull->beginRiggedAlphaGroups(), sCull->endRiggedAlphaGroups(), LLSpatialGroup::CompareRenderOrder());
+            sortOpaqueRenderPasses(sCull);
         }
     }
 
@@ -4752,6 +5221,11 @@ void LLPipeline::postSort(LLCamera &camera)
     }
 
     LLVertexBuffer::flushBuffers();
+    if (track_ps_phases)
+    {
+        const auto now_tp = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.ps_map_and_sort_ms += std::chrono::duration<F64, std::milli>(now_tp - ps_tp).count();
+    }
     LL_PUSH_CALLSTACKS();
 }
 
@@ -5287,6 +5761,34 @@ void LLPipeline::renderGeomShadow(LLCamera& camera)
         pool_set_t::iterator iter2 = iter1;
         if (hasRenderType(poolp->getType()) && poolp->getNumShadowPasses() > 0)
         {
+            const bool is_av_or_tree_pool =
+                cur_type == LLDrawPool::POOL_TREE ||
+                cur_type == LLDrawPool::POOL_AVATAR ||
+                cur_type == LLDrawPool::POOL_CONTROL_AV;
+            bool skip_shadow_pool =
+                (sCurSunShadowCascade >= 2 && (cur_type == LLDrawPool::POOL_AVATAR || cur_type == LLDrawPool::POOL_CONTROL_AV)) ||
+                (sCurSunShadowCascade >= 3 && cur_type == LLDrawPool::POOL_TREE);
+            if (!skip_shadow_pool && is_av_or_tree_pool)
+            {
+                skip_shadow_pool = true;
+                for (pool_set_t::iterator check_it = iter1; check_it != mPools.end() && (*check_it)->getType() == cur_type; ++check_it)
+                {
+                    if (!static_cast<LLFacePool*>(*check_it)->mDrawFace.empty())
+                    {
+                        skip_shadow_pool = false;
+                        break;
+                    }
+                }
+            }
+            if (skip_shadow_pool)
+            {
+                for (iter2 = iter1; iter2 != mPools.end() && (*iter2)->getType() == cur_type; ++iter2)
+                {
+                }
+                iter1 = iter2;
+                continue;
+            }
+
             LL_PROFILE_GPU_ZONE(deferred_pool_label(cur_type));
             poolp->prerender() ;
 
@@ -10965,6 +11467,7 @@ namespace
     constexpr U32 kAlphaEnvShaderCacheCap = 32u;
     GLuint sAlphaEnvUniformPrograms[kAlphaEnvShaderCacheCap] = {};
     U32 sAlphaEnvUniformCount = 0u;
+    LLStaticHashedString sShadowMainReprojectUniform("shadow_main_reproject");
 }
 
 void LLPipeline::beginAlphaPassShaderCache()
@@ -10982,6 +11485,7 @@ void LLPipeline::bindDeferredShaderAlphaPass(LLGLSLShader& shader)
     }
 
     shader.bind();
+    shader.uniform1i(sShadowMainReprojectUniform, (gCubeSnapshot && mReusingMainSunShadow) ? 1 : 0);
     bindLightFunc(shader);
     bindShadowMaps(shader);
     bindReflectionProbes(shader, true);
@@ -10992,6 +11496,7 @@ void LLPipeline::bindDeferredShaderFast(LLGLSLShader& shader)
     if (shader.mCanBindFast)
     { // was previously fully bound, use fast path
         shader.bind();
+        shader.uniform1i(sShadowMainReprojectUniform, (gCubeSnapshot && mReusingMainSunShadow) ? 1 : 0);
         bindLightFunc(shader);
         bindShadowMaps(shader);
         bindReflectionProbes(shader);
@@ -11192,7 +11697,8 @@ void LLPipeline::bindDeferredShader(LLGLSLShader& shader, LLRenderTarget* light_
 
     shader.uniform3fv(LLShaderMgr::DEFERRED_SUN_DIR, 1, mTransformedSunDir.mV);
     shader.uniform3fv(LLShaderMgr::DEFERRED_MOON_DIR, 1, mTransformedMoonDir.mV);
-    shader.uniform2f(LLShaderMgr::DEFERRED_SHADOW_RES, (GLfloat)mRT->shadow[0].getWidth(), (GLfloat)mRT->shadow[0].getHeight());
+    LLRenderTarget* sun_shadow0 = getSunShadowTarget(0);
+    shader.uniform2f(LLShaderMgr::DEFERRED_SHADOW_RES, (GLfloat)sun_shadow0->getWidth(), (GLfloat)sun_shadow0->getHeight());
     shader.uniform2f(LLShaderMgr::DEFERRED_PROJ_SHADOW_RES, (GLfloat)mSpotShadow[0].getWidth(), (GLfloat)mSpotShadow[0].getHeight());
     shader.uniform1f(LLShaderMgr::DEFERRED_DEPTH_CUTOFF, RenderEdgeDepthCutoff);
     shader.uniform1f(LLShaderMgr::DEFERRED_NORM_CUTOFF, RenderEdgeNormCutoff);
@@ -11201,6 +11707,7 @@ void LLPipeline::bindDeferredShader(LLGLSLShader& shader, LLRenderTarget* light_
     shader.uniformMatrix4fv(LLShaderMgr::INVERSE_MODELVIEW_DELTA_MATRIX, 1, GL_FALSE, glm::value_ptr(gGLInverseDeltaModelView));
 
     shader.uniform1i(LLShaderMgr::CUBE_SNAPSHOT, gCubeSnapshot ? 1 : 0);
+    shader.uniform1i(sShadowMainReprojectUniform, (gCubeSnapshot && mReusingMainSunShadow) ? 1 : 0);
 
     if (shader.getUniformLocation(LLShaderMgr::DEFERRED_NORM_MATRIX) >= 0)
     {
@@ -12079,7 +12586,12 @@ void LLPipeline::setupSpotLight(LLGLSLShader& shader, LLDrawable* drawablep)
     {
         LLDrawable* potential = drawablep;
         //determine if this light is higher priority than one of the existing spot shadows
+        // (apply 5% hysteresis bonus to active shadow spotlights to prevent tie-thrashing swaps across frames)
         F32 m_pri = volume->getSpotLightPriority();
+        if (drawablep == mShadowSpotLight[0] || drawablep == mShadowSpotLight[1])
+        {
+            m_pri *= 1.05f;
+        }
 
         for (U32 i = 0; i < 2; i++)
         {
@@ -12088,6 +12600,10 @@ void LLPipeline::setupSpotLight(LLGLSLShader& shader, LLDrawable* drawablep)
             if (mTargetShadowSpotLight[i].notNull())
             {
                 pri = mTargetShadowSpotLight[i]->getVOVolume()->getSpotLightPriority();
+                if (mTargetShadowSpotLight[i] == mShadowSpotLight[0] || mTargetShadowSpotLight[i] == mShadowSpotLight[1])
+                {
+                    pri *= 1.05f;
+                }
             }
 
             if (m_pri > pri)
@@ -12383,6 +12899,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
     sCurShadowSubTexelEnabled = shadow_subtexel_cull && !gCubeSnapshot;
     sCurShadowOrthoMinRadius = 0.f;
     sCurShadowPerspMinScale = 0.f;
+    sCurShadowCamOrigin = shadow_cam.getOrigin();
     if (sCurShadowSubTexelEnabled)
     {
         const F32 shadow_res = static_cast<F32>(llmax(1u, LLRenderTarget::sCurResX));
@@ -12528,7 +13045,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
             }
 
             const U32 fb_mask_type = LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK + (rigged ? 1u : 0u);
-            if (beginRenderMap(fb_mask_type) != endRenderMap(fb_mask_type))
+            if (sCurSunShadowCascade < 3 && beginRenderMap(fb_mask_type) != endRenderMap(fb_mask_type))
             {
                 LL_PROFILE_ZONE_NAMED_CATEGORY_PIPELINE("shadow fullbright alpha masked");
                 LL_PROFILE_GPU_ZONE("shadow alpha masked");
@@ -12538,7 +13055,7 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
                 renderFullbrightMaskedObjects(LLRenderPass::PASS_FULLBRIGHT_ALPHA_MASK, true, true, rigged);
             }
 
-            const bool has_grass = (i == 0) && (beginRenderMap(LLRenderPass::PASS_GRASS) != endRenderMap(LLRenderPass::PASS_GRASS));
+            const bool has_grass = (i == 0) && (sCurSunShadowCascade < 3) && (beginRenderMap(LLRenderPass::PASS_GRASS) != endRenderMap(LLRenderPass::PASS_GRASS));
             const U32 mat_mask_type = LLRenderPass::PASS_NORMSPEC_MASK + (rigged ? 1u : 0u);
             const bool has_mat_mask = (beginRenderMap(mat_mask_type) != endRenderMap(mat_mask_type));
             if (has_grass || has_mat_mask)
@@ -12597,7 +13114,10 @@ void LLPipeline::renderShadow(const glm::mat4& view, const glm::mat4& proj, LLCa
         }
     }
 
-    gDeferredShadowCubeProgram.bind();
+    if (LLGLSLShader::sCurBoundShaderPtr)
+    {
+        LLGLSLShader::sCurBoundShaderPtr->unbind();
+    }
     gGLLastMatrix = nullptr;
     gGL.loadMatrix(gGLModelView);
 
@@ -12813,10 +13333,19 @@ void LLPipeline::renderHighlight(const LLViewerObject* obj, F32 fade)
 }
 
 
+void LLPipeline::clearCubeSnapshotShadowState()
+{
+    mReusingMainSunShadow = false;
+    if (mMainSunClipPlanes.mV[3] > 0.f)
+    {
+        mSunClipPlanes = mMainSunClipPlanes;
+    }
+}
+
 LLRenderTarget* LLPipeline::getSunShadowTarget(U32 i)
 {
     llassert(i < 4);
-    return &mRT->shadow[i];
+    return mReusingMainSunShadow ? &mMainRT.shadow[i] : &mRT->shadow[i];
 }
 
 LLRenderTarget* LLPipeline::getSpotShadowTarget(U32 i)
@@ -13058,6 +13587,10 @@ bool computeSunSplitDistances(
         pipeline.mSunClipPlanes.mV[1] = pipeline.mSunClipPlanes.mV[2];
         pipeline.mSunClipPlanes.mV[2] = pipeline.mSunClipPlanes.mV[3];
         pipeline.mSunClipPlanes.mV[3] *= 1.5f;
+    }
+    else
+    {
+        pipeline.mMainSunClipPlanes = pipeline.mSunClipPlanes;
     }
 
     return true;
@@ -13372,6 +13905,195 @@ LLCamera buildCascadeSplitCamera(LLCamera& camera, const LLVector3& eye, S32 cas
     return shadow_cam;
 }
 
+bool detectIndoorRoofBlockingSun(const LLCamera& camera, const LLVector3& light_dir)
+{
+    // light_dir points from sun/moon toward the scene; sky_dir points upward toward the sun/moon.
+    LLVector3 sky_dir = -light_dir;
+    if (sky_dir.normVec() < 1e-4f || sky_dir.mV[VZ] <= 0.02f || !LLWorld::instanceExists())
+    {
+        return false;
+    }
+
+    // Direct geometry-only octree ray intersection against PARTITION_VOLUME architecture:
+    // unlike UI mouse-picking LLOctreeIntersect, this tests overhead roofs outside the camera frustum
+    // (!drawable->isVisible()) and skybox shells marked CLICK_ACTION_IGNORE or !mbCanSelect.
+    auto rayHitsOpaqueVolume = [&](const LLVector3& p_start, const LLVector3& p_end, LLVector3* out_hit) -> bool
+    {
+        LLVector3 cur_end = p_end;
+        LLVector4a v_start, v_cur_end;
+        v_start.load3(p_start.mV);
+        v_cur_end.load3(cur_end.mV);
+        bool hit_any = false;
+
+        for (LLViewerRegion* region : LLWorld::getInstance()->getRegionList())
+        {
+            if (!region) continue;
+            LLSpatialPartition* part = region->getSpatialPartition(LLViewerRegion::PARTITION_VOLUME);
+            if (!part || !part->mOctree) continue;
+
+            const OctreeNode* stack[128];
+            int sp = 0;
+            stack[sp++] = part->mOctree;
+            while (sp > 0)
+            {
+                const OctreeNode* node = stack[--sp];
+                LLSpatialGroup* group = static_cast<LLSpatialGroup*>(node->getListener(0));
+                if (!group || group->isDead()) continue;
+
+                const LLVector4a* bounds = group->getBounds();
+                if (!LLLineSegmentBoxIntersect(v_start, v_cur_end, bounds[0], bounds[1]))
+                {
+                    continue;
+                }
+
+                for (auto ei = node->getDataBegin(), eend = node->getDataEnd(); ei != eend; ++ei)
+                {
+                    LLDrawable* drawable = static_cast<LLDrawable*>((*ei)->getDrawable());
+                    if (!drawable || drawable->isDead()
+                        || drawable->isState(LLDrawable::RIGGED | LLDrawable::RIGGED_CHILD | LLDrawable::INVISIBLE | LLDrawable::FORCE_INVISIBLE))
+                    {
+                        continue;
+                    }
+                    LLVOVolume* vol_obj = drawable->getVOVolume();
+                    if (!vol_obj || vol_obj->isDead() || vol_obj->isAttachment() || vol_obj->isReflectionProbe())
+                    {
+                        continue;
+                    }
+                    LLVolume* vol = vol_obj->getVolume();
+                    if (!vol) continue;
+
+                    const LLVector4a* dexts = drawable->getSpatialExtents();
+                    LLVector4a dc, dsz;
+                    dc.setAdd(dexts[0], dexts[1]);
+                    dc.mul(0.5f);
+                    dsz.setSub(dexts[1], dexts[0]);
+                    dsz.mul(0.5f);
+                    if (!LLLineSegmentBoxIntersect(v_start, v_cur_end, dc, dsz))
+                    {
+                        continue;
+                    }
+
+                    const LLVector3 local_s = vol_obj->agentPositionToVolume(p_start);
+                    LLVector3 local_e = vol_obj->agentPositionToVolume(cur_end);
+                    LLVector4a v_local_s, v_local_e;
+                    v_local_s.load3(local_s.mV);
+                    v_local_e.load3(local_e.mV);
+
+                    const S32 num_faces = vol->getNumVolumeFaces();
+                    for (S32 f = 0; f < num_faces; ++f)
+                    {
+                        const LLTextureEntry* te = vol_obj->getTE(f);
+                        if (te && te->getColor().mV[3] < 0.5f)
+                        {
+                            continue;
+                        }
+                        if (f < drawable->getNumFaces())
+                        {
+                            LLFace* facep = drawable->getFace(f);
+                            if (facep && facep->getPoolType() == LLDrawPool::POOL_ALPHA)
+                            {
+                                continue;
+                            }
+                        }
+                        LLVector4a hit_local;
+                        if (vol->lineSegmentIntersect(v_local_s, v_local_e, f, &hit_local, nullptr, nullptr, nullptr) >= 0)
+                        {
+                            cur_end = vol_obj->volumePositionToAgent(LLVector3(hit_local.getF32ptr()));
+                            v_cur_end.load3(cur_end.mV);
+                            local_e = LLVector3(hit_local.getF32ptr());
+                            v_local_e.load3(local_e.mV);
+                            hit_any = true;
+                            if (!out_hit)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                const U32 child_count = node->getChildCount();
+                for (U32 ci = 0; ci < child_count && sp < 128; ++ci)
+                {
+                    stack[sp++] = node->getChild(ci);
+                }
+            }
+        }
+        if (hit_any && out_hit)
+        {
+            *out_hit = cur_end;
+        }
+        return hit_any;
+    };
+
+    const LLVector3 cam_orig = camera.getOrigin();
+    const LLVector3 cam_at = camera.getAtAxis();
+    LLVector3 fwd_xy(cam_at.mV[VX], cam_at.mV[VY], 0.f);
+    if (fwd_xy.normVec() < 1e-4f)
+    {
+        fwd_xy.setVec(1.f, 0.f, 0.f);
+    }
+    const LLVector3 left_xy(-fwd_xy.mV[VY], fwd_xy.mV[VX], 0.f);
+
+    const bool has_agent = isAgentAvatarValid();
+    const LLVector3 base_pt = has_agent
+        ? (gAgentAvatarp->getRenderPosition() + LLVector3(0.f, 0.f, 0.6f))
+        : cam_orig;
+
+    auto clipInsideRoom = [&](const LLVector3& from, const LLVector3& offset) -> LLVector3
+    {
+        LLVector3 target = from + offset;
+        LLVector3 wall_hit;
+        if (rayHitsOpaqueVolume(from, target, &wall_hit))
+        {
+            LLVector3 delta = wall_hit - from;
+            const F32 len = delta.normVec();
+            return (len > 0.6f) ? (wall_hit - delta * 0.5f) : from;
+        }
+        return target;
+    };
+
+    LLVector3 samples[5];
+    samples[0] = cam_orig;
+    samples[1] = base_pt;
+    samples[2] = clipInsideRoom(base_pt, fwd_xy * 7.0f);
+    samples[3] = clipInsideRoom(samples[2], fwd_xy * 7.0f + left_xy * 4.5f);
+    samples[4] = clipInsideRoom(samples[2], fwd_xy * 7.0f - left_xy * 4.5f);
+
+    // Must have an opaque roof directly overhead (+Z) over the agent and >= 4/5 room sample points,
+    // AND >= 4/5 rays toward the Sun/Moon blocked by opaque ceiling/walls.
+    const LLVector3 up_z(0.f, 0.f, 1.f);
+    if (!rayHitsOpaqueVolume(base_pt + up_z * 0.25f, base_pt + up_z * 45.0f, nullptr))
+    {
+        return false;
+    }
+
+    int roof_hits = 1; // samples[1] == base_pt already passed
+    for (int k = 0; k < 5; ++k)
+    {
+        if (k == 1) continue;
+        if (rayHitsOpaqueVolume(samples[k] + up_z * 0.25f, samples[k] + up_z * 45.0f, nullptr))
+        {
+            ++roof_hits;
+        }
+    }
+    if (roof_hits < 4)
+    {
+        return false;
+    }
+
+    int sun_blocked_hits = 0;
+    for (int k = 0; k < 5; ++k)
+    {
+        const LLVector3 s = samples[k] + sky_dir * 0.25f;
+        const LLVector3 e = samples[k] + sky_dir * 65.0f;
+        if (rayHitsOpaqueVolume(s, e, nullptr))
+        {
+            ++sun_blocked_hits;
+        }
+    }
+    return (sun_blocked_hits >= 4);
+}
+
 void generateSunShadowCascades(
     LLPipeline& pipeline,
     LLCamera& camera,
@@ -13386,21 +14108,61 @@ void generateSunShadowCascades(
     glm::mat4 proj[6])
 {
     static LLCachedControl<bool> shadow_static_cache(gSavedSettings, "RenderShadowStaticCascadeCache", true);
+    static LLCachedControl<bool> indoor_shadow_opt(gSavedSettings, "PrismIndoorShadowOptimize", true);
     static bool sCascadeValid[4] = { false, false, false, false };
     static LLVector3 sLastCascadeCamOrigin[4];
     static LLVector3 sLastCascadeCamAt[4];
     static LLVector3 sLastCascadeSunDir[4];
+    static U64 sLastCascadeStaticSerial[4] = { 0, 0, 0, 0 };
     static U32 sLastFarCascadeFrame = 0;
     static std::vector<LLVector3> sCascadeFp;
+
+    static U32 sLastIndoorCheckFrame = 0;
+    static LLVector3 sLastIndoorCheckOrigin;
+    static LLVector3 sLastIndoorCheckLightDir;
 
     const LLVector3 cur_cam_orig = camera.getOrigin();
     const LLVector3 cur_cam_at = camera.getAtAxis();
 
-    // For nearby cube/planar mirror snapshots (<32m from main camera), reuse and reproject
-    // the already-rendered 4-cascade sun shadow maps directly into mirror view space instead
-    // of re-running shadow updateCull + stateSort + depth pass every frame.
-    if (gCubeSnapshot && sCascadeValid[0] && dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[0]) < 4096.f)
+    if (!gCubeSnapshot)
     {
+        if (!indoor_shadow_opt())
+        {
+            sIndoorRoofBlocksSun = false;
+        }
+        else if (sLastIndoorCheckFrame == 0
+                 || (gFrameCount - sLastIndoorCheckFrame) >= 12u
+                 || dist_vec_squared(cur_cam_orig, sLastIndoorCheckOrigin) > 1.0f
+                 || dist_vec_squared(light_dir, sLastIndoorCheckLightDir) > 1e-4f)
+        {
+            sIndoorRoofBlocksSun = detectIndoorRoofBlockingSun(camera, light_dir);
+            sLastIndoorCheckFrame = gFrameCount;
+            sLastIndoorCheckOrigin = cur_cam_orig;
+            sLastIndoorCheckLightDir = light_dir;
+        }
+    }
+
+    static LLCachedControl<bool> smart_probe_updates(gSavedSettings, "PrismSmartProbeUpdates", true);
+    const bool use_smart_probes = smart_probe_updates();
+    const F32 cam_dist_sq = dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[0]);
+    const bool reuse_main_shadow = gCubeSnapshot && sCascadeValid[0]
+        && (use_smart_probes
+            ? (pipeline.mReflectionMapManager.isUpdatingDefaultProbe() || cam_dist_sq <= 4096.f)
+            : (cam_dist_sq < 4096.f));
+
+    // For default sky/terrain probe and nearby cube/planar mirror snapshots (<=64m from main camera),
+    // reuse and reproject the already-rendered 4-cascade main sun shadow maps (binding mMainRT.shadow[0..3])
+    // instead of re-running shadow updateCull + stateSort + depth pass every face.
+    if (reuse_main_shadow)
+    {
+        if (use_smart_probes)
+        {
+            pipeline.mReusingMainSunShadow = true;
+            if (pipeline.mMainSunClipPlanes.mV[3] > 0.f)
+            {
+                pipeline.mSunClipPlanes = pipeline.mMainSunClipPlanes;
+            }
+        }
         for (S32 j = 0; j < 4; ++j)
         {
             if (sCascadeValid[j])
@@ -13422,6 +14184,18 @@ void generateSunShadowCascades(
     const S32 cascade_count = gCubeSnapshot ? 1 : 4;
     for (S32 j = 0; j < cascade_count; ++j)
     {
+        if (!gCubeSnapshot && sIndoorRoofBlocksSun && shadow_static_cache && record_debug_frusta
+            && sCascadeValid[j]
+            && ((gFrameCount & 63u) != static_cast<U32>(j * 16 + 1))
+            && dist_vec_squared(cur_cam_orig, sLastCascadeCamOrigin[j]) < 0.12f
+            && (cur_cam_at * sLastCascadeCamAt[j]) > 0.999f
+            && dist_vec_squared(light_dir, sLastCascadeSunDir[j]) < 1e-5f)
+        {
+            // Enclosed indoor room: opaque overhead roof blocks 100% of sun/moon rays and all 4 cascades
+            // contain zero avatars, so indoor moving decor prims cannot expose the room to sunlight.
+            pipeline.mSunShadowMatrix[j] = kShadowNdcToUvMatrix * pipeline.mShadowProjection[j] * pipeline.mShadowModelview[j] * inv_view;
+            continue;
+        }
         if (shadow_static_cache && record_debug_frusta && j > 1 && sCascadeValid[j])
         {
             if (!shouldRefreshFarCascade(j, cur_cam_orig, cur_cam_at, light_dir,
@@ -13512,8 +14286,11 @@ void generateSunShadowCascades(
         set_last_modelview(pipeline.mShadowModelview[j]);
         set_last_projection(pipeline.mShadowProjection[j]);
 
-        pipeline.mShadowModelview[j] = view[j];
-        pipeline.mShadowProjection[j] = proj[j];
+        if (!gCubeSnapshot || !use_smart_probes)
+        {
+            pipeline.mShadowModelview[j] = view[j];
+            pipeline.mShadowProjection[j] = proj[j];
+        }
         pipeline.mSunShadowMatrix[j] = kShadowNdcToUvMatrix * proj[j] * view[j] * inv_view;
 
         stop_glerror();
@@ -13537,6 +14314,7 @@ void generateSunShadowCascades(
             sLastCascadeCamOrigin[j] = cur_cam_orig;
             sLastCascadeCamAt[j] = cur_cam_at;
             sLastCascadeSunDir[j] = light_dir;
+            sLastCascadeStaticSerial[j] = sStaticShadowSceneSerial;
         }
 
         if (record_debug_frusta)
@@ -13704,6 +14482,26 @@ void generateSpotShadows(
         const F32 height = scale.mV[VY];
         const F32 far_clip = dist + volume->getLightRadius() * 1.5f;
 
+        // When both spotlight slots are active in a crowded venue, alternate refreshes across frames
+        // (Spot 0 on even frames, Spot 1 on odd frames = 40+ Hz each, max 1 spot shadow pass/frame).
+        // On off-frames, reproject mSunShadowMatrix[i + 4] from mSpotShadow[i]'s exact last-rendered
+        // view/projection matrices so rotating club lights never desync matrix and depth map.
+        static LLCachedControl<bool> indoor_shadow_opt_spot(gSavedSettings, "PrismIndoorShadowOptimize", true);
+        const bool both_spots_active = pipeline.mShadowSpotLight[0].notNull() && pipeline.mShadowSpotLight[1].notNull();
+        const S32 eff_crowd_spot = llmax(LLVOAvatar::sNumVisibleAvatars, static_cast<S32>(LLCharacter::sInstances.size()) / 2);
+        const bool skip_spot_this_frame = (eff_crowd_spot >= 30)
+            ? (both_spots_active
+                ? ((gFrameCount & 3u) != static_cast<U32>(i * 2))
+                : ((gFrameCount & 1u) != 0u))
+            : (both_spots_active && eff_crowd_spot >= 10 && ((gFrameCount & 1u) != static_cast<U32>(i)));
+        if (!gCubeSnapshot && indoor_shadow_opt_spot()
+            && sSpotValid[i] && sLastSpotDrawable[i] == drawable
+            && skip_spot_this_frame)
+        {
+            pipeline.mSunShadowMatrix[i + 4] = kShadowNdcToUvMatrix * pipeline.mShadowProjection[i + 4] * pipeline.mShadowModelview[i + 4] * inv_view;
+            continue;
+        }
+
         const F32 aspect = width / height;
         proj[i + 4] = glm::perspective(fov, aspect, near_clip, far_clip);
 
@@ -13720,9 +14518,6 @@ void generateSpotShadows(
 
         if (!gCubeSnapshot) // Skip updating spot shadow maps during cubemap updates
         {
-            // Render projector shadows every frame whenever the spotlight changes or any avatar
-            // intersects its frustum (never alternate frames, which desyncs mSpotShadow from
-            // mSunShadowMatrix / animated avatars and causes 30 Hz blinking on skin).
             const bool spot_changed = !sSpotValid[i]
                 || sLastSpotDrawable[i] != drawable
                 || dist_vec_squared(center, sLastSpotCenter[i]) > 1e-4f
@@ -13784,6 +14579,7 @@ void generateSpotShadows(
 
 void LLPipeline::generateSunShadow(LLCamera& camera)
 {
+    mReusingMainSunShadow = false;
     if (!sRenderDeferred || RenderShadowDetail <= 0)
     {
         return;
@@ -13812,11 +14608,16 @@ void LLPipeline::generateSunShadow(LLCamera& camera)
 
     const LLVector3 caster_dir(environment.getIsSunUp() ? mSunDir : mMoonDir);
 
+    static LLCachedControl<bool> smart_probe_updates(gSavedSettings, "PrismSmartProbeUpdates", true);
+
     // Put together a universal "near clip" plane for shadow frusta
     LLPlane shadow_near_clip;
     {
+        const F32 sweep_far = (gCubeSnapshot && smart_probe_updates())
+            ? llmin((F32)RenderFarClip, llmax(128.f, camera.getFar() * 2.f))
+            : (F32)RenderFarClip;
         LLVector3 p = camera.getOrigin();
-        p += caster_dir * RenderFarClip * 2.f;
+        p += caster_dir * sweep_far * 2.f;
         shadow_near_clip.setVec(p, caster_dir);
     }
 

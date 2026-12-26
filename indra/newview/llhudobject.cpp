@@ -300,21 +300,43 @@ void LLHUDObject::renderAll()
 
     LLGLDepthTest depth(GL_FALSE, GL_FALSE);
 
-    LLHUDObject *hud_objp;
+    static std::vector<LLHUDObject*> sVisibleHudObjects;
+    sVisibleHudObjects.clear();
 
-    hud_object_list_t::iterator object_it;
-    for (object_it = sHUDObjects.begin(); object_it != sHUDObjects.end(); )
+    for (hud_object_list_t::iterator object_it = sHUDObjects.begin(); object_it != sHUDObjects.end(); )
     {
         hud_object_list_t::iterator cur_it = object_it++;
-        hud_objp = (*cur_it);
+        LLHUDObject* hud_objp = (*cur_it);
         if (hud_objp->getNumRefs() == 1)
         {
             sHUDObjects.erase(cur_it);
         }
         else if (hud_objp->isVisible())
         {
-            hud_objp->render();
+            sVisibleHudObjects.push_back(hud_objp);
         }
+    }
+
+    if (sVisibleHudObjects.size() > 1)
+    {
+        static LLCachedControl<bool> sUseHoverHighlight(*LLControlGroup::getInstance("Global"), "FSHudTextUseHoverHighlight");
+        const bool use_highlight = sUseHoverHighlight;
+        std::stable_sort(sVisibleHudObjects.begin(), sVisibleHudObjects.end(),
+            [use_highlight](const LLHUDObject* lhs, const LLHUDObject* rhs)
+            {
+                if (use_highlight)
+                {
+                    const bool lh = lhs->getIsHighlighted();
+                    const bool rh = rhs->getIsHighlighted();
+                    if (lh != rh) return rh;
+                }
+                return lhs->getDistance() > rhs->getDistance();
+            });
+    }
+
+    for (LLHUDObject* hud_objp : sVisibleHudObjects)
+    {
+        hud_objp->render();
     }
 
     LLVertexBuffer::unbind();
@@ -363,5 +385,6 @@ void LLHUDObject::reshapeAll()
 // static
 void LLHUDObject::sortObjects()
 {
-    sHUDObjects.sort(hud_object_further_away());
+    // Visible HUD objects are sorted contiguously inside renderAll(), avoiding
+    // a per-frame linked-list merge-sort across all invisible/faded HUD objects.
 }

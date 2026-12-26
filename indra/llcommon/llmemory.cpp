@@ -154,7 +154,10 @@ void LLMemory::updateMemoryInfo()
 #endif
     sample(sAllocatedMem, sAllocatedMemInKB);
 
-    sAvailPhysicalMemInKB = llmin(sAvailPhysicalMemInKB, sMaxHeapSizeInKB - sAllocatedMemInKB);
+    const U32Kilobytes heap_headroom_kb = (sMaxHeapSizeInKB > sAllocatedMemInKB)
+        ? (sMaxHeapSizeInKB - sAllocatedMemInKB)
+        : U32Kilobytes(0);
+    sAvailPhysicalMemInKB = llmin(sAvailPhysicalMemInKB, heap_headroom_kb);
 
     return ;
 }

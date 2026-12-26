@@ -79,6 +79,7 @@
 #include "llfloaterreg.h"
 #include "llvoavatarself.h"
 #include "llskinningutil.h"
+#include "meshoptimizer/meshoptimizer.h"
 
 #include "boost/iostreams/device/array.hpp"
 #include "boost/iostreams/stream.hpp"
@@ -2509,6 +2510,336 @@ EMeshProcessingResult LLMeshRepoThread::headerReceived(const LLVolumeParams& mes
     return MESH_OK;
 }
 
+namespace
+{
+LLPointer<LLVolume> synthesizeRiggedFallbackLOD(
+    const LLVolume* src_vol,
+    const LLVolumeParams& mesh_params,
+    S32 target_lod,
+    F32 index_ratio,
+    F32 target_error,
+    const LLPointer<LLMeshSkinInfo>& skin_info)
+{
+    if (!src_vol)
+    {
+        return nullptr;
+    }
+    const S32 num_faces = src_vol->getNumVolumeFaces();
+    if (num_faces <= 0)
+    {
+        return nullptr;
+    }
+
+    LLPointer<LLVolume> dst_vol = new LLVolume(mesh_params, LLVolumeLODGroup::getVolumeScaleFromDetail(target_lod));
+    dst_vol->getVolumeFaces().resize(num_faces);
+
+    bool any_simplified = false;
+    constexpr size_t kAttrCount = 11u; // 3 normal + 2 uv + 6 continuous bone-weight basis
+    std::vector<F32> pos_scaled;
+    std::vector<F32> attrs;
+    std::vector<unsigned int> pos_remap;
+    std::vector<unsigned int> pos_first_vert;
+    std::vector<unsigned char> pos_locked;
+    std::vector<unsigned char> vertex_lock;
+    std::vector<U16> simp_idx;
+    std::vector<U16> opt_idx;
+    std::vector<unsigned int> remap;
+
+    for (S32 fi = 0; fi < num_faces; ++fi)
+    {
+        const LLVolumeFace& src = src_vol->getVolumeFace(fi);
+        LLVolumeFace& dst = dst_vol->getVolumeFace(fi);
+
+        if (src.mNumIndices < 180 || src.mNumVertices < 60 || !src.mPositions || !src.mIndices)
+        {
+            dst = src;
+            continue;
+        }
+
+        const size_t vcount = static_cast<size_t>(src.mNumVertices);
+        const size_t icount = static_cast<size_t>(src.mNumIndices);
+        pos_scaled.resize(vcount * 3u);
+        attrs.assign(vcount * kAttrCount, 0.f);
+
+        const F32 sx = llmax(fabsf(src.mNormalizedScale.mV[0]), 0.001f);
+        const F32 sy = llmax(fabsf(src.mNormalizedScale.mV[1]), 0.001f);
+        const F32 sz = llmax(fabsf(src.mNormalizedScale.mV[2]), 0.001f);
+        for (size_t v = 0; v < vcount; ++v)
+        {
+            const F32* p = src.mPositions[v].getF32ptr();
+            pos_scaled[v * 3u + 0u] = p[0] * sx;
+            pos_scaled[v * 3u + 1u] = p[1] * sy;
+            pos_scaled[v * 3u + 2u] = p[2] * sz;
+
+            F32* a = &attrs[v * kAttrCount];
+            if (src.mNormals)
+            {
+                const F32* n = src.mNormals[v].getF32ptr();
+                const F32 nlen_sq = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+                if (nlen_sq > 1e-12f)
+                {
+                    const F32 inv_nlen = 1.f / sqrtf(nlen_sq);
+                    a[0] = n[0] * inv_nlen;
+                    a[1] = n[1] * inv_nlen;
+                    a[2] = n[2] * inv_nlen;
+                }
+            }
+            if (src.mTexCoords)
+            {
+                a[3] = src.mTexCoords[v].mV[0];
+                a[4] = src.mTexCoords[v].mV[1];
+            }
+            if (src.mWeights)
+            {
+                // Encode 4 bone influences into a continuous, permutation-invariant 6D quasi-orthogonal
+                // signature so quadric simplification preserves articulation rings across knees, elbows,
+                // ankles, hips, and fingers instead of collapsing diagonal shards across bent joints.
+                const F32* w = src.mWeights[v].getF32ptr();
+                S32 j_idx[4];
+                F32 j_w[4];
+                F32 w_sum = 0.f;
+                for (U32 k = 0; k < 4u; ++k)
+                {
+                    const F32 wk = w[k];
+                    const F32 jf = floorf(wk);
+                    j_idx[k] = llmax(static_cast<S32>(jf), 0);
+                    j_w[k] = llclamp(wk - jf, 0.f, 1.f);
+                    w_sum += j_w[k];
+                }
+                if (w_sum > 1e-6f)
+                {
+                    const F32 inv_sum = 1.f / w_sum;
+                    for (U32 k = 0; k < 4u; ++k)
+                    {
+                        const F32 nw = j_w[k] * inv_sum;
+                        if (nw > 1e-4f)
+                        {
+                            const F32 phase = static_cast<F32>(j_idx[k] + 1);
+                            a[5]  += nw * cosf(phase * 1.6180339f * F_TWO_PI);
+                            a[6]  += nw * sinf(phase * 1.6180339f * F_TWO_PI);
+                            a[7]  += nw * cosf(phase * 2.7182818f * F_TWO_PI);
+                            a[8]  += nw * sinf(phase * 2.7182818f * F_TWO_PI);
+                            a[9]  += nw * cosf(phase * 1.4142135f * F_TWO_PI);
+                            a[10] += nw * sinf(phase * 1.4142135f * F_TWO_PI);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lock coincident T-pose positions whose vertices carry divergent skinning weights
+        // (e.g., touching inner thighs, lips, fingers, or layered garment/skin shells) so
+        // positional welding never fuses parts driven by different bones.
+        const unsigned char* lock_ptr = nullptr;
+        if (src.mWeights)
+        {
+            pos_remap.resize(vcount);
+            const size_t unique_pos = meshopt_generateVertexRemap(
+                pos_remap.data(),
+                nullptr,
+                vcount,
+                pos_scaled.data(),
+                vcount,
+                sizeof(F32) * 3u);
+            pos_first_vert.assign(vcount, ~0u);
+            pos_locked.assign(vcount, 0u);
+            bool any_locked = false;
+            if (unique_pos < vcount)
+            {
+                for (size_t v = 0; v < vcount; ++v)
+                {
+                    const unsigned int rep = pos_remap[v];
+                    if (rep >= vcount)
+                    {
+                        continue;
+                    }
+                    const unsigned int first_v = pos_first_vert[rep];
+                    if (first_v == ~0u)
+                    {
+                        pos_first_vert[rep] = static_cast<unsigned int>(v);
+                    }
+                    else if (!pos_locked[rep])
+                    {
+                        const F32* a0 = &attrs[static_cast<size_t>(first_v) * kAttrCount + 5u];
+                        const F32* a1 = &attrs[v * kAttrCount + 5u];
+                        F32 diff_sq = 0.f;
+                        for (size_t c = 0; c < 6u; ++c)
+                        {
+                            const F32 d = a0[c] - a1[c];
+                            diff_sq += d * d;
+                        }
+                        if (diff_sq > 0.04f)
+                        {
+                            pos_locked[rep] = 1u;
+                            any_locked = true;
+                        }
+                    }
+                }
+            }
+            if (any_locked)
+            {
+                vertex_lock.resize(vcount);
+                for (size_t v = 0; v < vcount; ++v)
+                {
+                    const unsigned int rep = pos_remap[v];
+                    vertex_lock[v] = (rep < vcount && pos_locked[rep])
+                        ? static_cast<unsigned char>(meshopt_SimplifyVertex_Lock)
+                        : 0u;
+                }
+                lock_ptr = vertex_lock.data();
+            }
+        }
+
+        const size_t target_tris = std::max<size_t>(
+            static_cast<size_t>(static_cast<F32>(icount / 3u) * index_ratio),
+            32u);
+        const size_t target_idx = std::min<size_t>(target_tris * 3u, icount);
+
+        const F32 nw = src.mNormals ? 0.45f : 0.f;
+        const F32 uw = src.mTexCoords ? 0.85f : 0.f;
+        const F32 sw = src.mWeights ? 0.90f : 0.f;
+        const F32 attr_weights[kAttrCount] = {
+            nw, nw, nw,
+            uw, uw,
+            sw, sw, sw, sw, sw, sw
+        };
+
+        simp_idx.resize(icount);
+        size_t new_idx_count = 0;
+        if (src.mNormals || src.mTexCoords || src.mWeights)
+        {
+            new_idx_count = meshopt_simplifyWithAttributes<U16>(
+                simp_idx.data(),
+                src.mIndices,
+                icount,
+                pos_scaled.data(),
+                vcount,
+                sizeof(F32) * 3u,
+                attrs.data(),
+                sizeof(F32) * kAttrCount,
+                attr_weights,
+                kAttrCount,
+                lock_ptr,
+                target_idx,
+                target_error,
+                meshopt_SimplifyLockBorder,
+                nullptr);
+        }
+        else
+        {
+            new_idx_count = meshopt_simplify<U16>(
+                simp_idx.data(),
+                src.mIndices,
+                icount,
+                pos_scaled.data(),
+                vcount,
+                sizeof(F32) * 3u,
+                target_idx,
+                target_error,
+                meshopt_SimplifyLockBorder,
+                nullptr);
+        }
+
+        if (new_idx_count < 3u || (new_idx_count % 3u) != 0u || new_idx_count >= icount * 90u / 100u)
+        {
+            dst = src;
+            continue;
+        }
+
+        opt_idx.resize(new_idx_count);
+        meshopt_optimizeVertexCache<U16>(opt_idx.data(), simp_idx.data(), new_idx_count, vcount);
+
+        remap.resize(vcount);
+        const size_t new_vert_count = meshopt_optimizeVertexFetchRemap<U16>(remap.data(), opt_idx.data(), new_idx_count, vcount);
+        if (new_vert_count == 0u || new_vert_count >= 65535u)
+        {
+            dst = src;
+            continue;
+        }
+
+        dst.mID = src.mID;
+        dst.mTypeMask = src.mTypeMask;
+        dst.mBeginS = src.mBeginS;
+        dst.mBeginT = src.mBeginT;
+        dst.mNumS = src.mNumS;
+        dst.mNumT = src.mNumT;
+        dst.mExtents[0] = src.mExtents[0];
+        dst.mExtents[1] = src.mExtents[1];
+        *dst.mCenter = *src.mCenter;
+        dst.mTexCoordExtents[0] = src.mTexCoordExtents[0];
+        dst.mTexCoordExtents[1] = src.mTexCoordExtents[1];
+        dst.mNormalizedScale = src.mNormalizedScale;
+        dst.mOptimized = true;
+
+        const S32 nv = static_cast<S32>(new_vert_count);
+        const S32 ni = static_cast<S32>(new_idx_count);
+        dst.resizeVertices(nv);
+        dst.resizeIndices(ni);
+        if (!dst.mPositions || !dst.mIndices)
+        {
+            dst = src;
+            continue;
+        }
+
+        const S32 padded_idx_bytes = ((ni * static_cast<S32>(sizeof(U16))) + 0xF) & ~0xF;
+        memset(dst.mIndices, 0, padded_idx_bytes);
+
+        if (src.mTangents)
+        {
+            dst.allocateTangents(nv);
+        }
+        if (src.mWeights)
+        {
+            dst.allocateWeights(nv);
+            dst.mWeightsScrubbed = src.mWeightsScrubbed;
+        }
+
+        for (size_t old_v = 0; old_v < vcount; ++old_v)
+        {
+            const unsigned int dst_v = remap[old_v];
+            if (dst_v != ~0u && dst_v < new_vert_count)
+            {
+                dst.mPositions[dst_v] = src.mPositions[old_v];
+                if (src.mNormals && dst.mNormals)
+                {
+                    dst.mNormals[dst_v] = src.mNormals[old_v];
+                }
+                if (src.mTexCoords && dst.mTexCoords)
+                {
+                    dst.mTexCoords[dst_v] = src.mTexCoords[old_v];
+                }
+                if (src.mTangents && dst.mTangents)
+                {
+                    dst.mTangents[dst_v] = src.mTangents[old_v];
+                }
+                if (src.mWeights && dst.mWeights)
+                {
+                    dst.mWeights[dst_v] = src.mWeights[old_v];
+                }
+            }
+        }
+        if ((nv & 1) != 0 && dst.mTexCoords)
+        {
+            dst.mTexCoords[nv] = dst.mTexCoords[nv - 1];
+        }
+
+        for (size_t k = 0; k < new_idx_count; ++k)
+        {
+            const unsigned int mapped = remap[opt_idx[k]];
+            dst.mIndices[k] = static_cast<U16>(mapped < new_vert_count ? mapped : 0u);
+        }
+
+        if (skin_info.notNull() && isAgentAvatarValid())
+        {
+            LLSkinningUtil::updateRiggingInfo(skin_info, gAgentAvatarp, dst);
+        }
+        any_simplified = true;
+    }
+
+    return any_simplified ? dst_vol : LLPointer<LLVolume>(nullptr);
+}
+}
+
 EMeshProcessingResult LLMeshRepoThread::lodReceived(const LLVolumeParams& mesh_params, S32 lod, U8* data, S32 data_size)
 {
     if (data == nullptr || data_size == 0)
@@ -2547,16 +2878,80 @@ EMeshProcessingResult LLMeshRepoThread::lodReceived(const LLVolumeParams& mesh_p
                 }
             }
 
+            // Synthesize seam- and UV-locked LOD 2 / LOD 1 fallback volumes on the background mesh thread
+            // when a high-poly rigged mesh (>= 500 tris) has 1-triangle collapsed creator stubs in lower LODs.
+            LLPointer<LLVolume> synth_lod2 = nullptr;
+            LLPointer<LLVolume> synth_lod1 = nullptr;
+            if (lod == 3)
+            {
+                bool has_weights = false;
+                S32 total_indices = 0;
+                for (S32 i = 0; i < num_faces; ++i)
+                {
+                    const LLVolumeFace& f = volume->getVolumeFace(i);
+                    has_weights |= (f.mWeights != nullptr);
+                    total_indices += f.mNumIndices;
+                }
+                if (has_weights && total_indices >= 900)
+                {
+                    LLMeshHeader hdr_copy;
+                    bool have_hdr = false;
+                    {
+                        LLMutexLock hlock(mHeaderMutex);
+                        auto hit = mMeshHeader.find(mesh_params.getSculptID());
+                        if (hit != mMeshHeader.end() && !hit->second.m404)
+                        {
+                            hdr_copy = hit->second;
+                            have_hdr = true;
+                        }
+                    }
+                    LLMeshCostData cost_data;
+                    if (have_hdr && gMeshRepo.getCostData(hdr_copy, cost_data))
+                    {
+                        const F32 est_tris3 = cost_data.getEstTrisByLOD(3);
+                        const F32 tris3 = llmax(est_tris3, static_cast<F32>(total_indices / 3));
+                        const F32 ref_tris3 = (est_tris3 > 0.f) ? est_tris3 : tris3;
+                        const F32 tris2 = cost_data.getEstTrisByLOD(2);
+                        const F32 tris1 = cost_data.getEstTrisByLOD(1);
+                        // Replace collapsed creator stubs as well as overly aggressive auto-generated GLOD
+                        // lower LODs (< 25% for LOD 2 or < 15% for LOD 1) that tear at bent knees and alpha cuts.
+                        const bool need_lod2 = (tris2 < 300.f || tris2 < ref_tris3 * 0.25f);
+                        const bool need_lod1 = need_lod2 || (tris1 < 250.f || tris1 < tris2 * 0.35f || tris1 < ref_tris3 * 0.15f);
+                        if (need_lod2)
+                        {
+                            synth_lod2 = synthesizeRiggedFallbackLOD(volume.get(), mesh_params, 2, 0.50f, 0.010f, skin_info);
+                        }
+                        if (need_lod1)
+                        {
+                            synth_lod1 = synthesizeRiggedFallbackLOD(volume.get(), mesh_params, 1, 0.25f, 0.022f, skin_info);
+                        }
+                    }
+                }
+            }
+
             LoadedMesh mesh(volume, mesh_params, lod);
+            LoadedMesh mesh_lod2(synth_lod2, mesh_params, 2);
+            LoadedMesh mesh_lod1(synth_lod1, mesh_params, 1);
             {
                 LLMutexLock lock(mLoadedMutex);
                 mLoadedQ.push_back(mesh);
+                if (synth_lod2.notNull())
+                {
+                    mLoadedQ.push_back(mesh_lod2);
+                }
+                if (synth_lod1.notNull())
+                {
+                    mLoadedQ.push_back(mesh_lod1);
+                }
                 // LLPointer is not thread safe, since we added this pointer into
                 // threaded list, make sure counter gets decreased inside mutex lock
                 // and won't affect mLoadedQ processing
                 volume = nullptr;
-                // might be good idea to turn mesh into pointer to avoid making a copy
                 mesh.mVolume = nullptr;
+                synth_lod2 = nullptr;
+                mesh_lod2.mVolume = nullptr;
+                synth_lod1 = nullptr;
+                mesh_lod1.mVolume = nullptr;
             }
             {
                 // make sure skin info is not removed from list while we are decreasing reference count
@@ -5001,8 +5396,9 @@ void LLMeshRepository::notifyMeshLoaded(const LLVolumeParams& mesh_params, LLVol
     //get list of objects waiting to be notified this mesh is loaded
     const auto& mesh_id = mesh_params.getSculptID();
     mesh_load_map::iterator obj_iter = mLoadingMeshes[lod].find(mesh_id);
+    const bool has_waiting_objs = (obj_iter != mLoadingMeshes[lod].end());
 
-    if (volume && obj_iter != mLoadingMeshes[lod].end())
+    if (volume && (has_waiting_objs || (volume->getNumVolumeFaces() > 0 && LLPrimitive::getVolumeManager()->getGroup(mesh_params) != nullptr)))
     {
         //make sure target volume is still valid
         if (volume->getNumVolumeFaces() <= 0)
@@ -5016,8 +5412,11 @@ void LLMeshRepository::notifyMeshLoaded(const LLVolumeParams& mesh_params, LLVol
             LLVolume* sys_volume = LLPrimitive::getVolumeManager()->refVolume(mesh_params, detail);
             if (sys_volume)
             {
-                sys_volume->copyVolumeFaces(volume);
-                sys_volume->setMeshAssetLoaded(true);
+                if (has_waiting_objs || !sys_volume->isMeshAssetLoaded())
+                {
+                    sys_volume->copyVolumeFaces(volume);
+                    sys_volume->setMeshAssetLoaded(true);
+                }
                 LLPrimitive::getVolumeManager()->unrefVolume(sys_volume);
             }
             else
@@ -5027,18 +5426,26 @@ void LLMeshRepository::notifyMeshLoaded(const LLVolumeParams& mesh_params, LLVol
             }
         }
 
-        //notify waiting LLVOVolume instances that their requested mesh is available
-        for (LLVOVolume* vobj : obj_iter->second.mVolumes)
+        if (has_waiting_objs)
         {
-            if (vobj)
+            //notify waiting LLVOVolume instances that their requested mesh is available
+            for (LLVOVolume* vobj : obj_iter->second.mVolumes)
             {
-                vobj->notifyMeshLoaded();
+                if (vobj)
+                {
+                    vobj->notifyMeshLoaded();
+                }
             }
+
+            mLoadingMeshes[lod].erase(obj_iter);
+
+            LLViewerStatsRecorder::instance().meshLoaded();
         }
-
-        mLoadingMeshes[lod].erase(obj_iter);
-
-        LLViewerStatsRecorder::instance().meshLoaded();
+        if (lod < 3)
+        {
+            extern void prism_invalidate_rigged_lod_floor(const LLUUID& mesh_id);
+            prism_invalidate_rigged_lod_floor(mesh_id);
+        }
     }
 }
 

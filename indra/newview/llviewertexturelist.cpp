@@ -939,11 +939,12 @@ void LLViewerTextureList::updateImageDecodePriority(LLViewerFetchedTexture* imag
 {
     llassert(!gCubeSnapshot);
 
-    // Phase 4B: Steady-state texture priority throttle.
-    // When a texture is already fully decoded (discard == 0) and the camera is stationary,
-    // re-scan its face list 1 in 8 frames instead of every frame. Actively loading textures
-    // (discard > 0) or camera movement always run at 100% rate.
+    // Steady-state texture priority throttle:
+    // Only throttle stationary discard == 0 textures when VRAM is within budget (sDesiredDiscardBias <= 1.05f).
+    // Whenever VRAM pressure raises sDesiredDiscardBias, let every discard == 0 offscreen texture run through
+    // processTextureStats() / scaleDown() immediately so physical GDDR6 never spills into Non-Local PCIe RAM.
     if (!flush_images
+        && LLViewerTexture::sDesiredDiscardBias <= 1.05f
         && imagep->getDiscardLevel() == 0
         && imagep->getBoostLevel() == LLViewerFetchedTexture::BOOST_NONE
         && !imagep->isMissingAsset())

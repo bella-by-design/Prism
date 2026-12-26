@@ -135,13 +135,18 @@ void main()
     waterClip(pos);
 
     vec4 basecolor = texture(diffuseMap, base_color_texcoord.xy).rgba;
-    basecolor.rgb = srgb_to_linear(basecolor.rgb);
 #ifdef HAS_ALPHA_MASK
     if (basecolor.a < minimum_alpha)
     {
         discard;
     }
+#else
+    if (basecolor.a * vertex_color.a < 0.0019)
+    {
+        discard;
+    }
 #endif
+    basecolor.rgb = srgb_to_linear(basecolor.rgb);
 
     vec3 col = vertex_color.rgb * basecolor.rgb;
 
@@ -168,7 +173,10 @@ void main()
     vec2 frag = vary_fragcoord.xy/vary_fragcoord.z*0.5+0.5;
 
 #ifdef HAS_SUN_SHADOW
-    scol = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
+    if (dot(norm.xyz, light_dir.xyz) > 0.0)
+    {
+        scol = sampleDirectionalShadow(pos.xyz, norm.xyz, frag);
+    }
 #endif
 
     vec3 orm = texture(specularMap, metallic_roughness_texcoord.xy).rgb; //orm is packed into "emissiveRect" to keep the data in linear color space
@@ -201,14 +209,17 @@ void main()
     // Punctual lights
 #define LIGHT_LOOP(i) light += pbrCalcPointLightOrSpotLight(diffuseColor, specularColor, perceptualRoughness, metallic, norm.xyz, pos.xyz, v, light_position[i].xyz, light_direction[i].xyz, light_diffuse[i].rgb, light_deferred_attenuation[i].x, light_deferred_attenuation[i].y, light_attenuation[i].z, light_attenuation[i].w);
 
-    LIGHT_LOOP(1)
-    for (int i = 2; i < 18; ++i)
+    if (dot(light_diffuse[1].rgb, light_diffuse[1].rgb) > 0.0)
     {
-        if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+        LIGHT_LOOP(1)
+        for (int i = 2; i < 18; ++i)
         {
-            break;
+            if (dot(light_diffuse[i].rgb, light_diffuse[i].rgb) <= 0.0)
+            {
+                break;
+            }
+            LIGHT_LOOP(i)
         }
-        LIGHT_LOOP(i)
     }
 
     color.rgb += light.rgb;
@@ -253,13 +264,18 @@ void main()
     vec3  pos         = vary_position;
 
     vec4 basecolor = texture(diffuseMap, base_color_texcoord.xy).rgba;
-    basecolor.rgb = srgb_to_linear(basecolor.rgb);
 #ifdef HAS_ALPHA_MASK
     if (basecolor.a < minimum_alpha)
     {
         discard;
     }
+#else
+    if (basecolor.a * vertex_color.a < 0.0019)
+    {
+        discard;
+    }
 #endif
+    basecolor.rgb = srgb_to_linear(basecolor.rgb);
 
     color = vertex_color.rgb * basecolor.rgb;
 

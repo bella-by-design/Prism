@@ -279,12 +279,21 @@ void LLWindowListener::getPaths(LLSD const & request)
         }
     }
 
-    // Traverse the entire subtree under 'base', collecting pathnames
+    // Traverse the subtree under 'base', capping output paths so deep roots like '/main_view'
+    // cannot exceed MCP JSON-RPC single-line frame limits.
+    const S32 max_paths = request.has("limit") ? llclamp(request["limit"].asInteger(), 1, 2000) : 500;
+    S32 total_count = 0;
     for (LLView::tree_iterator_t ti(base->beginTreeDFS()), tend(base->endTreeDFS());
          ti != tend; ++ti)
     {
-        response["paths"].append((*ti)->getPathname());
+        if (total_count < max_paths)
+        {
+            response["paths"].append((*ti)->getPathname());
+        }
+        ++total_count;
     }
+    response["total_count"] = total_count;
+    response["truncated"] = (total_count > max_paths);
 }
 
 static LLSD buildSubtree(LLView* view)

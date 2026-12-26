@@ -45,6 +45,8 @@ in vec4 vary_fragcoord;
 void calcHalfVectors(vec3 lv, vec3 n, vec3 v, out vec3 h, out vec3 l, out float nh, out float nl, out float nv, out float vh, out float lightDist);
 float calcLegacyDistanceAttenuation(float distance, float falloff);
 vec4 getPosition(vec2 pos_screen);
+vec4 getPositionWithDepth(vec2 pos_screen, float depth);
+float getDepth(vec2 tc);
 vec4 getNorm(vec2 screenpos);
 vec2 getScreenXY(vec4 clip);
 vec2 getScreenCoord(vec4 clip);
@@ -67,14 +69,35 @@ GBufferInfo getGBuffer(vec2 screenpos);
 
 void main()
 {
-    vec3 final_color = vec3(0, 0, 0);
-    vec2 tc          = getScreenCoord(vary_fragcoord);
-    vec3 pos         = getPosition(tc).xyz;
+    vec2 tc     = getScreenCoord(vary_fragcoord);
+    float depth = getDepth(tc);
+    if (depth >= 0.99999)
+    {
+        discard;
+    }
+    vec3 pos = getPositionWithDepth(tc, depth).xyz;
     if (pos.z < far_z)
     {
         discard;
     }
 
+    // Pre-cull against light sphere radii using only uniform registers BEFORE reading 4 G-buffer textures
+    uint activeMask = 0u;
+    for (int idx = 0; idx < LIGHT_COUNT; ++idx)
+    {
+        vec3 dl = light[idx].xyz - pos;
+        float r = light[idx].w;
+        if (dot(dl, dl) <= r * r)
+        {
+            activeMask |= (1u << uint(idx));
+        }
+    }
+    if (activeMask == 0u)
+    {
+        discard;
+    }
+
+    vec3 final_color = vec3(0, 0, 0);
     GBufferInfo gb = getGBuffer(tc);
 
     vec3 n = gb.normal;
@@ -87,7 +110,6 @@ void main()
 
     if (GET_GBUFFER_FLAG(gb.gbufferFlag, GBUFFER_FLAG_HAS_PBR))
     {
-        vec3 colorEmissive = gb.emissive.rgb;
         vec3 orm = spec.rgb;
         float perceptualRoughness = orm.g;
         float metallic = orm.b;
@@ -99,19 +121,21 @@ void main()
 
         vec3 specularColor = mix(f0, baseColor.rgb, metallic);
 
-        for (int light_idx = 0; light_idx < LIGHT_COUNT; ++light_idx)
+        uint mask = activeMask;
+        while (mask != 0u)
         {
-            vec3  lightColor = light_col[ light_idx ].rgb; // Already in linear, see pipeline.cpp: volume->getLightLinearColor();
-            float falloff    = light_col[ light_idx ].a;
-            float lightSize  = light[ light_idx ].w;
-            vec3  lv         = light[ light_idx ].xyz - pos;
+            int light_idx = findLSB(mask);
+            mask &= (mask - 1u);
 
-            lightDist = length(lv);
-
-            float dist = lightDist / lightSize;
-            if (dist <= 1.0)
+            vec3 lv = light[ light_idx ].xyz - pos;
+            if (dot(n.xyz, lv) > 0.0)
             {
-                lv /= lightDist;
+                vec3  lightColor = light_col[ light_idx ].rgb; // Already in linear, see pipeline.cpp: volume->getLightLinearColor();
+                float falloff    = light_col[ light_idx ].a;
+                float lightSize  = light[ light_idx ].w;
+                lightDist        = length(lv);
+                float dist       = lightDist / lightSize;
+                lv /= max(lightDist, 1e-6);
 
                 float dist_atten = calcLegacyDistanceAttenuation(dist, falloff);
 
@@ -129,46 +153,49 @@ void main()
         diffuse = srgb_to_linear(diffuse);
         spec.rgb = srgb_to_linear(spec.rgb);
 
-        // As of OSX 10.6.7 ATI Apple's crash when using a variable size loop
-        for (int i = 0; i < LIGHT_COUNT; ++i)
+        uint mask = activeMask;
+        while (mask != 0u)
         {
-            vec3  lv   = light[i].xyz - pos;
-            float dist = length(lv);
-            dist /= light[i].w;
-            if (dist <= 1.0)
+            int i = findLSB(mask);
+            mask &= (mask - 1u);
+
+            vec3 lv = light[i].xyz - pos;
+            float nl = dot(n, lv);
+            if (nl > 0.0)
             {
-                float nl = dot(n, lv);
-                if (nl > 0.0)
+                float dist = length(lv) / light[i].w;
+                float unusedDist;
+                calcHalfVectors(lv, n, v, h, l, nh, nl, nv, vh, unusedDist);
+
+                float fa         = light_col[i].a;
+                float dist_atten = calcLegacyDistanceAttenuation(dist, fa);
+
+                float lit = nl * dist_atten;
+
+                vec3 col = light_col[i].rgb * lit * diffuse;
+
+                if (spec.a > 0.0)
                 {
-                    float lightDist;
-                    calcHalfVectors(lv, n, v, h, l, nh, nl, nv, vh, lightDist);
+                    lit        = min(nl * 6.0, 1.0) * dist_atten;
+                    float fres = pow(1 - vh, 5) * 0.4 + 0.5;
 
-                    float fa         = light_col[i].a;
-                    float dist_atten = calcLegacyDistanceAttenuation(dist, fa);
+                    float gtdenom = 2 * nh;
+                    float gt      = max(0, min(gtdenom * nv / vh, gtdenom * nl / vh));
 
-                    float lit = nl * dist_atten;
-
-                    vec3 col = light_col[i].rgb * lit * diffuse;
-
-                    if (spec.a > 0.0)
+                    if (nh > 0.0)
                     {
-                        lit        = min(nl * 6.0, 1.0) * dist_atten;
-                        float fres = pow(1 - vh, 5) * 0.4 + 0.5;
-
-                        float gtdenom = 2 * nh;
-                        float gt      = max(0, min(gtdenom * nv / vh, gtdenom * nl / vh));
-
-                        if (nh > 0.0)
-                        {
-                            float scol = fres * texture(lightFunc, vec2(nh, spec.a)).r * gt / (nh * nl);
-                            col += lit * scol * light_col[i].rgb * spec.rgb;
-                        }
+                        float scol = fres * texture(lightFunc, vec2(nh, spec.a)).r * gt / (nh * nl);
+                        col += lit * scol * light_col[i].rgb * spec.rgb;
                     }
-
-                    final_color += col;
                 }
+
+                final_color += col;
             }
         }
+    }
+    if (dot(final_color, final_color) <= 0.0)
+    {
+        discard;
     }
     float final_scale = 1.0;
     if (classic_mode > 0)

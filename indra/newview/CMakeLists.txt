@@ -740,6 +740,8 @@ set(viewer_SOURCE_FILES
     llsnapshotlivepreview.cpp
     llspatialpartition.cpp
     llstatslistener.cpp
+    prismmcpbridge.cpp
+    prismmcplisteners.cpp
     llspeakers.cpp
     llspeakingindicatormanager.cpp
     llsplitbutton.cpp
@@ -1615,6 +1617,8 @@ set(viewer_HEADER_FILES
     llsnapshotmodel.h
     llspatialpartition.h
     llstatslistener.h
+    prismmcpbridge.h
+    prismmcplisteners.h
     llspeakers.h
     llspeakingindicatormanager.h
     llsplitbutton.h

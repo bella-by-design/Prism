@@ -200,6 +200,7 @@ public:
 
     void        doOcclusion(LLCamera& camera);
     void        markNotCulled(LLSpatialGroup* group, LLCamera &camera);
+    void        markNotCulledBridgeGroup(LLSpatialGroup* group, LLSpatialBridge* bridge, LLCamera& world_camera, LLCamera& cached_trans_cam, bool& has_trans_cam);
     void        markNotCulledShadow(LLSpatialGroup* group);
     static bool sWorldCamDistActive;
     void        markMoved(LLDrawable *drawablep, bool damped_motion = false);
@@ -350,6 +351,7 @@ public:
     void postDeferredGammaCorrect(LLRenderTarget* screen_target);
 
     void generateSunShadow(LLCamera& camera);
+    void clearCubeSnapshotShadowState();
     LLRenderTarget* getSunShadowTarget(U32 i);
     LLRenderTarget* getSpotShadowTarget(U32 i);
 
@@ -816,7 +818,9 @@ public:
     LLPointer<LLDrawable>   mTargetShadowSpotLight[2];
 
     LLVector4               mSunClipPlanes;
+    LLVector4               mMainSunClipPlanes;
     LLVector4               mSunOrthoClipPlanes;
+    bool                    mReusingMainSunShadow = false;
     LLVector2               mScreenScale;
 
     //water distortion texture (refraction)

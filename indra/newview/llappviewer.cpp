@@ -157,6 +157,7 @@
 
 #include "sanitycheck.h"
 #include "llleap.h"
+#include "prismmcpbridge.h"
 #include "stringize.h"
 #include "llcoros.h"
 #include "llexception.h"
@@ -1333,6 +1334,7 @@ namespace
         gGLActive = false;
 
         initLeapPlugins();
+        PrismMCPBridge::instance().init();
 
         if (gSavedSettings.getBOOL("QAMode") && gSavedSettings.getS32("QAModeEventHostPort") > 0)
         {
@@ -1534,7 +1536,14 @@ void LLAppViewer::initMaxHeapSize()
  #if !defined(LL_X86_64) && !defined(LL_ARM64)
     F32Gigabytes max_heap_size_gb = (F32Gigabytes)gSavedSettings.getF32("MaxHeapSize") ;
 #else
-    F32Gigabytes max_heap_size_gb = (F32Gigabytes)gSavedSettings.getF32("MaxHeapSize64");
+    F32 raw_heap_gb = gSavedSettings.getF32("MaxHeapSize64");
+    LLMemory::updateMemoryInfo();
+    const F32 installed_ram_gb = static_cast<F32>(LLMemory::getMaxMemKB().value()) / (1024.f * 1024.f);
+    if (installed_ram_gb >= 24.f && raw_heap_gb <= 16.0f)
+    {
+        raw_heap_gb = llclamp(installed_ram_gb * 0.75f, 24.f, 48.f);
+    }
+    F32Gigabytes max_heap_size_gb = (F32Gigabytes)raw_heap_gb;
 #endif
 
     LLMemory::initMaxHeapSizeGB(max_heap_size_gb);
@@ -1865,6 +1874,7 @@ namespace
 
             if (LLStartUp::getStartupState() == STATE_STARTED) // <FS:Beq/> FIRE-34590 - Bugsplat caused by updating maps before world is loaded.
             {
+                const auto post_disp_tp = std::chrono::steady_clock::now();
                 LLPerfStats::RecordSceneTime T(LLPerfStats::StatType_t::RENDER_IDLE);
                 LL_PROFILE_ZONE_NAMED_CATEGORY_APP("df Snapshot");
                 app.pingMainloopTimeout("Main:Snapshot");
@@ -1873,6 +1883,9 @@ namespace
                 LLFloaterSimpleSnapshot::update();
                 LLFloaterFlickr::update(); // <FS:Beq/> FIRE-35002 - Flickr preview not updating whne opened directly from tool tray icon
                 FSFloaterPrimfeed::update(); // <FS:Beq/> Primfeed support
+                gPrismCpuPhaseCur.post_display_probes_ms = std::chrono::duration<F64, std::milli>(
+                    std::chrono::steady_clock::now() - post_disp_tp).count();
+                prism_commit_cpu_phase_frame();
             }
         }
 
@@ -2190,6 +2203,9 @@ bool LLAppViewer::cleanup()
         gDirUtilp->deleteFilesInDir(logdir, "*-*-*-*-*.dmp");
     }
 #endif
+
+    // Shut down local Prism MCP Named Pipe bridge before tearing down event pumps and singletons.
+    PrismMCPBridge::instance().shutdown();
 
     // Kill off LLLeap objects. We can find them all because LLLeap is derived
     // from LLInstanceTracker.
@@ -6157,6 +6173,8 @@ void LLAppViewer::idle()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_APP;
     pingMainloopTimeout("Main:Idle");
+    const auto prism_idle_start_tp = std::chrono::steady_clock::now();
+    auto prism_idle_step_tp = prism_idle_start_tp;
 
     // Update frame timers
     static LLTimer idle_timer;
@@ -6506,6 +6524,9 @@ void LLAppViewer::idle()
 
     {
         LL_RECORD_BLOCK_TIME(FTM_OBJECTLIST_UPDATE);
+        const auto now_pre_obj = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.idle_network_ui_ms = std::chrono::duration<F64, std::milli>(now_pre_obj - prism_idle_step_tp).count();
+        prism_idle_step_tp = now_pre_obj;
 
         if (!(logoutRequestSent() && hasSavedFinalSnapshot()))
         {
@@ -6513,6 +6534,9 @@ void LLAppViewer::idle()
             gObjectList.update(gAgent);
             LL::GLTFSceneManager::instance().update();
         }
+        const auto now_post_obj = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.idle_objectlist_ms = std::chrono::duration<F64, std::milli>(now_post_obj - prism_idle_step_tp).count();
+        prism_idle_step_tp = now_post_obj;
     }
 
     //////////////////////////////////////
@@ -6645,6 +6669,9 @@ void LLAppViewer::idle()
 
     // objects and camera should be in sync, do LOD calculations now
     {
+        const auto now_pre_lod = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.idle_move_particles_ms = std::chrono::duration<F64, std::milli>(now_pre_lod - prism_idle_step_tp).count();
+        prism_idle_step_tp = now_pre_lod;
         LL_RECORD_BLOCK_TIME(FTM_LOD_UPDATE);
         gObjectList.updateApparentAngles(gAgent);
     }
@@ -6664,6 +6691,11 @@ void LLAppViewer::idle()
             // this line actually commits the changes we've made to source positions, etc.
             gAudiop->idle();
         }
+    }
+    {
+        const auto now_idle_end = std::chrono::steady_clock::now();
+        gPrismCpuPhaseCur.idle_lod_audio_ms = std::chrono::duration<F64, std::milli>(now_idle_end - prism_idle_step_tp).count();
+        gPrismCpuPhaseCur.idle_total_ms = std::chrono::duration<F64, std::milli>(now_idle_end - prism_idle_start_tp).count();
     }
 
     // Handle shutdown process, for example,

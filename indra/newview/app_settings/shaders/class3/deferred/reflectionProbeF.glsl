@@ -73,6 +73,9 @@ layout (std140) uniform ReflectionProbes
 
     ivec4 refBucket[256];
 
+    uvec4 refDepthMask[512];
+    uvec4 refTileMask[128];
+
     // number of reflection probes present in refSphere
     int refmapCount;
 
@@ -84,18 +87,52 @@ layout (std140) uniform ReflectionProbes
     vec4 heroPlanarRight;
     vec4 heroPlanarUp;
     vec4 heroPlanarAt;
+
+    int useProbeBitmask;
+    int probePad0;
+    int probePad1;
+    int probePad2;
 };
 
 // Inputs
 uniform mat3 env_mat;
 
-// list of probeIndexes shader will actually use after "getRefIndex" is called
-// (stores refIndex/refSphere indices, NOT rerflectionProbes layer)
-// +1 reserves space for the trailing void probe (index 0) when sample_automatic is true
-int probeIndex[REF_SAMPLE_COUNT + 1];
+// Packed 8-bit probe indices (0..255) for slots 0..7 in two scalar 32-bit registers (eliminates
+// runtime-indexed int probeIndex[9] local-memory / mux register spilling on GPU SMs).
+// Slot 8 (when probeInfluences == 9) is always the trailing void probe (index 0).
+uint packedProbes0 = 0u;
+uint packedProbes1 = 0u;
 
-// number of probes stored in probeIndex
+// number of probes stored in packedProbes
 int probeInfluences = 0;
+
+void pushProbeIndex(int idx)
+{
+    uint shift = uint((probeInfluences & 3) * 8);
+    uint byteVal = (uint(idx) & 0xFFu) << shift;
+    if (probeInfluences < 4)
+    {
+        packedProbes0 |= byteVal;
+    }
+    else if (probeInfluences < 8)
+    {
+        packedProbes1 |= byteVal;
+    }
+    ++probeInfluences;
+}
+
+int getProbeIndex(int idx)
+{
+    if (idx < 4)
+    {
+        return int((packedProbes0 >> uint(idx * 8)) & 0xFFu);
+    }
+    if (idx < 8)
+    {
+        return int((packedProbes1 >> uint((idx - 4) * 8)) & 0xFFu);
+    }
+    return 0;
+}
 
 bool isAbove(vec3 pos, vec4 plane)
 {
@@ -153,106 +190,144 @@ ivec2 getProbeRange(vec3 pos)
 #endif
 }
 
+// Gather neighbors of matched probe i; returns true when outer probe search should terminate.
+bool collectProbeAndNeighbors(int i, vec3 pos)
+{
+    pushProbeIndex(i);
+
+    int neighborIdx = refIndex[i].y;
+    if (neighborIdx != -1)
+    {
+        int neighborCount = refIndex[i].z;
+
+        int count = 0;
+        while (count < neighborCount)
+        {
+            ivec4 nb = refNeighbor[neighborIdx];
+            if (shouldSampleProbe(nb.x, pos))
+            {
+                pushProbeIndex(nb.x);
+                if (probeInfluences == REF_SAMPLE_COUNT)
+                {
+                    break;
+                }
+            }
+            count++;
+            if (count == neighborCount)
+            {
+                break;
+            }
+
+            if (shouldSampleProbe(nb.y, pos))
+            {
+                pushProbeIndex(nb.y);
+                if (probeInfluences == REF_SAMPLE_COUNT)
+                {
+                    break;
+                }
+            }
+            count++;
+            if (count == neighborCount)
+            {
+                break;
+            }
+
+            if (shouldSampleProbe(nb.z, pos))
+            {
+                pushProbeIndex(nb.z);
+                if (probeInfluences == REF_SAMPLE_COUNT)
+                {
+                    break;
+                }
+            }
+            count++;
+            if (count == neighborCount)
+            {
+                break;
+            }
+
+            if (shouldSampleProbe(nb.w, pos))
+            {
+                pushProbeIndex(nb.w);
+                if (probeInfluences == REF_SAMPLE_COUNT)
+                {
+                    break;
+                }
+            }
+            count++;
+
+            ++neighborIdx;
+        }
+
+        return true;
+    }
+
+    return (probeInfluences == REF_SAMPLE_COUNT);
+}
+
 // call before sampleRef
-// populate "probeIndex" with N probe indices that influence pos where N is REF_SAMPLE_COUNT
+// populate packedProbes with N probe indices that influence pos where N is REF_SAMPLE_COUNT
 void preProbeSample(vec3 pos)
 {
+    packedProbes0 = 0u;
+    packedProbes1 = 0u;
+    probeInfluences = 0;
 #if REFMAP_LEVEL > 0
-
-    ivec2 range = getProbeRange(pos);
-
-    for (int i = range.x; i < range.y; ++i)
+    if (useProbeBitmask != 0)
     {
-        // found an influencing probe
-        if (shouldSampleProbe(i, pos))
+        float z_eye = -pos.z;
+        if (z_eye > 0.0)
         {
-            probeIndex[probeInfluences] = i;
-            ++probeInfluences;
+            int d_idx = clamp(int(floor(z_eye)), 0, 255);
+            float inv_z = 1.0 / z_eye;
+            int tu = clamp(int(floor((pos.x * inv_z + 1.5) * 2.6666667)), 0, 7);
+            int tv = clamp(int(floor((pos.y * inv_z + 1.5) * 2.6666667)), 0, 7);
+            int tile_base = (tv * 8 + tu) * 2;
+            int depth_base = d_idx * 2;
 
-            int neighborIdx = refIndex[i].y;
-            if (neighborIdx != -1)
+            bool done = false;
+            for (int half_idx = 0; half_idx < 2 && !done; ++half_idx)
             {
-                int neighborCount = refIndex[i].z;
-
-                int count = 0;
-                while (count < neighborCount)
+                uvec4 mask = refDepthMask[depth_base + half_idx] & refTileMask[tile_base + half_idx];
+                int base_half = half_idx * 128;
+                for (int w = 0; w < 4 && !done; ++w)
                 {
-                    // check up to REF_SAMPLE_COUNT-1 neighbors (neighborIdx is ivec4 index)
-
-                    // sample refNeighbor[neighborIdx].x
-                    int idx = refNeighbor[neighborIdx].x;
-                    if (shouldSampleProbe(idx, pos))
+                    uint word = mask[w];
+                    int base_word = base_half + w * 32;
+                    while (word != 0u)
                     {
-                        probeIndex[probeInfluences++] = idx;
-                        if (probeInfluences == REF_SAMPLE_COUNT)
+                        int bit = findLSB(word);
+                        word &= (word - 1u);
+                        int i = base_word + bit;
+                        if (shouldSampleProbe(i, pos) && collectProbeAndNeighbors(i, pos))
                         {
+                            done = true;
                             break;
                         }
                     }
-                    count++;
-                    if (count == neighborCount)
-                    {
-                        break;
-                    }
-
-                    // sample refNeighbor[neighborIdx].y
-                    idx = refNeighbor[neighborIdx].y;
-                    if (shouldSampleProbe(idx, pos))
-                    {
-                        probeIndex[probeInfluences++] = idx;
-                        if (probeInfluences == REF_SAMPLE_COUNT)
-                        {
-                            break;
-                        }
-                    }
-                    count++;
-                    if (count == neighborCount)
-                    {
-                        break;
-                    }
-
-                    // sample refNeighbor[neighborIdx].z
-                    idx = refNeighbor[neighborIdx].z;
-                    if (shouldSampleProbe(idx, pos))
-                    {
-                        probeIndex[probeInfluences++] = idx;
-                        if (probeInfluences == REF_SAMPLE_COUNT)
-                        {
-                            break;
-                        }
-                    }
-                    count++;
-                    if (count == neighborCount)
-                    {
-                        break;
-                    }
-
-                    // sample refNeighbor[neighborIdx].w
-                    idx = refNeighbor[neighborIdx].w;
-                    if (shouldSampleProbe(idx, pos))
-                    {
-                        probeIndex[probeInfluences++] = idx;
-                        if (probeInfluences == REF_SAMPLE_COUNT)
-                        {
-                            break;
-                        }
-                    }
-                    count++;
-
-                    ++neighborIdx;
                 }
+            }
+        }
+    }
+    else
+    {
+        ivec2 range = getProbeRange(pos);
 
+        for (int i = range.x; i < range.y; ++i)
+        {
+            if (shouldSampleProbe(i, pos) && collectProbeAndNeighbors(i, pos))
+            {
                 break;
             }
         }
     }
 
     if (sample_automatic)
-    { // probe at index 0 is a special probe for smoothing out automatic probes
-        probeIndex[probeInfluences++] = 0;
+    { // probe at index 0 is a special probe for smoothing out automatic probes (unwritten byte is already 0)
+        ++probeInfluences;
     }
 #else
-    probeIndex[probeInfluences++] = 0;
+    ++probeInfluences;
 #endif
 }
 
@@ -596,7 +671,7 @@ vec3 sampleProbes(vec3 pos, vec3 dir, float lod)
 
     for (int idx = 0; idx < probeInfluences; ++idx)
     {
-        int i = probeIndex[idx];
+        int i = getProbeIndex(idx);
         int p = clamp(abs(refIndex[i].w), 0, 1);
 
         if (p == 0 && !sample_automatic)
@@ -656,7 +731,7 @@ vec3 sampleProbeAmbient(vec3 pos, vec3 dir, vec3 amblit)
 
     for (int idx = 0; idx < probeInfluences; ++idx)
     {
-        int i = probeIndex[idx];
+        int i = getProbeIndex(idx);
         int p = clamp(abs(refIndex[i].w), 0, 1);
 
         if (p == 0 && !sample_automatic)
@@ -776,35 +851,26 @@ void sampleProbesFused(vec3 pos, vec3 norm, vec3 refDir, float lod, vec3 amblit,
     glossOut = vec3(0.0);
     legacyOut = vec3(0.0);
 
-    float wsum[2];
-    wsum[0] = 0.0;
-    wsum[1] = 0.0;
+    float wsum0 = 0.0;
+    float wsum1 = 0.0;
+    float dwsum1 = 0.0;
 
-    float dwsum[2];
-    dwsum[0] = 0.0;
-    dwsum[1] = 0.0;
-
-    vec3 ambCol[2];
-    ambCol[0] = vec3(0.0);
-    ambCol[1] = vec3(0.0);
-
-    vec3 glossCol[2];
-    glossCol[0] = vec3(0.0);
-    glossCol[1] = vec3(0.0);
-
-    vec3 legacyCol[2];
-    legacyCol[0] = vec3(0.0);
-    legacyCol[1] = vec3(0.0);
+    vec3 ambCol0 = vec3(0.0);
+    vec3 ambCol1 = vec3(0.0);
+    vec3 glossCol0 = vec3(0.0);
+    vec3 glossCol1 = vec3(0.0);
+    vec3 legacyCol0 = vec3(0.0);
+    vec3 legacyCol1 = vec3(0.0);
 
     const bool needRef = needGloss || needLegacy;
 
     for (int idx = 0; idx < probeInfluences; ++idx)
     {
-        int i = probeIndex[idx];
+        int i = getProbeIndex(idx);
         ivec4 rIdx = refIndex[i];
-        int p = clamp(abs(rIdx.w), 0, 1);
+        bool isManual = (rIdx.w != 0);
 
-        if (p == 0 && !sample_automatic)
+        if (!isManual && !sample_automatic)
         {
             continue;
         }
@@ -849,64 +915,96 @@ void sampleProbesFused(vec3 pos, vec3 norm, vec3 refDir, float lod, vec3 amblit,
         else
         {
             float r = sphere_i.w;
+            vec3 L = c - pos;
+            float LL = dot(L, L);
+            float d2 = max(sqrt(LL), 0.001);
+            float r1 = r * 0.5;
+            float atten = 1.0 - max(d2 - r1, 0.0) / max(r - r1, 0.001);
+            if (atten <= 0.0 || params_i.z <= 0.0)
+            {
+                continue;
+            }
+            float w_base = params_i.z / d2;
+            w = w_base * atten;
+            dw = w * atten * max(r, 1.0) * 4.0;
+
             float rr = (rIdx.w < 1) ? (4096.0 * 4096.0) : (r * r);
-            w = sphereWeight(pos, norm, c, r, params_i, dw);
 
             if (needAmbient)
             {
-                vAmb = env_mat * (sphereIntersect(pos, norm, c, rr) - c);
+                float tca = dot(L, norm);
+                float t1 = tca + sqrt(max(rr - LL + tca * tca, 0.0));
+                vAmb = env_mat * (norm * t1 - L);
             }
             if (needRef)
             {
-                vRef = env_mat * (sphereIntersect(pos, refDir, c, rr) - c);
+                float tcr = dot(L, refDir);
+                float t1 = tcr + sqrt(max(rr - LL + tcr * tcr, 0.0));
+                vRef = env_mat * (refDir * t1 - L);
             }
         }
 
-        wsum[p] += w;
-        dwsum[p] += dw;
-
-        if (needAmbient)
+        if (isManual)
         {
-            vec3 ac = textureLod(irradianceProbes, vec4(vAmb, layer), 0.0).rgb * params_i.x;
-            ac = mix(amblit, ac, min(params_i.x, 1.0));
-            ambCol[p] += ac * w;
-        }
-        if (needGloss)
-        {
-            vec3 gc = textureLod(reflectionProbes, vec4(vRef, layer), lod).rgb * params_i.y;
-            glossCol[p] += gc * w;
-        }
-        if (needLegacy)
-        {
-            vec3 lc = textureLod(reflectionProbes, vec4(vRef, layer), 0.0).rgb * params_i.y;
-            legacyCol[p] += lc * w;
-        }
-    }
-
-    if (sample_automatic && wsum[0] > 0.0)
-    {
-        float inv0 = 1.0 / wsum[0];
-        if (wsum[1] > 0.0)
-        {
-            float inv1 = 1.0 / wsum[1];
-            float blend = min(dwsum[1], 1.0);
-            if (needAmbient) ambOut    = mix(ambCol[0] * inv0,    ambCol[1] * inv1,    blend);
-            if (needGloss)   glossOut  = mix(glossCol[0] * inv0,  glossCol[1] * inv1,  blend);
-            if (needLegacy)  legacyOut = mix(legacyCol[0] * inv0, legacyCol[1] * inv1, blend);
+            wsum1 += w;
+            dwsum1 += dw;
+            if (needAmbient)
+            {
+                vec3 ac = textureLod(irradianceProbes, vec4(vAmb, layer), 0.0).rgb * params_i.x;
+                ambCol1 += mix(amblit, ac, min(params_i.x, 1.0)) * w;
+            }
+            if (needGloss)
+            {
+                glossCol1 += textureLod(reflectionProbes, vec4(vRef, layer), lod).rgb * (params_i.y * w);
+            }
+            if (needLegacy)
+            {
+                legacyCol1 += textureLod(reflectionProbes, vec4(vRef, layer), 0.0).rgb * (params_i.y * w);
+            }
         }
         else
         {
-            if (needAmbient) ambOut    = ambCol[0] * inv0;
-            if (needGloss)   glossOut  = glossCol[0] * inv0;
-            if (needLegacy)  legacyOut = legacyCol[0] * inv0;
+            wsum0 += w;
+            if (needAmbient)
+            {
+                vec3 ac = textureLod(irradianceProbes, vec4(vAmb, layer), 0.0).rgb * params_i.x;
+                ambCol0 += mix(amblit, ac, min(params_i.x, 1.0)) * w;
+            }
+            if (needGloss)
+            {
+                glossCol0 += textureLod(reflectionProbes, vec4(vRef, layer), lod).rgb * (params_i.y * w);
+            }
+            if (needLegacy)
+            {
+                legacyCol0 += textureLod(reflectionProbes, vec4(vRef, layer), 0.0).rgb * (params_i.y * w);
+            }
         }
     }
-    else if (wsum[1] > 0.0)
+
+    if (sample_automatic && wsum0 > 0.0)
     {
-        float inv1 = 1.0 / wsum[1];
-        if (needAmbient) ambOut    = ambCol[1] * inv1;
-        if (needGloss)   glossOut  = glossCol[1] * inv1;
-        if (needLegacy)  legacyOut = legacyCol[1] * inv1;
+        float inv0 = 1.0 / wsum0;
+        if (wsum1 > 0.0)
+        {
+            float inv1 = 1.0 / wsum1;
+            float blend = min(dwsum1, 1.0);
+            if (needAmbient) ambOut    = mix(ambCol0 * inv0,    ambCol1 * inv1,    blend);
+            if (needGloss)   glossOut  = mix(glossCol0 * inv0,  glossCol1 * inv1,  blend);
+            if (needLegacy)  legacyOut = mix(legacyCol0 * inv0, legacyCol1 * inv1, blend);
+        }
+        else
+        {
+            if (needAmbient) ambOut    = ambCol0 * inv0;
+            if (needGloss)   glossOut  = glossCol0 * inv0;
+            if (needLegacy)  legacyOut = legacyCol0 * inv0;
+        }
+    }
+    else if (wsum1 > 0.0)
+    {
+        float inv1 = 1.0 / wsum1;
+        if (needAmbient) ambOut    = ambCol1 * inv1;
+        if (needGloss)   glossOut  = glossCol1 * inv1;
+        if (needLegacy)  legacyOut = legacyCol1 * inv1;
     }
     else
     {
@@ -968,8 +1066,8 @@ void sampleReflectionProbesWater(inout vec3 ambenv, inout vec3 glossenv,
     sample_automatic = false;
     preProbeSample(pos);
     sample_automatic = true;
-    // always include void probe on water
-    probeIndex[probeInfluences++] = 0;
+    // always include void probe on water (unwritten byte is already 0)
+    ++probeInfluences;
 
     doProbeSample(ambenv, glossenv, tc, pos, norm, glossiness, false, amblit);
 }
@@ -1043,7 +1141,7 @@ void sampleReflectionProbesLegacy(inout vec3 ambenv, inout vec3 glossenv, inout 
     }
 
 #if defined(SSR)
-    if (cube_snapshot != 1 && (transparent || glossiness > 0.65))
+    if (cube_snapshot != 1 && glossiness > 0.65)
     {
         vec4 ssr = vec4(0);
 

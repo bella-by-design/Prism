@@ -635,6 +635,12 @@ struct LLDrawPoolAlpha::AlphaPassState
     U64 mdiLastMeshId = 0;
     bool mdiLastValid = false;
     U32 mdiLastBaseInst = 0u;
+    LLTexture* mdiLastDiffTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 mdiLastDiffHandle = 0ull;
+    LLTexture* mdiLastNormTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 mdiLastNormHandle = 0ull;
+    LLTexture* mdiLastSpecTex = reinterpret_cast<LLTexture*>(static_cast<uintptr_t>(1));
+    U64 mdiLastSpecHandle = 0ull;
 
     static std::vector<LLVertexBuffer::DrawElementsIndirectCommand>& mdiCmds()
     {
@@ -736,20 +742,40 @@ bool LLDrawPoolAlpha::tryAccumulateAlphaMdi(AlphaPassState& state,
         return false;
     }
 
+    constexpr U32 kUnifiedAlphaBlendMask = LLMaterial::DIFFUSE_ALPHA_MODE_BLEND | 0x4u | 0x8u;
     LLMaterial* mat = params.mMaterial;
     LLGLSLShader* mdi_target = nullptr;
+    bool unified_non_mat = false;
+    bool unified_legacy_fullbright = false;
     if (mat)
     {
         llassert(params.mShaderMask < LLMaterial::SHADER_COUNT);
-        mdi_target = &(gDeferredMaterialProgram[params.mShaderMask]);
-    }
-    else if (!params.mFullbright)
-    {
-        mdi_target = simple_shader;
+        if ((params.mShaderMask & 3u) == LLMaterial::DIFFUSE_ALPHA_MODE_BLEND)
+        {
+            mdi_target = &(gDeferredMaterialProgram[kUnifiedAlphaBlendMask]);
+        }
+        else
+        {
+            mdi_target = &(gDeferredMaterialProgram[params.mShaderMask]);
+        }
     }
     else
     {
-        mdi_target = fullbright_shader;
+        // Route both lit and fullbright legacy alpha faces through the unified bindless alpha-blend material
+        // shader (dd.params[3] = 1.0 selects the exact fullbrightF.glsl fog-only path in materialF.glsl) so
+        // back-to-front MDI batches never break across fullbright eyes/glows, plain alpha hair/lashes, and materials.
+        LLGLSLShader* unified_cand = &(gDeferredMaterialProgram[kUnifiedAlphaBlendMask]);
+        LLGLSLShader* unified_var = rigged ? unified_cand->mRiggedVariant : unified_cand;
+        if (unified_var && unified_var->mHasRiggedBindless)
+        {
+            mdi_target = unified_cand;
+            unified_non_mat = true;
+            unified_legacy_fullbright = params.mFullbright;
+        }
+        else
+        {
+            mdi_target = params.mFullbright ? fullbright_shader : simple_shader;
+        }
     }
     if (rigged && mdi_target)
     {
@@ -762,9 +788,36 @@ bool LLDrawPoolAlpha::tryAccumulateAlphaMdi(AlphaPassState& state,
 
     LLTexture* dtex = params.mTexture.get();
     if (!dtex) dtex = LLViewerFetchedTexture::sWhiteImagep.get();
-    const U64 dh = resolveAlphaBindlessHandle(dtex);
-    const U64 nh = (mat && params.mNormalMap) ? resolveAlphaBindlessHandle(params.mNormalMap.get()) : 0ull;
-    const U64 sh = (mat && params.mSpecularMap) ? resolveAlphaBindlessHandle(params.mSpecularMap.get()) : 0ull;
+    if (dtex != state.mdiLastDiffTex)
+    {
+        state.mdiLastDiffTex = dtex;
+        state.mdiLastDiffHandle = resolveAlphaBindlessHandle(dtex);
+    }
+    const U64 dh = state.mdiLastDiffHandle;
+
+    U64 nh = 0ull;
+    if (mat && params.mNormalMap)
+    {
+        LLTexture* ntex = params.mNormalMap.get();
+        if (ntex != state.mdiLastNormTex)
+        {
+            state.mdiLastNormTex = ntex;
+            state.mdiLastNormHandle = resolveAlphaBindlessHandle(ntex);
+        }
+        nh = state.mdiLastNormHandle;
+    }
+
+    U64 sh = 0ull;
+    if (mat && params.mSpecularMap)
+    {
+        LLTexture* stex = params.mSpecularMap.get();
+        if (stex != state.mdiLastSpecTex)
+        {
+            state.mdiLastSpecTex = stex;
+            state.mdiLastSpecHandle = resolveAlphaBindlessHandle(stex);
+        }
+        sh = state.mdiLastSpecHandle;
+    }
     if (dh == 0ull || (mat && params.mNormalMap && nh == 0ull) || (mat && params.mSpecularMap && sh == 0ull))
     {
         return false;
@@ -838,15 +891,15 @@ bool LLDrawPoolAlpha::tryAccumulateAlphaMdi(AlphaPassState& state,
     dd.normHi = static_cast<U32>(nh >> 32);
     dd.specLo = static_cast<U32>(sh & 0xFFFFFFFFull);
     dd.specHi = static_cast<U32>(sh >> 32);
-    const LLVector4 sc = mat ? params.mSpecColor : LLVector4(1.f, 1.f, 1.f, 1.f);
+    const LLVector4 sc = mat ? params.mSpecColor : (unified_non_mat ? LLVector4(0.f, 0.f, 0.f, 0.f) : LLVector4(1.f, 1.f, 1.f, 1.f));
     dd.specColor[0] = sc.mV[0];
     dd.specColor[1] = sc.mV[1];
     dd.specColor[2] = sc.mV[2];
     dd.specColor[3] = sc.mV[3];
     dd.params[0] = MINIMUM_ALPHA;
     dd.params[1] = mat ? params.mEnvIntensity : 0.f;
-    dd.params[2] = mat ? (params.mFullbright ? 1.f : 0.f) : 1.f;
-    dd.params[3] = 0.f;
+    dd.params[2] = mat ? (params.mFullbright ? 1.f : 0.f) : (unified_non_mat ? 0.f : 1.f);
+    dd.params[3] = unified_legacy_fullbright ? 1.f : 0.f;
 
     bool merged = false;
     if (!cmds.empty())
@@ -1070,6 +1123,10 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
     static std::vector<LLDrawInfo*> rigged_emissives;
     static std::vector<LLDrawInfo*> pbr_emissives;
     static std::vector<LLDrawInfo*> pbr_rigged_emissives;
+    emissives.resize(0);
+    rigged_emissives.resize(0);
+    pbr_emissives.resize(0);
+    pbr_rigged_emissives.resize(0);
 
     for (LLCullResult::sg_iterator i = begin; i != end; ++i)
     {
@@ -1093,6 +1150,12 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
             }
         }
 
+        LLSpatialGroup::drawmap_elem_t& draw_info = rigged ? group->mDrawMap[LLRenderPass::PASS_ALPHA_RIGGED] : group->mDrawMap[LLRenderPass::PASS_ALPHA];
+        if (draw_info.empty())
+        {
+            continue;
+        }
+
         const bool is_particle_or_hud_particle =
             group->getSpatialPartition()->mPartitionType == LLViewerRegion::PARTITION_PARTICLE ||
             group->getSpatialPartition()->mPartitionType == LLViewerRegion::PARTITION_HUD_PARTICLE;
@@ -1104,11 +1167,6 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
         }
         // </FS:LO>
 
-        emissives.resize(0);
-        rigged_emissives.resize(0);
-        pbr_emissives.resize(0);
-        pbr_rigged_emissives.resize(0);
-
         const bool disable_cull = is_particle_or_hud_particle;
         if (disable_cull && !AlphaPassState::mdiCmds().empty())
         {
@@ -1116,7 +1174,6 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
         }
         LLGLDisable cull(disable_cull ? GL_CULL_FACE : 0);
 
-        LLSpatialGroup::drawmap_elem_t& draw_info = rigged ? group->mDrawMap[LLRenderPass::PASS_ALPHA_RIGGED] : group->mDrawMap[LLRenderPass::PASS_ALPHA];
         bool cull_disabled_mat = false;
 
         const auto k_end = draw_info.end();
@@ -1271,16 +1328,18 @@ void LLDrawPoolAlpha::renderAlpha(U32 mask, bool depth_only, bool rigged)
         {
             glEnable(GL_CULL_FACE);
         }
-
-        if (!depth_only && (!emissives.empty() || !pbr_emissives.empty() || !rigged_emissives.empty() || !pbr_rigged_emissives.empty()))
-        {
-            renderAlphaGroupEmissives(state, rigged, alpha_mega_kind, emissives, rigged_emissives, pbr_emissives, pbr_rigged_emissives, light_enabled);
-        }
     }
 
     if (!AlphaPassState::mdiCmds().empty())
     {
         flushAlphaMdi(state, rigged, alpha_mega_kind);
+    }
+
+    if (!depth_only && (!emissives.empty() || !pbr_emissives.empty() || !rigged_emissives.empty() || !pbr_rigged_emissives.empty()))
+    {
+        // Emissive glow pass uses pure additive alpha blending (BF_ZERO, BF_ONE, BF_ONE, BF_ONE) with depth writes off,
+        // which is order-independent; executing once per pass preserves cross-group AlphaMdi batching and collapses 150+ shader binds.
+        renderAlphaGroupEmissives(state, rigged, alpha_mega_kind, emissives, rigged_emissives, pbr_emissives, pbr_rigged_emissives, light_enabled);
     }
 
     gGL.setSceneBlendType(LLRender::BT_ALPHA);

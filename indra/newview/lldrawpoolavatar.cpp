@@ -500,11 +500,6 @@ void LLDrawPoolAvatar::beginImpostor()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
 
-    if (!LLPipeline::sReflectionRender)
-    {
-        LLVOAvatar::sNumVisibleAvatars = 0;
-    }
-
         gImpostorProgram.bind();
         gImpostorProgram.setMinimumAlpha(0.01f);
 
@@ -554,11 +549,6 @@ void LLDrawPoolAvatar::endRigid()
 void LLDrawPoolAvatar::beginDeferredImpostor()
 {
     LL_PROFILE_ZONE_SCOPED_CATEGORY_AVATAR;
-
-    if (!LLPipeline::sReflectionRender)
-    {
-        LLVOAvatar::sNumVisibleAvatars = 0;
-    }
 
     sVertexProgram = &gDeferredImpostorProgram;
     specular_channel = sVertexProgram->enableTexture(LLViewerShaderMgr::SPECULAR_MAP);
@@ -869,10 +859,6 @@ void LLDrawPoolAvatar::renderAvatars(LLVOAvatar* single_avatar, S32 pass)
     if (pass == 0)
     {
         LL_PROFILE_ZONE_NAMED_CATEGORY_AVATAR("pass 0"); // <FS:Beq/> Tracy markup
-        if (!LLPipeline::sReflectionRender)
-        {
-            LLVOAvatar::sNumVisibleAvatars++;
-        }
 
 //      if (impostor || (LLVOAvatar::AV_DO_NOT_RENDER == avatarp->getVisualMuteSettings() && !avatarp->needsImpostorUpdate()))
         if (impostor || (LLVOAvatar::AOA_NORMAL != avatarp->getOverallAppearance() && !avatarp->needsImpostorUpdate()))

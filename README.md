@@ -123,8 +123,20 @@ Prism modernizes the Firestorm rendering and character-animation hot paths for m
 - **Folder-Rooted `Open in New Tab` (`fsinventorycustomtabs.cpp`, `llinventorybridge.cpp`):** Right-click any inventory folder to open a dedicated, persisted tab showing only that folder's contents.
 
 ### 6. Verified Benchmarks
-Measured on **AMD Ryzen 9 5900X, NVIDIA RTX 4060 8 GB, 64 GB RAM, Windows 11 x64** with **all graphics & rendering options maxed** (Ultra, Shadows, SSR, SMAA Ultra, Planar Mirrors):
+Measured on **AMD Ryzen 9 5900X, NVIDIA RTX 4060 8 GB, 64 GB RAM, Windows 11 x64** (`1920×1009`) with **all graphics & rendering options maxed** (**Ultra 7/7**, Shadows, SSR, SMAA Ultra, Planar Mirrors, Draw Distance `1024m`, LOD `4.0`):
 
+#### Prism `1.1.3.0` Steady-State Benchmarks
+| Scene | Avatars | Region Objects | Active Scripts | Triangles / Frame | CPU Frame | GPU Shader Time | Equivalent Ceiling |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Pulse** (`Pulse Southeast`) | `2` | `15,043` | `4,352` | `781,006` | **`5.59 ms`** | **`4.42 ms`** | **~`178.8` CPU / `226.3` GPU FPS** |
+| **Mystic Harbor** (`Warehouse 21`, Run 1) | `82` | `17,558` | `14,419` | `15,147,574` | `21.53 ms` | `22.68 ms` | ~`46.4` CPU / `44.1` GPU FPS |
+| **Mystic Harbor** (`Warehouse 21`, Run 2) | `83` | `17,558` | `14,436` | `15,042,436` | **`15.93 ms`** | **`16.80 ms`** | **~`62.8` CPU / `59.5` GPU FPS** |
+
+- **Top CPU phases (83-avatar Run 2):** `idle_objectlist` (`4.27 ms`), `statesort_postsort` (`2.77 ms`), `prepass_gbuffer` (`2.15 ms`), `idle_obj_av_phase1` (`2.11 ms`), `ss_occ_bridges` (`2.01 ms`), `deferred_light_alpha_post` (`1.43 ms`), `ui_and_swap` (`1.39 ms`).
+- **Top GPU shaders (83-avatar Run 2):** `Skinned Material Shader 28` (`2.72 ms`), `Skinned Material Shader 29` (`1.45 ms`), `Skinned Deferred Diffuse Shader` (`1.29 ms`), `Material Shader 13` (`1.00 ms`), `Skinned Material Shader 20` (`0.95 ms`).
+- **BC7 Compressor (83-avatar Run 2):** `6,690` compressed (`0` errors), `14,959` disk cache hits, `5,801` saved.
+
+#### Historical `0.1.0` vs Stock Baseline
 | Workload / Metric | Baseline | Prism (`0.1.0`) | Improvement |
 | :--- | :--- | :--- | :--- |
 | **Ultra + SSR + Planar Mirror (Steady FPS)** | `44–47 FPS` | **`62.4–62.7 FPS`** | **+33% to +42%** |
